@@ -191,12 +191,15 @@ async def test_health_check_notices_a_dead_connection(db, monkeypatch, clock, li
 async def test_close_is_safe_twice_and_releases_the_connection(db):
     lst = wake.WakeListener()
     assert await lst.ensure() is True
+    # This listener's own backend: other processes on the same server (the
+    # dev worker, other worktrees' suites) hold "-wake" connections too.
+    pid = lst._conn.get_server_pid()
     await lst.close()
     assert lst.connected is False
 
     async def gone():
         n = await db.scalar(text(
-            "SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE '%-wake'"))
+            "SELECT count(*) FROM pg_stat_activity WHERE pid = :pid"), {"pid": pid})
         return n == 0
     assert await _until(gone, 2.0)
     await lst.close()
