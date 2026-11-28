@@ -87,6 +87,9 @@ class Settings(BaseSettings):
 
     # ── Scans ──────────────────────────────────────────────
     scans_history_default: int = Field(100, ge=1)  # history rows when caller omits limit
+    # Scans the matching worker runs at once (scans of one asset or container
+    # still run one at a time). The worker uses 1 to database_pool_size.
+    scan_worker_lanes: int = 8
 
     # ── God mode ───────────────────────────────────────────
     # Comma-separated secret words that reveal the developer nav section.
