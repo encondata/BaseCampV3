@@ -96,6 +96,7 @@ from serversherpa.labels.mock_render import (  # noqa: F401 (re-exported)
 from serversherpa.labels.template_fonts import design_fonts, fonts_used
 from serversherpa.learning import timeclock as learning_timeclock
 from serversherpa.learning.models import LearningOverride
+from serversherpa.scans.wake import signal_raw_scans
 from serversherpa.security import address_blocks
 from serversherpa.services import auth as auth_service
 from serversherpa.services.asset_lookup import (
@@ -1721,6 +1722,7 @@ async def _store_scan_batch(
         await db.execute(pg_insert(RawScan).values(rows).on_conflict_do_nothing(
             index_elements=["client_scan_id"],
             index_where=text("client_scan_id IS NOT NULL")))
+        await signal_raw_scans(db)
 
     # last_seen_at only: updated_at means "this kiosk's configuration
     # changed", and ingesting scans does not change it.
@@ -1921,6 +1923,7 @@ async def enroll_rfid(
     }).on_conflict_do_nothing(
         index_elements=["client_scan_id"],
         index_where=text("client_scan_id IS NOT NULL")))
+    await signal_raw_scans(db)
 
     # last_seen_at only: the kiosk's own configuration did not change.
     device.last_seen_at = now
@@ -2225,6 +2228,7 @@ async def pack_container_asset(
     }).on_conflict_do_nothing(
         index_elements=["client_scan_id"],
         index_where=text("client_scan_id IS NOT NULL")))
+    await signal_raw_scans(db)
 
     # last_seen_at only: the kiosk's own configuration did not change.
     device.last_seen_at = now
@@ -2555,6 +2559,7 @@ async def load_truck_container(
     }).on_conflict_do_nothing(
         index_elements=["client_scan_id"],
         index_where=text("client_scan_id IS NOT NULL")))
+    await signal_raw_scans(db)
 
     # last_seen_at only: the kiosk's own configuration did not change.
     device.last_seen_at = now

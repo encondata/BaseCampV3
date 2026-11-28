@@ -8,7 +8,14 @@ per-scan commits + idempotent re-runs.
 
 Every attempt saves the matcher's trace (scans/matching.py trace_record)
 on the scan: on the raw row when it doesn't match or a rule fails, on the
-processed row when it matches (migration 0125)."""
+processed row when it matches (migration 0125).
+
+Lanes: one pass runs up to `lane_count()` scans at once. Status rules read
+an asset's (and its container's) current status before changing it, so
+`plan_groups` first works out what each scan touches and puts scans that
+share an asset, container or person in one group; a group runs one scan
+at a time in raw id order, groups run side by side. The result is the
+same as running the batch one scan at a time in arrival order."""
 
 import asyncio
 import logging
@@ -16,15 +23,20 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from serversherpa.config import get_settings
 from serversherpa.db.models import (
-    Asset, ProcessedScan, RawScan, StatusRuleExecution,
+    Asset, ContainerAsset, ProcessedScan, RawScan, StatusRuleExecution,
 )
-from serversherpa.scans.matching import match_scan, trace_record
+from serversherpa.scans import active
+from serversherpa.scans.matching import Match, match_scan, trace_record
+from serversherpa.scans.wake import WakeListener
 from serversherpa.status_rules.engine import RuleExecutionError, apply_rules
 
 logger = logging.getLogger("serversherpa.scans.worker")
 
-BATCH_LIMIT = 50
+FRESH_LIMIT = 200   # first-attempt rows claimed per pass
+BATCH_LIMIT = 50    # retry-sweep rows claimed per pass
+RATE_LOG_SECONDS = 30   # at most one rate line this often
 RETRY_SWEEP_SECONDS = 900   # unmatched rows re-tried every 15 min
 # Wall-clock time of the last sweep pass. Doubles as both the cadence
 # gate (has RETRY_SWEEP_SECONDS elapsed since we last swept?) and the
@@ -35,6 +47,9 @@ RETRY_SWEEP_SECONDS = 900   # unmatched rows re-tried every 15 min
 # RETRY_SWEEP_SECONDS is small (e.g. 0 in tests), immediately
 # resweeping rows this same process just stamped.
 _last_sweep: datetime | None = None
+
+# Scans run_once has handled since run_forever last logged the rate.
+_handled = 0
 
 _COPY_FIELDS = ("scanned_value", "scan_type", "status", "scanned_at",
                 "device_id", "operator_id", "site_id", "location_detail",
@@ -129,15 +144,139 @@ async def process_raw_scan(maker, raw_id: int) -> str:
         return "error"
 
 
+def lane_count() -> int:
+    """Scans the worker runs at once: the setting, kept between 1 and the
+    database pool size (each lane holds one connection)."""
+    settings = get_settings()
+    return max(1, min(settings.scan_worker_lanes, settings.database_pool_size))
+
+
+async def _plan_match(maker, raw_id: int) -> Match | None:
+    """What the scan would match right now, in its own short session; None
+    for a missing row. Raises when planning fails (plan_groups decides)."""
+    async with maker() as db:
+        row = (await db.execute(
+            select(RawScan.scanned_value, RawScan.scan_type)
+            .where(RawScan.id == raw_id))).first()
+        if row is None:
+            return None
+        return await match_scan(db, row.scanned_value, scan_type=row.scan_type)
+
+
+async def _containers_of(maker, asset_ids: set) -> dict:
+    """asset id -> the ids of the containers it is in."""
+    containers: dict = {}
+    async with maker() as db:
+        rows = await db.execute(
+            select(ContainerAsset.asset_id, ContainerAsset.container_id)
+            .where(ContainerAsset.asset_id.in_(asset_ids)))
+        for asset_id, container_id in rows:
+            containers.setdefault(asset_id, set()).add(container_id)
+    return containers
+
+
+async def plan_groups(maker, ids: list[int], lanes: int) -> list[list[int]]:
+    """Split `ids` into groups that may run side by side: scans that touch
+    the same asset, container or person (an asset touches its container
+    too) share a group, transitively. Each group is in ascending id order;
+    groups come back ordered by their lowest id.
+
+    A scan whose planning fails (a dropped connection, say) is planned once
+    more, alone, after the others. Only a second failure makes it touch
+    nothing: process_raw_scan records the failure when it runs the scan."""
+    ids = list(dict.fromkeys(ids))
+    gate = asyncio.Semaphore(max(1, lanes))
+    failed: list[int] = []
+
+    async def plan(raw_id: int) -> Match | None:
+        async with gate:
+            try:
+                return await _plan_match(maker, raw_id)
+            except Exception:
+                logger.debug("raw scan %s: planning failed; planned again alone",
+                             raw_id, exc_info=True)
+                failed.append(raw_id)
+                return None
+
+    async with asyncio.TaskGroup() as tg:
+        planned = [tg.create_task(plan(raw_id)) for raw_id in ids]
+    by_id = {raw_id: t.result() for raw_id, t in zip(ids, planned, strict=True)}
+    for raw_id in sorted(failed):
+        try:
+            by_id[raw_id] = await _plan_match(maker, raw_id)
+        except Exception:
+            logger.debug("raw scan %s: planning failed again; it touches nothing",
+                         raw_id, exc_info=True)
+    matches = [by_id[raw_id] for raw_id in ids]
+
+    asset_ids = {m.target_id for m in matches
+                 if m is not None and m.match_type == "asset"}
+    try:
+        containers = await _containers_of(maker, asset_ids) if asset_ids else {}
+    except Exception:
+        # Without containers nothing safe can be split off: run the whole
+        # batch as one group, in id order.
+        logger.warning("container lookup failed; running %d scans in one lane",
+                       len(ids), exc_info=True)
+        return [sorted(ids)]
+
+    parent = {raw_id: raw_id for raw_id in ids}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    owner: dict[tuple, int] = {}   # thing touched -> first scan touching it
+    for raw_id, match in zip(ids, matches, strict=True):
+        if match is None:
+            continue
+        touched = [(match.match_type, match.target_id)]
+        if match.match_type == "asset":
+            touched += [("container", cid)
+                        for cid in containers.get(match.target_id, ())]
+        for thing in touched:
+            if thing in owner:
+                parent[find(raw_id)] = find(owner[thing])
+            else:
+                owner[thing] = raw_id
+
+    groups: dict[int, list[int]] = {}
+    for raw_id in sorted(ids):
+        groups.setdefault(find(raw_id), []).append(raw_id)
+    return sorted(groups.values(), key=lambda g: g[0])
+
+
+async def _run_groups(maker, groups: list[list[int]], lanes: int) -> None:
+    """Groups side by side, at most `lanes` at once; one group's scans one
+    at a time in order. On cancellation every lane is cancelled and
+    awaited before this returns."""
+    gate = asyncio.Semaphore(max(1, lanes))
+
+    async def lane(group: list[int]) -> None:
+        async with gate:
+            for raw_id in group:
+                try:
+                    # looked up at call time so tests can wrap it
+                    await process_raw_scan(maker, raw_id)
+                except Exception:
+                    logger.exception("raw scan %s: lane failed", raw_id)
+
+    async with asyncio.TaskGroup() as tg:
+        for group in groups:
+            tg.create_task(lane(group))
+
+
 async def run_once(maker) -> bool:
     """One batch pass. The slow sweep re-tries previously attempted rows
     (late-registered tags); it runs at most every RETRY_SWEEP_SECONDS."""
-    global _last_sweep
+    global _last_sweep, _handled
     async with maker() as db:
         ids = list((await db.scalars(
             select(RawScan.id)
             .where(RawScan.match_attempted_at.is_(None))
-            .order_by(RawScan.id).limit(BATCH_LIMIT))).all())
+            .order_by(RawScan.id).limit(FRESH_LIMIT))).all())
         wall_now = datetime.now(UTC)
         if (_last_sweep is None
                 or (wall_now - _last_sweep).total_seconds()
@@ -149,9 +288,21 @@ async def run_once(maker) -> bool:
                 .where(RawScan.match_attempted_at < cutoff)
                 .order_by(RawScan.match_attempted_at).limit(BATCH_LIMIT))).all()
             _last_sweep = wall_now
-    for raw_id in ids:
-        await process_raw_scan(maker, raw_id)
-    return bool(ids)
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return False
+    lanes = lane_count()
+    await _run_groups(maker, await plan_groups(maker, ids, lanes), lanes)
+    _handled += len(ids)
+    return True
+
+
+_STATE_WORDS = {
+    "held": "is active: it holds the lock",
+    "taken": "on standby: another scan worker holds the lock",
+    "unreachable": "on standby: its lock connection cannot be opened, so it "
+                   "processes no scans",
+}
 
 
 async def run_forever(poll_seconds: float = 2.0) -> None:
@@ -160,18 +311,36 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     from serversherpa.system.db_logging import install
     from serversherpa.system.registry import start_heartbeat
 
+    global _handled
     install("scan-matching-worker")
     pause_state = {"paused": False}
     check_state = {}
     heartbeat = start_heartbeat("scan-matching-worker", "worker",
                                 meta_fn=lambda: dict(pause_state))
-    logger.info("scan-matching worker online — batch %d, sweep every %ds",
-                BATCH_LIMIT, RETRY_SWEEP_SECONDS)
-    maker = get_sessionmaker()
+    # Cuts the idle wait short when a scan is saved; the poll below stays
+    # the safety net when the listen connection is down.
+    wake = WakeListener()
+    # Only the lock holder claims scans (scans/active.py): two slots run a
+    # worker each against one database.
+    lock = active.ActiveLock()
     try:
+        await wake.ensure()
+        await lock.acquire()
+        state = lock.reason
+        logger.info("scan-matching worker online — %d lanes, batch %d, sweep "
+                    "every %ds, wake-up connection %s, %s", lane_count(), FRESH_LIMIT,
+                    RETRY_SWEEP_SECONDS, "up" if wake.connected else "down (polling)",
+                    _STATE_WORDS[state])
+        maker = get_sessionmaker()
+        loop = asyncio.get_running_loop()
+        _handled = 0
+        # The rate window opens with the first pass that handles a scan after
+        # the last rate line, so idle time before a burst is not counted.
+        window_start: float | None = None
         while True:
             # read-only mode's "also pause background services": idle (still
-            # heart-beating as paused) until the flag clears — no work lost
+            # heart-beating as paused) until the flag clears — no work lost.
+            # The lock is kept.
             if await poll_workers_paused(maker, check_state):
                 if not pause_state["paused"]:
                     logger.info("paused by read-only maintenance mode")
@@ -181,9 +350,44 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if pause_state["paused"]:
                 logger.info("resumed")
             pause_state["paused"] = False
-            worked = await run_once(maker)
-            if not worked:
+            holding = lock.held and await lock.check()
+            if not holding:
+                holding = await lock.acquire()
+            reason = "held" if holding else lock.reason
+            if reason != state:
+                logger.info("scan-matching worker %s", _STATE_WORDS[reason])
+                state = reason
+            if not holding:
+                # Standby: claim nothing, ignore wake-up signals, try again
+                # next poll.
                 await asyncio.sleep(poll_seconds)
+                continue
+            # Cleared before the pass: a scan saved during it still ends
+            # the wait after it.
+            wake.clear()
+            pass_start = loop.time()
+            worked = await run_once(maker)
+            if window_start is None and _handled > 0:
+                window_start = pass_start
+            if window_start is not None:
+                elapsed = loop.time() - window_start
+                if elapsed >= RATE_LOG_SECONDS:
+                    logger.info("handled %d scans in %.0fs (%.1f per second), "
+                                "%d lanes", _handled, elapsed,
+                                _handled / max(elapsed, 0.001), lane_count())
+                    _handled = 0
+                    window_start = None
+            if not worked:
+                await wake.ensure()
+                await wake.wait(poll_seconds)
     finally:
-        heartbeat.cancel()
-        await asyncio.gather(heartbeat, return_exceptions=True)
+        # Each step runs even if the one before raises or is cancelled
+        # again; the lock connection goes before the heartbeat is awaited.
+        try:
+            await lock.release()
+        finally:
+            try:
+                await wake.close()
+            finally:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
