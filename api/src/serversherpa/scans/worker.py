@@ -20,6 +20,7 @@ from serversherpa.db.models import (
     Asset, ProcessedScan, RawScan, StatusRuleExecution,
 )
 from serversherpa.scans.matching import match_scan, trace_record
+from serversherpa.scans.wake import WakeListener
 from serversherpa.status_rules.engine import RuleExecutionError, apply_rules
 
 logger = logging.getLogger("serversherpa.scans.worker")
@@ -165,10 +166,15 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     check_state = {}
     heartbeat = start_heartbeat("scan-matching-worker", "worker",
                                 meta_fn=lambda: dict(pause_state))
-    logger.info("scan-matching worker online — batch %d, sweep every %ds",
-                BATCH_LIMIT, RETRY_SWEEP_SECONDS)
-    maker = get_sessionmaker()
+    # Cuts the idle wait short when a scan is saved; the poll below stays
+    # the safety net when the listen connection is down.
+    wake = WakeListener()
     try:
+        await wake.ensure()
+        logger.info("scan-matching worker online — batch %d, sweep every %ds, "
+                    "wake-up connection %s", BATCH_LIMIT, RETRY_SWEEP_SECONDS,
+                    "up" if wake.connected else "down (polling)")
+        maker = get_sessionmaker()
         while True:
             # read-only mode's "also pause background services": idle (still
             # heart-beating as paused) until the flag clears — no work lost
@@ -181,9 +187,14 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if pause_state["paused"]:
                 logger.info("resumed")
             pause_state["paused"] = False
+            # Cleared before the pass: a scan saved during it still ends
+            # the wait after it.
+            wake.clear()
             worked = await run_once(maker)
             if not worked:
-                await asyncio.sleep(poll_seconds)
+                await wake.ensure()
+                await wake.wait(poll_seconds)
     finally:
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
+        await wake.close()
