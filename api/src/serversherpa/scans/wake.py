@@ -92,7 +92,8 @@ class WakeListener:
                 if not await self._healthy():
                     self._lost = True
             if not self.connected:
-                self._warn("scan worker wake-up connection lost; polling until it is back")
+                self._warn("scan worker wake-up connection lost; scans are picked up by the "
+                           "regular check until it is back")
                 await self._drop()
         if self._conn is not None:
             return
@@ -102,7 +103,8 @@ class WakeListener:
         try:
             await self._connect()
         except Exception:  # noqa: BLE001 - any failure means poll and retry later
-            self._warn("scan worker wake-up connection could not be opened; polling",
+            self._warn("scan worker wake-up connection could not be opened; scans are "
+                       "picked up by the regular check instead",
                        exc_info=True)
             return
         self._last_check = now

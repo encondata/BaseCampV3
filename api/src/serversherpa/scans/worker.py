@@ -297,6 +297,14 @@ async def run_once(maker) -> bool:
     return True
 
 
+_STATE_WORDS = {
+    "held": "is active: it holds the lock",
+    "taken": "on standby: another scan worker holds the lock",
+    "unreachable": "on standby: its lock connection cannot be opened, so it "
+                   "processes no scans",
+}
+
+
 async def run_forever(poll_seconds: float = 2.0) -> None:
     from serversherpa.db.engine import get_sessionmaker
     from serversherpa.system.admin_config import poll_workers_paused
@@ -317,13 +325,12 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     lock = active.ActiveLock()
     try:
         await wake.ensure()
-        is_active = await lock.acquire()
+        await lock.acquire()
+        state = lock.reason
         logger.info("scan-matching worker online — %d lanes, batch %d, sweep "
                     "every %ds, wake-up connection %s, %s", lane_count(), FRESH_LIMIT,
                     RETRY_SWEEP_SECONDS, "up" if wake.connected else "down (polling)",
-                    "active" if is_active
-                    else "on standby (another scan worker holds the lock, or it could "
-                         "not be taken)")
+                    _STATE_WORDS[state])
         maker = get_sessionmaker()
         loop = asyncio.get_running_loop()
         _handled = 0
@@ -346,18 +353,15 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             holding = lock.held and await lock.check()
             if not holding:
                 holding = await lock.acquire()
+            reason = "held" if holding else lock.reason
+            if reason != state:
+                logger.info("scan-matching worker %s", _STATE_WORDS[reason])
+                state = reason
             if not holding:
                 # Standby: claim nothing, ignore wake-up signals, try again
                 # next poll.
-                if is_active:
-                    logger.info("scan-matching worker on standby: its lock is gone "
-                                "or another scan worker holds it")
-                    is_active = False
                 await asyncio.sleep(poll_seconds)
                 continue
-            if not is_active:
-                logger.info("scan-matching worker is active: it holds the lock")
-                is_active = True
             # Cleared before the pass: a scan saved during it still ends
             # the wait after it.
             wake.clear()

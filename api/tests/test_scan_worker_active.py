@@ -277,3 +277,153 @@ async def test_once_does_not_take_the_lock(db, monkeypatch):
         assert await worker.run_once(get_sessionmaker()) is True
     assert await _raw_left(db) == 0
     assert "-lock" not in attempts
+
+
+def _count_connects(monkeypatch, *, refuse: dict | None = None) -> list[str]:
+    """Count connect_raw calls by suffix; refuse["lock"] True refuses -lock."""
+    attempts: list[str] = []
+    real = live.connect_raw
+
+    async def counting(suffix="-inbox"):
+        attempts.append(suffix)
+        if suffix == "-lock" and refuse is not None and refuse["lock"]:
+            raise OSError("connection refused")
+        return await real(suffix)
+
+    monkeypatch.setattr(live, "connect_raw", counting)
+    return attempts
+
+
+ACTIVE_LOG = "serversherpa.scans.active"
+
+
+def _active_records(caplog, level: int) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == ACTIVE_LOG and r.levelno == level]
+
+
+async def test_a_standby_keeps_one_connection(db, monkeypatch):
+    attempts = _count_connects(monkeypatch)
+    lock = active.ActiveLock()
+    try:
+        async with _holding():
+            for _ in range(3):
+                assert await lock.acquire() is False
+            assert attempts.count("-lock") == 1
+            assert lock.reason == "taken"
+            assert lock.held is False
+            pid = lock._conn.get_server_pid()
+
+        async def taken_over():
+            return await lock.acquire()
+        assert await _until(taken_over, 5.0)
+        assert lock._conn.get_server_pid() == pid
+        assert attempts.count("-lock") == 1
+        assert lock.reason == "held"
+    finally:
+        await lock.release()
+
+
+async def test_an_unreachable_lock_connection_warns_once_and_recovers(
+        db, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=ACTIVE_LOG)
+    refuse = {"lock": True}
+    _count_connects(monkeypatch, refuse=refuse)
+    lock = active.ActiveLock()
+    try:
+        for _ in range(3):
+            assert await lock.acquire() is False
+        assert lock.reason == "unreachable"
+        warnings = _active_records(caplog, logging.WARNING)
+        assert len(warnings) == 1
+        assert "processes no scans" in warnings[0].getMessage()
+        assert _active_records(caplog, logging.INFO) == []
+
+        refuse["lock"] = False
+        assert await lock.acquire() is True
+        assert lock.reason == "held"
+        infos = _active_records(caplog, logging.INFO)
+        assert len(infos) == 1
+        assert "open again" in infos[0].getMessage()
+        assert len(_active_records(caplog, logging.WARNING)) == 1
+    finally:
+        await lock.release()
+
+
+async def test_a_failed_try_query_drops_the_connection(db, monkeypatch):
+    import asyncpg
+
+    attempts = _count_connects(monkeypatch)
+    lock = active.ActiveLock()
+    pids: list[int] = []
+    real_fetchval = asyncpg.connection.Connection.fetchval
+
+    async def broken(self, *args, **kwargs):
+        pids.append(self.get_server_pid())
+        raise ConnectionResetError("half-open socket")
+
+    try:
+        # Patched only for this one acquire(): Connection has __slots__, so
+        # the method is replaced on the class while nothing else runs.
+        with monkeypatch.context() as m:
+            m.setattr(asyncpg.connection.Connection, "fetchval", broken)
+            assert await lock.acquire() is False
+        assert asyncpg.connection.Connection.fetchval is real_fetchval
+        assert lock.reason == "unreachable"
+        assert lock._conn is None
+
+        async def gone():
+            return not await _pid_alive(db, pids[0])
+        assert await _until(gone, 2.0)
+
+        assert await lock.acquire() is True
+        assert attempts.count("-lock") == 2
+        assert lock._conn.get_server_pid() != pids[0]
+    finally:
+        await lock.release()
+
+
+async def test_the_worker_says_why_it_stands_by(db, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=LOG)
+    caplog.set_level(logging.INFO, logger=ACTIVE_LOG)
+    made = _locks(monkeypatch)
+    calls = _count_calls(monkeypatch, real=False)
+    refuse = {"lock": False}
+    _count_connects(monkeypatch, refuse=refuse)
+
+    # Another scan worker holds the lock.
+    async with _holding():
+        task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+        try:
+            async def has_conn():
+                return bool(made) and made[0]._conn is not None
+            assert await _until(has_conn, 5.0)
+            pid = made[0]._conn.get_server_pid()
+            await asyncio.sleep(0.4)
+        finally:
+            await _stop(task)
+    assert calls == []
+    standby = _lines(caplog, "standby")
+    assert standby and all("another scan worker holds the lock" in m for m in standby)
+    assert _lines(caplog, "cannot be opened") == []
+
+    # A standby's connection is closed when the worker stops, too.
+    async def gone():
+        return not await _pid_alive(db, pid)
+    assert await _until(gone, 2.0)
+
+    # The lock connection cannot be opened.
+    caplog.clear()
+    refuse["lock"] = True
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.4)
+    finally:
+        await _stop(task)
+    assert calls == []
+    standby = _lines(caplog, "standby")
+    assert len(standby) == 1
+    assert "lock connection cannot be opened" in standby[0]
+    assert "another scan worker" not in standby[0]
+    warnings = _active_records(caplog, logging.WARNING)
+    assert len(warnings) == 1
+    assert "processes no scans" in warnings[0].getMessage()
