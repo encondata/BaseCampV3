@@ -250,6 +250,32 @@ async def test_a_value_the_matcher_raises_on_does_not_stop_the_batch(db, monkeyp
         assert raw.match_trace["outcome"] == "error"
 
 
+async def test_a_scan_whose_planning_fails_once_lands_in_its_assets_lane(db, monkeypatch):
+    db.add_all([Asset(serial_number="FLAKY-A"), Asset(serial_number="STEADY-B")])
+    first, second, other = _raw("FLAKY-A"), _raw("FLAKY-A"), _raw("STEADY-B")
+    for scan in (first, second, other):
+        db.add(scan)
+        await db.flush()
+    await db.commit()
+    real = worker.match_scan
+    failed: list[str] = []
+
+    async def flaky(session, value, **kwargs):
+        if value == "FLAKY-A" and not failed:
+            failed.append(value)
+            raise RuntimeError("connection dropped")
+        return await real(session, value, **kwargs)
+
+    monkeypatch.setattr(worker, "match_scan", flaky)
+
+    groups = await worker.plan_groups(get_sessionmaker(),
+                                      [first.id, second.id, other.id], 8)
+
+    assert failed == ["FLAKY-A"]
+    assert [first.id, second.id] in groups
+    assert [other.id] in groups
+
+
 async def _build_mixed() -> list[int]:
     """The mixed batch, in arrival order; returns the raw ids in that order."""
     async with get_sessionmaker()() as s:

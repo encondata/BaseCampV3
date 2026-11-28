@@ -152,20 +152,15 @@ def lane_count() -> int:
 
 
 async def _plan_match(maker, raw_id: int) -> Match | None:
-    """What the scan would match right now, in its own short session. A
-    missing row, or any failure, touches nothing: process_raw_scan records
-    the failure when it runs the scan."""
-    try:
-        async with maker() as db:
-            row = (await db.execute(
-                select(RawScan.scanned_value, RawScan.scan_type)
-                .where(RawScan.id == raw_id))).first()
-            if row is None:
-                return None
-            return await match_scan(db, row.scanned_value, scan_type=row.scan_type)
-    except Exception:
-        logger.debug("raw scan %s: planning failed", raw_id, exc_info=True)
-        return None
+    """What the scan would match right now, in its own short session; None
+    for a missing row. Raises when planning fails (plan_groups decides)."""
+    async with maker() as db:
+        row = (await db.execute(
+            select(RawScan.scanned_value, RawScan.scan_type)
+            .where(RawScan.id == raw_id))).first()
+        if row is None:
+            return None
+        return await match_scan(db, row.scanned_value, scan_type=row.scan_type)
 
 
 async def _containers_of(maker, asset_ids: set) -> dict:
@@ -184,17 +179,35 @@ async def plan_groups(maker, ids: list[int], lanes: int) -> list[list[int]]:
     """Split `ids` into groups that may run side by side: scans that touch
     the same asset, container or person (an asset touches its container
     too) share a group, transitively. Each group is in ascending id order;
-    groups come back ordered by their lowest id."""
+    groups come back ordered by their lowest id.
+
+    A scan whose planning fails (a dropped connection, say) is planned once
+    more, alone, after the others. Only a second failure makes it touch
+    nothing: process_raw_scan records the failure when it runs the scan."""
     ids = list(dict.fromkeys(ids))
     gate = asyncio.Semaphore(max(1, lanes))
+    failed: list[int] = []
 
     async def plan(raw_id: int) -> Match | None:
         async with gate:
-            return await _plan_match(maker, raw_id)
+            try:
+                return await _plan_match(maker, raw_id)
+            except Exception:
+                logger.debug("raw scan %s: planning failed; planned again alone",
+                             raw_id, exc_info=True)
+                failed.append(raw_id)
+                return None
 
     async with asyncio.TaskGroup() as tg:
         planned = [tg.create_task(plan(raw_id)) for raw_id in ids]
-    matches = [t.result() for t in planned]
+    by_id = {raw_id: t.result() for raw_id, t in zip(ids, planned, strict=True)}
+    for raw_id in sorted(failed):
+        try:
+            by_id[raw_id] = await _plan_match(maker, raw_id)
+        except Exception:
+            logger.debug("raw scan %s: planning failed again; it touches nothing",
+                         raw_id, exc_info=True)
+    matches = [by_id[raw_id] for raw_id in ids]
 
     asset_ids = {m.target_id for m in matches
                  if m is not None and m.match_type == "asset"}
