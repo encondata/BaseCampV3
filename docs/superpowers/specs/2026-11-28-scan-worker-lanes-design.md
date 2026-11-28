@@ -1,6 +1,8 @@
 # Scan worker: instant wake-up and lanes — design
 
-Date: 2026-11-28 · Status: waiting for Jimmy's approval.
+Date: 2026-11-28 · Status: approved by Jimmy 2026-11-28; built on branch
+`scan-worker-lanes`. Section 6 (one active worker) was added by the final
+review and is Claude's call, listed under "Decisions Claude made for Jimmy".
 
 ## Intent
 
@@ -52,9 +54,14 @@ point the worker's one CPU core was the limit.
 - Four places write `raw_scans`, all in `api/routes/kiosk.py` (scan
   batches, RFID enroll, container pack/unpack, truck load/unload). None
   signals the worker.
-- One `scan-matching-worker` container per environment
-  (`deploy/stack/api/compose.yml`). "10/10 workers" on the status page
-  counts ten different services, not ten scan workers.
+- One `scan-matching-worker` container per slot
+  (`deploy/stack/api/compose.yml`). An environment with two slots
+  (production always; rc1 is one) runs two of them against the same
+  database, the live slot's and the idle slot's. Today they race: each
+  skips a scan the other holds and goes on to the next, so two scans of
+  one server can be applied out of order whenever both are in the same
+  batch. "10/10 workers" on the status page counts ten different
+  services, not ten scan workers.
 - `notifications/live.py` already keeps a LISTEN connection for the inbox
   (`connect_raw`), so LISTEN/NOTIFY works against rc1's managed database.
 
@@ -209,6 +216,37 @@ connection is up.
 The scan worker goes from 1 busy connection to at most `lanes`, plus the
 listener. On rc1 that is about 10 more against 45 to 56 used of 200.
 
+### 6. One active worker
+
+Lanes keep an asset's scans in order inside one worker. Two workers on one
+database (two slots) break that, and instant wake-up makes it worse: both
+wake on the same signal and claim the same scans at the same moment. So
+only one scan worker works at a time.
+
+- A scan worker holds a Postgres session advisory lock
+  (`pg_try_advisory_lock`, key `0x5353_5343_414E_574B`, "SSSCANWK") on a
+  connection of its own from `notifications.live.connect_raw("-lock")`,
+  not from the pool. Advisory locks are per database, so test databases
+  and environments never meet.
+- **Active** (it holds the lock): it runs as described above. Before each
+  pass it checks the lock connection with a `SELECT 1` (10-second
+  timeout). If the connection is gone the lock is gone with it, so the
+  worker stops claiming and goes to standby.
+- **Standby** (another worker holds it): it claims nothing. It tries for
+  the lock every `poll_seconds` and ignores wake-up signals. When the
+  active worker stops or loses its connection, Postgres frees the lock
+  and a standby takes over within one poll.
+- The worker logs one INFO line each time it becomes active or goes to
+  standby, and says which at start-up. Its heartbeat is unchanged, so the
+  status page still counts it as running.
+- The paused state keeps the lock.
+- The lock connection is closed when the worker stops (`finally`), before
+  the heartbeat is awaited.
+- `--once` does not take the lock: it is a manual tool.
+- A worker from an older release does not know the lock. Until both slots
+  run a release that has it, the old worker keeps racing the new one, as
+  it does today.
+
 ## Decisions Claude made for Jimmy
 
 1. Wake-up is a signal sent by each scan route plus a guard test, not a
@@ -218,22 +256,36 @@ listener. On rc1 that is about 10 more against 45 to 56 used of 200.
 2. Eight lanes by default.
 3. Batch of 200 instead of 50 (only matters when there is a backlog).
 4. The scan is matched twice: once to plan its lane, once for real inside
-   its transaction. This costs one to three extra indexed reads a scan and
+   its transaction. Planning costs a short session per scan (the raw row
+   plus the matcher's lookups, usually one to three, at most nine) and
    leaves `process_raw_scan` untouched.
 5. Arrival order means raw id order, as today, not the device's scan time.
 6. A periodic log line instead of anything on a page.
+7. Only one scan worker works at a time (section 6). Found by the final
+   review: two-slot environments run two workers, which the first version
+   of this design missed. Without it the "same results" goal does not hold
+   on production. Cost: the idle slot's scan worker stands by instead of
+   helping, which is what the lanes design needs anyway.
+8. A scan whose planning fails is planned once more, alone, before it is
+   treated as touching nothing, so a one-off database error does not put
+   it in the wrong lane.
 
 ## Accepted limits
 
-- If an asset's identifier or container changes in the moment between
-  planning and running a scan (well under a second), that one scan may run
-  outside its asset's lane. The scan is still processed correctly on its
+- If an asset's identifier or container changes between planning and
+  running a scan (the time one batch takes: usually under a second, a few
+  seconds under a backlog), that one scan may run outside its asset's lane. The scan is still processed correctly on its
   own. The same kind of race exists today between the API and the worker.
 - Arrival order is the order the server numbered the scans. If two
   requests carrying scans of the same asset overlap, the later-numbered
   one can finish saving first and be applied first. Today the 2-second
   check usually hides this; with instant wake-up it can show. It needs two
-  devices sending the same asset within the same few milliseconds.
+  devices sending the same asset while the first request is still saving
+  (tens of milliseconds).
+- On a two-slot environment, the other slot's worker keeps racing until
+  that slot also runs a release with the lock (section 6): one more Update.
+- If the active worker loses its lock connection in the middle of a batch,
+  a standby can start while that batch finishes (at most one batch).
 - Manual status edits in the portal run the rules inside the API request
   and are not ordered against the worker. Unchanged.
 - An errored or unmatched scan is retried later (900 seconds), so a later
@@ -266,6 +318,13 @@ listener. On rc1 that is about 10 more against 45 to 56 used of 200.
   processed; the worker does not stop.
 - Cancelling the worker in the middle of a batch leaves no transaction
   open (the next test's table clean-up does not hang).
+- Two workers on one database: only the one holding the lock claims
+  scans; when it stops, the other takes over within a poll; a worker
+  whose lock connection is closed under it stops claiming.
+- Two scans of one person stay in order.
+- One lane and eight lanes also produce the same rule executions.
+- A scan whose planning fails once and then works lands in its asset's
+  lane.
 - Existing worker, CLI, system admin and kiosk scan tests pass unchanged.
 
 ## Proof on rc1
