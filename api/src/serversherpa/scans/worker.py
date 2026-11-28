@@ -327,7 +327,9 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
         maker = get_sessionmaker()
         loop = asyncio.get_running_loop()
         _handled = 0
-        window_start = loop.time()
+        # The rate window opens with the first pass that handles a scan after
+        # the last rate line, so idle time before a burst is not counted.
+        window_start: float | None = None
         while True:
             # read-only mode's "also pause background services": idle (still
             # heart-beating as paused) until the flag clears — no work lost.
@@ -359,15 +361,18 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             # Cleared before the pass: a scan saved during it still ends
             # the wait after it.
             wake.clear()
+            pass_start = loop.time()
             worked = await run_once(maker)
-            elapsed = loop.time() - window_start
-            if elapsed >= RATE_LOG_SECONDS:
-                if _handled > 0:
+            if window_start is None and _handled > 0:
+                window_start = pass_start
+            if window_start is not None:
+                elapsed = loop.time() - window_start
+                if elapsed >= RATE_LOG_SECONDS:
                     logger.info("handled %d scans in %.0fs (%.1f per second), "
                                 "%d lanes", _handled, elapsed,
                                 _handled / max(elapsed, 0.001), lane_count())
-                _handled = 0
-                window_start = loop.time()
+                    _handled = 0
+                    window_start = None
             if not worked:
                 await wake.ensure()
                 await wake.wait(poll_seconds)

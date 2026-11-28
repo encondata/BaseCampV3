@@ -6,6 +6,7 @@ same as running the batch one scan at a time."""
 import asyncio
 import itertools
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -526,3 +527,32 @@ async def test_busy_worker_logs_its_rate(db, monkeypatch, caplog):
 
     await _run_worker_until(never, timeout=0.3)
     assert _rate_lines(caplog) == []
+
+
+async def test_the_rate_window_starts_at_the_first_scan(db, monkeypatch, caplog):
+    """Idle time before a burst is not counted in the rate."""
+    _lanes(monkeypatch, 8)
+    monkeypatch.setattr(worker, "RATE_LOG_SECONDS", 1.0)
+    caplog.set_level(logging.INFO, logger="serversherpa.scans.worker")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.6)            # idle, inside the first second
+        burst = time.time()
+        db.add_all([Asset(serial_number=f"BURST-{n}") for n in range(3)])
+        db.add_all([_raw(f"BURST-{n}") for n in range(3)])
+        await db.commit()
+
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 5.0
+        while loop.time() < end and not _rate_lines(caplog):
+            await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    lines = [r for r in caplog.records if r.name == "serversherpa.scans.worker"
+             and "per second" in r.getMessage()]
+    assert len(lines) == 1
+    assert "3 scans" in lines[0].getMessage()
+    # The window opened with the burst, so the line comes a full window later.
+    assert lines[0].created - burst >= 0.9
