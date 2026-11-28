@@ -329,6 +329,31 @@ async def test_one_lane_and_eight_lanes_give_the_same_result(db, monkeypatch):
     assert raw == [(2, True), (8, True)]
 
 
+async def test_a_failed_container_lookup_runs_the_batch_as_one_group(
+        db, spy, monkeypatch, caplog):
+    _lanes(monkeypatch, 8)
+    caplog.set_level(logging.WARNING, logger="serversherpa.scans.worker")
+
+    async def broken(maker, asset_ids):
+        raise RuntimeError("connection dropped")
+
+    monkeypatch.setattr(worker, "_containers_of", broken)
+    db.add_all([Asset(serial_number=f"NOLOOK-{n}") for n in range(6)])
+    scans = [_raw(f"NOLOOK-{n}") for n in range(6)]
+    db.add_all(scans)
+    await db.commit()
+
+    assert await worker.run_once(get_sessionmaker()) is True
+
+    assert await _processed_raw_ids() == {s.id for s in scans}
+    assert spy.peak == 1
+    assert spy.order == sorted(spy.order)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING
+                and r.name == "serversherpa.scans.worker"]
+    assert len(warnings) == 1
+    assert warnings[0].exc_info is not None
+
+
 async def test_plan_groups_shape(db):
     a, b = Asset(serial_number="PG-A"), Asset(serial_number="PG-B")
     d = Asset(serial_number="PG-D")

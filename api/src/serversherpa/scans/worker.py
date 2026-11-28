@@ -167,6 +167,18 @@ async def _plan_match(maker, raw_id: int) -> Match | None:
         return None
 
 
+async def _containers_of(maker, asset_ids: set) -> dict:
+    """asset id -> the ids of the containers it is in."""
+    containers: dict = {}
+    async with maker() as db:
+        rows = await db.execute(
+            select(ContainerAsset.asset_id, ContainerAsset.container_id)
+            .where(ContainerAsset.asset_id.in_(asset_ids)))
+        for asset_id, container_id in rows:
+            containers.setdefault(asset_id, set()).add(container_id)
+    return containers
+
+
 async def plan_groups(maker, ids: list[int], lanes: int) -> list[list[int]]:
     """Split `ids` into groups that may run side by side: scans that touch
     the same asset, container or person (an asset touches its container
@@ -185,14 +197,14 @@ async def plan_groups(maker, ids: list[int], lanes: int) -> list[list[int]]:
 
     asset_ids = {m.target_id for m in matches
                  if m is not None and m.match_type == "asset"}
-    containers: dict = {}
-    if asset_ids:
-        async with maker() as db:
-            rows = await db.execute(
-                select(ContainerAsset.asset_id, ContainerAsset.container_id)
-                .where(ContainerAsset.asset_id.in_(asset_ids)))
-            for asset_id, container_id in rows:
-                containers.setdefault(asset_id, set()).add(container_id)
+    try:
+        containers = await _containers_of(maker, asset_ids) if asset_ids else {}
+    except Exception:
+        # Without containers nothing safe can be split off: run the whole
+        # batch as one group, in id order.
+        logger.warning("container lookup failed; running %d scans in one lane",
+                       len(ids), exc_info=True)
+        return [sorted(ids)]
 
     parent = {raw_id: raw_id for raw_id in ids}
 
