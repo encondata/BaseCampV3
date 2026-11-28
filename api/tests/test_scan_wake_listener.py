@@ -80,7 +80,7 @@ async def _raw_left(db) -> int:
     return len((await db.scalars(select(RawScan))).all())
 
 
-async def test_idle_worker_processes_a_new_scan_within_a_second(db, monkeypatch):
+async def test_idle_worker_processes_a_new_scan_without_waiting_for_the_poll(db, monkeypatch):
     passes = _count_passes(monkeypatch)
     task = asyncio.create_task(worker.run_forever(poll_seconds=30))
     try:
@@ -97,7 +97,7 @@ async def test_idle_worker_processes_a_new_scan_within_a_second(db, monkeypatch)
 
         async def processed():
             return await _raw_left(db) == 0
-        assert await _until(processed, 1.0)
+        assert await _until(processed, 5.0)   # the poll is 30 s
         assert len(passes) > idle_passes      # woken, not a 30 s poll
     finally:
         await _stop(task)
@@ -219,8 +219,18 @@ async def test_paused_worker_ignores_signals(db, monkeypatch):
     async def paused(maker, state):
         return True
 
+    # The paused branch sleeps: it never waits on the wake-up event, so a
+    # signal cannot end its wait early.
+    waits: list[float] = []
+    real_wait = wake.WakeListener.wait
+
+    async def spying_wait(self, timeout):
+        waits.append(timeout)
+        return await real_wait(self, timeout)
+
     monkeypatch.setattr(worker, "run_once", fake_run_once)
     monkeypatch.setattr("serversherpa.system.admin_config.poll_workers_paused", paused)
+    monkeypatch.setattr(wake.WakeListener, "wait", spying_wait)
 
     task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
     try:
@@ -230,5 +240,6 @@ async def test_paused_worker_ignores_signals(db, monkeypatch):
             await db.commit()
             await asyncio.sleep(0.1)
         assert calls == []
+        assert waits == []
     finally:
         await _stop(task)

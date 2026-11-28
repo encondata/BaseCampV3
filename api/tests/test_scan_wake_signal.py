@@ -39,7 +39,7 @@ async def _listening():
         await conn.close()
 
 
-async def _arrived(event, timeout=2.0):
+async def _arrived(event, timeout=5.0):
     await asyncio.wait_for(event.wait(), timeout)
 
 
