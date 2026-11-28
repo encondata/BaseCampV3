@@ -291,6 +291,11 @@ async def _set_asset_location_from_container(db, ctx, params) -> ActionOutcome:
 
 
 _SIDE = ParamField("side", "choice", options=("source", "destination"))
+# Lane safety. The scan worker runs scans of different assets at the same
+# time (scans/worker.py plan_groups). An action may write only the scan's
+# asset, its move row, its container (or the matched container or person),
+# or rows keyed by the rule and that thing. An action that writes anything
+# shared needs plan_groups to group by it first.
 _ACTION_LIST = [
     ActionDef("set_asset_status", "Set asset status",
               (ParamField("status", "status", options_source="status:asset"),),

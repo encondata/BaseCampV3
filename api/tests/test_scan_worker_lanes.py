@@ -23,8 +23,10 @@ from serversherpa.db.models import (
     RawScan,
     StatusRule,
     StatusRuleAction,
+    StatusRuleExecution,
 )
 from serversherpa.scans import worker
+from serversherpa.status_rules.catalog import ACTIONS
 from serversherpa.status_rules.engine import invalidate_cache
 from tests.test_scan_worker import _raw
 
@@ -169,6 +171,29 @@ async def test_container_scan_shares_a_lane_with_its_assets(db, spy, monkeypatch
 
     assert spy.calls[by_name.id][1] <= spy.calls[of_asset.id][0]
     assert await _processed_raw_ids() == {by_name.id, of_asset.id}
+
+
+async def test_two_scans_of_one_person_stay_in_order(db, spy, monkeypatch):
+    _lanes(monkeypatch, 8)
+    db.add(Person(first_name="Badge", last_name="Order", rfid_tag="E280PERSON"))
+    first = _raw("E280PERSON", scan_type="rfid", status="rfid_2_loading_dock")
+    db.add(first)
+    await db.commit()
+    second = _raw("E280PERSON", scan_type="rfid", status="rfid_2_loading_dock")
+    db.add(second)
+    db.add_all([Asset(serial_number=f"BESIDE-{n}") for n in range(6)])
+    db.add_all([_raw(f"BESIDE-{n}") for n in range(6)])
+    await db.commit()
+
+    assert await worker.run_once(get_sessionmaker()) is True
+
+    assert not overlap(spy.calls[first.id], spy.calls[second.id])
+    assert spy.calls[first.id][1] <= spy.calls[second.id][0]
+    async with get_sessionmaker()() as s:
+        types = set((await s.scalars(
+            select(ProcessedScan.match_type)
+            .where(ProcessedScan.raw_scan_id.in_([first.id, second.id])))).all())
+    assert types == {"person"}
 
 
 async def test_different_assets_run_at_the_same_time(db, spy, monkeypatch):
@@ -323,7 +348,16 @@ async def _snapshot(ids: list[int]):
             for p in (await s.scalars(select(ProcessedScan))).all())
         raw = sorted((pos[r.id], r.match_attempted_at is not None)
                      for r in (await s.scalars(select(RawScan))).all())
-        return ({x.serial_number: x.status for x in assets}, processed, raw)
+        scan_pos = {p.id: pos[p.raw_scan_id]
+                    for p in (await s.scalars(select(ProcessedScan))).all()}
+        # The first entry is the match record (with this run's ids); the
+        # rest are the actions.
+        executions = sorted(
+            (scan_pos.get(e.processed_scan_id, -1), e.rule_name, e.conditions_met,
+             repr(e.actions_applied[1:]))
+            for e in (await s.scalars(select(StatusRuleExecution))).all())
+        return ({x.serial_number: x.status for x in assets}, processed, raw,
+                executions)
 
 
 async def test_one_lane_and_eight_lanes_give_the_same_result(db, monkeypatch):
@@ -349,7 +383,8 @@ async def test_one_lane_and_eight_lanes_give_the_same_result(db, monkeypatch):
     eight_lanes = await _snapshot(ids)
 
     assert one_lane == eight_lanes
-    statuses, processed, raw = eight_lanes
+    statuses, processed, raw, executions = eight_lanes
+    assert len(executions) == 6
     assert statuses == {"MIX-A": "rfid_4_into_cage", "MIX-B": "rfid_1_cage_exit",
                         "MIX-C": "rfid_1_cage_exit"}
     assert len(processed) == 8
@@ -556,3 +591,19 @@ async def test_the_rate_window_starts_at_the_first_scan(db, monkeypatch, caplog)
     assert "3 scans" in lines[0].getMessage()
     # The window opened with the burst, so the line comes a full window later.
     assert lines[0].created - burst >= 0.9
+
+
+LANE_SAFE_ACTIONS = {
+    "set_asset_status", "set_initiative_asset_status", "set_container_status",
+    "set_asset_location_from_scan", "set_asset_location_from_initiative",
+    "set_initiative_asset_verified", "touch_container_audit", "clear_asset_location",
+    "clear_asset_site", "set_asset_location_from_container", "notify",
+}
+
+
+def test_rule_actions_are_the_lane_safe_ones():
+    assert set(ACTIONS) == LANE_SAFE_ACTIONS, (
+        "A status rule action was added or removed: scans of different assets run at "
+        "the same time, so a new action may write only the scan's asset, move row, "
+        "container or person (or rows keyed by the rule and that thing), or "
+        "plan_groups in scans/worker.py must group by what else it writes.")
