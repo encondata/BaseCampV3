@@ -27,6 +27,7 @@ from serversherpa.config import get_settings
 from serversherpa.db.models import (
     Asset, ContainerAsset, ProcessedScan, RawScan, StatusRuleExecution,
 )
+from serversherpa.scans import active
 from serversherpa.scans.matching import Match, match_scan, trace_record
 from serversherpa.scans.wake import WakeListener
 from serversherpa.status_rules.engine import RuleExecutionError, apply_rules
@@ -298,18 +299,26 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     # Cuts the idle wait short when a scan is saved; the poll below stays
     # the safety net when the listen connection is down.
     wake = WakeListener()
+    # Only the lock holder claims scans (scans/active.py): two slots run a
+    # worker each against one database.
+    lock = active.ActiveLock()
     try:
         await wake.ensure()
+        is_active = await lock.acquire()
         logger.info("scan-matching worker online — %d lanes, batch %d, sweep "
-                    "every %ds, wake-up connection %s", lane_count(), FRESH_LIMIT,
-                    RETRY_SWEEP_SECONDS, "up" if wake.connected else "down (polling)")
+                    "every %ds, wake-up connection %s, %s", lane_count(), FRESH_LIMIT,
+                    RETRY_SWEEP_SECONDS, "up" if wake.connected else "down (polling)",
+                    "active" if is_active
+                    else "on standby (another scan worker holds the lock, or it could "
+                         "not be taken)")
         maker = get_sessionmaker()
         loop = asyncio.get_running_loop()
         _handled = 0
         window_start = loop.time()
         while True:
             # read-only mode's "also pause background services": idle (still
-            # heart-beating as paused) until the flag clears — no work lost
+            # heart-beating as paused) until the flag clears — no work lost.
+            # The lock is kept.
             if await poll_workers_paused(maker, check_state):
                 if not pause_state["paused"]:
                     logger.info("paused by read-only maintenance mode")
@@ -319,6 +328,21 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if pause_state["paused"]:
                 logger.info("resumed")
             pause_state["paused"] = False
+            holding = lock.held and await lock.check()
+            if not holding:
+                holding = await lock.acquire()
+            if not holding:
+                # Standby: claim nothing, ignore wake-up signals, try again
+                # next poll.
+                if is_active:
+                    logger.info("scan-matching worker on standby: its lock is gone "
+                                "or another scan worker holds it")
+                    is_active = False
+                await asyncio.sleep(poll_seconds)
+                continue
+            if not is_active:
+                logger.info("scan-matching worker is active: it holds the lock")
+                is_active = True
             # Cleared before the pass: a scan saved during it still ends
             # the wait after it.
             wake.clear()
@@ -335,6 +359,13 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
                 await wake.ensure()
                 await wake.wait(poll_seconds)
     finally:
-        heartbeat.cancel()
-        await asyncio.gather(heartbeat, return_exceptions=True)
-        await wake.close()
+        # Each step runs even if the one before raises or is cancelled
+        # again; the lock connection goes before the heartbeat is awaited.
+        try:
+            await lock.release()
+        finally:
+            try:
+                await wake.close()
+            finally:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)

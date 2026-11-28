@@ -124,7 +124,11 @@ async def test_scan_saved_before_listen_is_not_left_waiting(db, listener):
 
 
 async def test_no_listener_still_processes_by_polling(db, monkeypatch, caplog):
+    real = live.connect_raw
+
     async def refuse(suffix="-inbox"):
+        if suffix != "-wake":       # the worker's lock connection still opens
+            return await real(suffix)
         raise OSError("connection refused")
 
     monkeypatch.setattr(live, "connect_raw", refuse)
