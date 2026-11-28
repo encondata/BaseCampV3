@@ -232,10 +232,16 @@ only one scan worker works at a time.
   pass it checks the lock connection with a `SELECT 1` (10-second
   timeout). If the connection is gone the lock is gone with it, so the
   worker stops claiming and goes to standby.
-- **Standby** (another worker holds it): it claims nothing. It tries for
-  the lock every `poll_seconds` and ignores wake-up signals. When the
-  active worker stops or loses its connection, Postgres frees the lock
-  and a standby takes over within one poll.
+- **Standby** (another worker holds it): it claims nothing. It keeps its
+  lock connection open, tries for the lock on it every `poll_seconds`,
+  and ignores wake-up signals. When the active worker stops or loses its
+  connection, Postgres frees the lock and a standby takes over within one
+  poll.
+- **Lock connection cannot be opened:** the worker cannot know it is the
+  only one, so it processes nothing. It logs one WARNING that says so
+  (not one per poll), keeps trying every `poll_seconds`, and logs one
+  INFO line when the connection opens again. Its log lines tell this
+  state apart from the ordinary standby.
 - The worker logs one INFO line each time it becomes active or goes to
   standby, and says which at start-up. Its heartbeat is unchanged, so the
   status page still counts it as running.
