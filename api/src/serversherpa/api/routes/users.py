@@ -910,9 +910,10 @@ async def set_roles(
         select(Role).where(Role.name.in_(desired | current or {""})))}
     for name in desired:
         role = role_rows.get(name)
-        # a hidden role (learning_admin while Learning is off) can't be
-        # given, but one the person holds may come back in the payload
-        if role is None or (name in hidden and name not in current):
+        # a hidden role (learning_admin while Learning is off) is refused
+        # by name whether the person holds it or not, so the answer never
+        # tells who holds it; a held one is kept below
+        if role is None or name in hidden:
             raise _err(422, "unknown_role")
         if role.scope_anchor in ("client", "partner"):
             raise _err(422, "role_requires_org")

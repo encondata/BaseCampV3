@@ -11,13 +11,14 @@ from sqlalchemy import select
 from serversherpa.config import get_settings
 from serversherpa.db.models import (
     AuditLog, Notification, NotificationGroup, NotificationGroupMember,
-    NotificationMembershipRequest, Person, PersonRole, UserAccount,
+    NotificationMembershipRequest, Person, PersonRole, RolePermission, UserAccount,
 )
 from serversherpa.notifications.requests import (
     RequestError, approver_ids, cancel_request, create_request, decide_request,
     is_member, resolve_copies,
 )
 from serversherpa.security.passwords import hash_password
+from tests.conftest import LEARNING_OFF_APPS
 
 PW = "CorrectHorse9!"
 
@@ -65,6 +66,19 @@ async def test_approver_ids_only_accounted_change_grantees_excluding_requester(d
     assert requester.id not in ids
     assert worker.id not in ids
     assert no_account_admin.id not in ids
+
+
+async def test_approver_ids_leave_out_a_held_hidden_role_with_learning_off(apps_env, db):
+    """Someone whose only notifications:change grant comes through
+    learning_admin is no approver while Learning is off: the hidden role is
+    inert. With Learning on they are one, as today."""
+    lee = await _person(db, "learning_admin", first="Lee", last="Learner",
+                        with_account=True)
+    db.add(RolePermission(role="learning_admin", resource="notifications", action="change"))
+    await db.commit()
+    assert lee.id in await approver_ids(db)
+    apps_env(LEARNING_OFF_APPS)
+    assert lee.id not in await approver_ids(db)
 
 
 # ── create_request ──────────────────────────────────────────────────

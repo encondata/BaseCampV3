@@ -496,17 +496,7 @@ async def test_set_roles_keeps_a_held_learning_admin(learning_off, client, seede
     lee = await _mk_user(db, first="Lee", last="Learner", email="lee@test.example.com",
                          roles=("staff", "learning_admin"))
     lee_id = lee.id
-    sam = await _mk_user(db, first="Sam", last="Staff", email="sam@test.example.com",
-                         roles=("staff",))
-    sam_id = sam.id
     admin = await login_admin(client, db, seeded_user)
-
-    # sending back the role they hold, hidden or not, saves
-    resp = await client.put(f"/users/{lee_id}/roles", headers=admin,
-                            json={"roles": ["staff", "learning_admin"]})
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == ["staff"]
-    assert await _active_roles(db, lee_id) == ["learning_admin", "staff"]
 
     # changing their other roles keeps it
     resp = await client.put(f"/users/{lee_id}/roles", headers=admin,
@@ -523,14 +513,32 @@ async def test_set_roles_keeps_a_held_learning_admin(learning_off, client, seede
 
     rows = list(await db.scalars(select(AuditLog).where(
         AuditLog.action == "role.set", AuditLog.entity_id == str(lee_id))))
-    assert len(rows) == 3
+    assert len(rows) == 2
     assert all("learning_admin" not in json.dumps(r.changes) for r in rows)
 
-    # giving it to someone who doesn't hold it is refused
-    resp = await client.put(f"/users/{sam_id}/roles", headers=admin,
-                            json={"roles": ["staff", "learning_admin"]})
-    assert resp.status_code == 422
-    assert resp.json()["detail"]["code"] == "unknown_role"
+
+async def test_set_roles_refuses_learning_admin_alike_for_holder_and_not(
+        learning_off, client, seeded_user, db):
+    """With Learning off the hidden role's name is refused the same way
+    whether the person holds it or not, so the answer never tells who holds
+    it. The one Lee holds stays."""
+    lee = await _mk_user(db, first="Lee", last="Learner", email="lee@test.example.com",
+                         roles=("staff", "learning_admin"))
+    lee_id = lee.id
+    sam = await _mk_user(db, first="Sam", last="Staff", email="sam@test.example.com",
+                         roles=("staff",))
+    sam_id = sam.id
+    admin = await login_admin(client, db, seeded_user)
+
+    answers = []
+    for pid in (lee_id, sam_id):
+        resp = await client.put(f"/users/{pid}/roles", headers=admin,
+                                json={"roles": ["staff", "learning_admin"]})
+        assert resp.status_code == 422, resp.text
+        answers.append(resp.json())
+    assert answers[0] == answers[1]
+    assert answers[0]["detail"]["code"] == "unknown_role"
+    assert await _active_roles(db, lee_id) == ["learning_admin", "staff"]
     assert await _active_roles(db, sam_id) == ["staff"]
 
 

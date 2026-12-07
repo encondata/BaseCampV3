@@ -121,6 +121,18 @@ async def test_archived_hidden_and_other_people_are_excluded(client, db, seeded_
         str(keep.id)]
 
 
+async def test_a_held_learning_admin_is_not_staff_with_learning_off(
+        client, db, seeded_user, learning_off):
+    """learning_admin is hidden and inert while Learning is off: someone who
+    holds only that role isn't staff, so the search leaves them out in the
+    query and they never use up the limit."""
+    hdrs = await _super(db, client)
+    await _person(db, "Yarrow", "Aaron", roles=("learning_admin",))
+    keep = await _person(db, "Yarrow", "Kept", roles=("worker",))
+    assert [r["person_id"] for r in await _search(client, hdrs, "yarrow", limit=1)] == [
+        str(keep.id)]
+
+
 async def test_natural_order_and_the_limit(client, db, seeded_user):
     hdrs = await _super(db, client)
     for n in (10, 2, 1):

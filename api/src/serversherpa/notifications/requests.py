@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resources import live_role_filter
 from serversherpa.db.models import (
     NotificationGroup, NotificationGroupMember, NotificationMembershipRequest,
     Person, PersonRole, RolePermission, UserAccount,
@@ -59,6 +60,7 @@ async def approver_ids(db: AsyncSession, *, exclude: uuid.UUID | None = None,
             PersonRole.revoked_at.is_(None),
             RolePermission.resource == resource,
             RolePermission.action == action,
+            *live_role_filter(),
         ))
     if exclude is not None:
         query = query.where(PersonRole.person_id != exclude)

@@ -20,6 +20,7 @@ from serversherpa.db.models import (
     AccessGroupMember,
     PersonRole,
     Role,
+    RolePermission,
     SystemConfig,
     TotpBackupCode,
     TrustedDevice,
@@ -29,6 +30,7 @@ from serversherpa.security import secretbox
 from serversherpa.security.tokens import TokenError
 from serversherpa.services import totp
 from serversherpa.services.auth import AuthError
+from tests.conftest import LEARNING_OFF_APPS
 
 
 async def _account(db, person):
@@ -175,6 +177,21 @@ async def test_policy_each_or_branch(db, seeded_user):
     # non-system rows) — restore the flag so a later run starts clean
     role.totp_required = False
     await db.commit()
+
+
+async def test_policy_ignores_a_held_hidden_role_with_learning_off(apps_env, db, seeded_user):
+    """learning_admin is hidden and inert while Learning is off: a Require
+    2FA flag set on it while Learning was on doesn't reach its holders,
+    since nobody can see or clear it. With Learning on it counts as today."""
+    account = await _account(db, seeded_user)
+    await _set_security(db, two_factor_enabled=True)
+    db.add(PersonRole(person_id=seeded_user.id, role="learning_admin"))
+    role = await db.get(Role, "learning_admin")
+    role.totp_required = True
+    await db.commit()
+    assert (await totp.policy_for(db, account)).required is True
+    apps_env(LEARNING_OFF_APPS)
+    assert (await totp.policy_for(db, account)).required is False
 
 
 async def test_enroll_confirm_and_verify(db, seeded_user):
@@ -375,6 +392,25 @@ async def test_reset_clears_everything(db, seeded_user):
     live = list(await db.scalars(select(TrustedDevice).where(
         TrustedDevice.person_id == account.person_id, TrustedDevice.revoked_at.is_(None))))
     assert live == []
+
+
+async def test_user_admins_leave_out_a_held_hidden_role_with_learning_off(
+        apps_env, db, seeded_user):
+    """Someone whose only users:change grant comes through learning_admin
+    gets no 2FA notice about another person while Learning is off: the
+    hidden role is inert. With Learning on they get one as today."""
+    from serversherpa.db.models import Person
+
+    lee = Person(first_name="Lee", last_name="Learner", email="lee@test.example.com")
+    db.add(lee)
+    await db.flush()
+    db.add_all([UserAccount(person_id=lee.id, email="lee@test.example.com", password_hash="x"),
+                PersonRole(person_id=lee.id, role="learning_admin"),
+                RolePermission(role="learning_admin", resource="users", action="change")])
+    await db.commit()
+    assert lee.id in await totp._user_admin_ids(db, exclude=seeded_user.id)
+    apps_env(LEARNING_OFF_APPS)
+    assert lee.id not in await totp._user_admin_ids(db, exclude=seeded_user.id)
 
 
 async def test_confirm_enrollment_notifies_owner_and_user_admins(db, seeded_user):

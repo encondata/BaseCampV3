@@ -8,6 +8,7 @@ from serversherpa.db.models import (
     NotificationGroupMember, PermissionOverride, Person, PersonRole, ResourceGroupGate,
     WorkerProfile,
 )
+from tests.conftest import LEARNING_OFF_APPS
 from tests.test_access_roles_api import login_admin
 from tests.test_users_api import _add_user, _token
 
@@ -240,6 +241,33 @@ async def test_activity_keeps_note_and_file_rows_by_others_for_admins(client, db
 
     rows = (await client.get(f"/users/{wan.id}/activity", headers=admin)).json()
     assert any(r["action"] == "attachment.add" for r in rows)
+
+
+async def test_activity_hides_learning_names_with_learning_off(apps_env, client, db, seeded_user):
+    """With Learning off the feed leaves out rows about the hidden role and
+    hidden names inside the others; the stored rows stay as they are."""
+    admin = await login_admin(client, db, seeded_user)
+    wan = await _add_user(db, first="Wan", last="Worker",
+                          email="wan@test.example.com", role="staff")
+    roles = {"roles": {"from": ["learning_admin", "staff"], "to": ["staff"]}}
+    db.add_all([
+        AuditLog(actor_person_id=seeded_user.id, entity_type="person",
+                 entity_id=str(wan.id), action="role.set", changes=roles),
+        AuditLog(actor_person_id=wan.id, entity_type="role", entity_id="learning_admin",
+                 action="matrix.update", changes={"granted": ["learning:view"]})])
+    await db.commit()
+
+    apps_env(LEARNING_OFF_APPS)
+    rows = (await client.get(f"/users/{wan.id}/activity", headers=admin)).json()
+    assert [r["changes"] for r in rows if r["action"] == "role.set"] == [
+        {"roles": {"from": ["staff"], "to": ["staff"]}}]
+    assert not any(r["action"] == "matrix.update" for r in rows)
+
+    apps_env("")
+    rows = (await client.get(f"/users/{wan.id}/activity", headers=admin)).json()
+    assert [r["changes"] for r in rows if r["action"] == "role.set"] == [roles]
+    assert [r["entity_id"] for r in rows if r["action"] == "matrix.update"] == [
+        "learning_admin"]
 
 
 # ── PUT /users/{id}/access-groups ───────────────────────────────────

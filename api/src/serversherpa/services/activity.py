@@ -4,13 +4,15 @@ email — those carry actor NULL and entity_id = the typed email).
 
 Shared by /auth/me/activity and /users/{id}/activity so the "about this
 person" rule has one home. Returns plain dicts shaped like MyActivityItem;
-the routes wrap them."""
+the routes wrap them. While Learning is off they leave out its hidden role
+and resource, as GET /audit does (access/resources.py)."""
 
 import uuid
 
 from sqlalchemy import and_, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resources import shown_audit_changes, shown_audit_rows
 from serversherpa.db.models import AuditLog, Person
 from serversherpa.services.entity_refs import resolve_entity_refs
 
@@ -41,7 +43,7 @@ async def person_activity(
             and_(AuditLog.entity_type.in_(ABOUT_ENTITY_TYPES),
                  AuditLog.entity_id.in_(identities),
                  *about_filters),
-        ))
+        ), *shown_audit_rows())
         .order_by(AuditLog.at.desc())
         .limit(limit)
     )).all()
@@ -56,7 +58,7 @@ async def person_activity(
         "actor_name": (actor.display_name
                        if actor is not None and log.actor_person_id != person_id
                        else None),
-        "changes": log.changes or {},
+        "changes": shown_audit_changes(log.changes or {}),
         "entity_name": refs.get((log.entity_type, log.entity_id or ""), {}).get("name"),
         "entity_summary": refs.get((log.entity_type, log.entity_id or ""), {})
                               .get("summary", {}),

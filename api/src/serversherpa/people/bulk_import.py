@@ -25,6 +25,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.access.resolver import can_touch_rank
+from serversherpa.access.resources import live_role_filter
 from serversherpa.access.role_mix import (
     CONFLICT_ROW_ERROR, assert_no_client_worker_mix, client_contact_ids,
 )
@@ -255,7 +256,7 @@ async def export_rows(db: AsyncSession) -> list[dict]:
     roles: dict[uuid.UUID, list[str]] = {}
     for pid, role in (await db.execute(
             select(PersonRole.person_id, PersonRole.role)
-            .where(PersonRole.revoked_at.is_(None))
+            .where(PersonRole.revoked_at.is_(None), *live_role_filter())
             .order_by(natural(PersonRole.role)))).all():
         roles.setdefault(pid, []).append(role)
     certs: dict[uuid.UUID, list[dict]] = {}

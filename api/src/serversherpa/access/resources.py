@@ -5,7 +5,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from sqlalchemy import ColumnElement, or_
+
 from serversherpa.config import learning_on
+from serversherpa.db.models import AuditLog, PersonRole
 from serversherpa.learning import LEARNING_ADMIN_ROLE
 
 ACTIONS: tuple[str, ...] = ("view", "add", "change", "delete")
@@ -166,6 +169,17 @@ def hidden_roles() -> frozenset[str]:
     return frozenset() if learning_on() else frozenset({LEARNING_ADMIN_ROLE})
 
 
+def live_role_filter() -> tuple[ColumnElement[bool], ...]:
+    """Where-clauses that leave out the hidden roles a person holds:
+    `PersonRole.role NOT IN hidden_roles()` while one is hidden, none
+    otherwise. Every query that reads people's roles outside the resolver
+    (badges, exports, 2FA, recipient lists, plan staff) splats it into its
+    `.where(...)`, so a hidden role is inert there too; the resolver's
+    `_grants_query` is the same rule."""
+    hidden = hidden_roles()
+    return (PersonRole.role.not_in(hidden),) if hidden else ()
+
+
 class _Grant(Protocol):
     principal_type: str
     principal_id: str | None
@@ -204,3 +218,43 @@ def shown_perms(perms: dict[str, dict[str, bool]]) -> dict[str, dict[str, bool]]
     Only for output; the server's own checks keep the full map."""
     hidden = hidden_resources()
     return {res: acts for res, acts in perms.items() if res not in hidden}
+
+
+# ── the audit views ──
+# Only what the views send changes; the stored rows never do.
+
+def shown_audit_rows() -> tuple[ColumnElement[bool], ...]:
+    """Where-clauses that leave out the audit rows about a hidden role or
+    resource (learning_admin's matrix and 2FA changes, the learning
+    resource's gates) while one is hidden; none otherwise."""
+    return tuple(
+        or_(AuditLog.entity_type != kind, AuditLog.entity_id.is_(None),
+            AuditLog.entity_id.not_in(names))
+        for kind, names in (("role", hidden_roles()), ("resource", hidden_resources()))
+        if names)
+
+
+def shown_audit_changes(changes: dict) -> dict:
+    """An audit row's `changes` as a view sends them while a role or
+    resource is hidden: hidden role names left out of role lists (role.set,
+    access.copy, demote), and a hidden resource's cells left out of matrix
+    and override changes (`learning:<action>` strings and keys, `learning`
+    keys, override rows on `learning`). Unchanged while nothing is hidden."""
+    roles, resources = hidden_roles(), hidden_resources()
+    if not roles and not resources:
+        return changes
+    cells = {f"{res}:{action}" for res in resources for action in ACTIONS}
+
+    def hidden(value: object) -> bool:
+        if isinstance(value, str):
+            return value in roles or value in resources or value in cells
+        return isinstance(value, dict) and value.get("resource") in resources
+
+    def shown(value: object) -> object:
+        if isinstance(value, list):
+            return [shown(v) for v in value if not hidden(v)]
+        if isinstance(value, dict):
+            return {k: shown(v) for k, v in value.items() if not hidden(k) and not hidden(v)}
+        return value
+
+    return shown(changes)

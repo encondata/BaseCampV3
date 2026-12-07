@@ -108,6 +108,30 @@ async def test_staff_company_and_logo_come_from_branding(db, seeded_user):
     assert await people_badge.logo_key(db, p) == "branding/east.png"
 
 
+async def test_a_held_learning_admin_is_inert_on_a_badge_with_learning_off(
+        db, seeded_user, learning_off):
+    """learning_admin is a hidden role while Learning is off: its holder keeps
+    it, but it neither prints on a badge nor makes them Staff."""
+    acme = await _partner(db, "Acme")
+    worker = await _person(db, roles=("worker", "learning_admin"),
+                           profile={"partner_id": acme.id})
+    only = await _person(db, roles=("learning_admin",), first_name="Lee")
+    payload = await people_badge.person_payload(db, worker.id)
+    assert payload["person_type"] == "Worker"
+    assert payload["roles"] == []
+    assert payload["company"] == acme.name
+    assert (await people_badge.person_payload(db, only.id))["person_type"] == ""
+    assert [s.person_type for s in await people_badge.summaries(db, [worker, only])] == [
+        "Worker", ""]
+
+
+async def test_a_learning_admin_is_staff_with_learning_on(db, seeded_user):
+    p = await _person(db, roles=("learning_admin",))
+    payload = await people_badge.person_payload(db, p.id)
+    assert payload["person_type"] == "Staff"
+    assert payload["roles"] == ["Learning admin"]
+
+
 async def test_a_worker_by_role_or_by_profile(db, seeded_user):
     by_role = await _person(db, roles=("worker",))
     payload = await people_badge.person_payload(db, by_role.id)

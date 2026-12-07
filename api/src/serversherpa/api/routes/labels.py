@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from serversherpa.access.defaults import SUPER_ADMIN_RANK
+from serversherpa.access.resources import live_role_filter
 from serversherpa.access.scope import scope_conditions
 from serversherpa.api.deps import (
     AuthContext, CurrentUser, DbSession, client_ip, require_permission, require_rank,
@@ -373,7 +374,8 @@ async def sample_people(
     sample-values route: it lists people across every partner."""
     staff = exists().where(PersonRole.person_id == Person.id, PersonRole.revoked_at.is_(None),
                            PersonRole.role == Role.name,
-                           Role.scope_anchor == people_badge.GLOBAL_ANCHOR)
+                           Role.scope_anchor == people_badge.GLOBAL_ANCHOR,
+                           *live_role_filter())
     worker = exists().where(PersonRole.person_id == Person.id, PersonRole.revoked_at.is_(None),
                             PersonRole.role == people_badge.WORKER_ROLE)
     profile = exists().where(WorkerProfile.person_id == Person.id)

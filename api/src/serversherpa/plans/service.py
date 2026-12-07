@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.access.resources import ACTIONS
+from serversherpa.access.resources import ACTIONS, live_role_filter
 from serversherpa.access.scope import scope_conditions
 from serversherpa.api.deps import AuthContext
 from serversherpa.db.models import (
@@ -515,7 +515,8 @@ def _is_staff():
     return exists().where(PersonRole.person_id == Person.id,
                           PersonRole.revoked_at.is_(None),
                           PersonRole.role == Role.name,
-                          Role.scope_anchor == GLOBAL_ANCHOR)
+                          Role.scope_anchor == GLOBAL_ANCHOR,
+                          *live_role_filter())
 
 
 async def is_staff(db: AsyncSession, person_id: uuid.UUID) -> bool:
