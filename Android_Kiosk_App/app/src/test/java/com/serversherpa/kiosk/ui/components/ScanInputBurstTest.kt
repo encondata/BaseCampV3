@@ -3,12 +3,15 @@ package com.serversherpa.kiosk.ui.components
 import android.view.InputDevice
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import com.serversherpa.kiosk.ui.guards.LocalStationActivity
 import com.serversherpa.kiosk.ui.theme.KioskTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -33,12 +36,15 @@ class ScanInputBurstTest {
     private val screen = MutableStateFlow("")
     private val submitted = mutableListOf<String>()
 
-    private fun show() {
+    /** [activity] is what the app provides as [LocalStationActivity]. */
+    private fun show(activity: () -> Unit = {}) {
         compose.setContent {
-            KioskTheme {
-                val value by screen.collectAsState()
-                ScanInput(value, onValueChange = { screen.value = it },
-                    onSubmit = { submitted += it; screen.value = "" }, placeholder = "Scan", keepFocus = false)
+            CompositionLocalProvider(LocalStationActivity provides activity) {
+                KioskTheme {
+                    val value by screen.collectAsState()
+                    ScanInput(value, onValueChange = { screen.value = it },
+                        onSubmit = { submitted += it; screen.value = "" }, placeholder = "Scan", keepFocus = false)
+                }
             }
         }
         compose.onNodeWithTag("scan-input").performClick()
@@ -107,5 +113,17 @@ class ScanInputBurstTest {
         burst("ab12\ncd")
         assertEquals(listOf("ab12"), submitted)
         assertEquals("cd", boxText())
+    }
+
+    /** Each change the box reports counts for a Time Clock station's returns, typed on the system
+     *  keyboard (no key the window sees) or by a scanner's keys (taken before the keyboard app). */
+    @Test fun everyChangeCountsAsStationActivity() {
+        var counted = 0
+        show { counted++ }
+        compose.onNodeWithTag("scan-input").performTextInput("A")
+        compose.waitForIdle()
+        assertEquals(1, counted)
+        burst("bc")
+        assertEquals(3, counted)
     }
 }

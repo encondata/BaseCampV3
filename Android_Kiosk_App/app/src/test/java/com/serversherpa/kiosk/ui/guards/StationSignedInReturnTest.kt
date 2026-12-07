@@ -1,12 +1,13 @@
 package com.serversherpa.kiosk.ui.guards
 
+import android.util.Log
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -14,16 +15,16 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performKeyInput
-import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.pressKey
 import androidx.lifecycle.Lifecycle
 import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
+import com.serversherpa.kiosk.STATION_RETURN_LOG_TAG
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
+import com.serversherpa.kiosk.core.rfid.TriggerEvent
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.FakeStationApi
@@ -33,11 +34,14 @@ import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.input.ScanEvent
 import com.serversherpa.kiosk.input.ScanSource
+import com.serversherpa.kiosk.input.rfid.FakeRfidReader
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.KioskApp
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.KEY_MISSING_TEXT
 import com.serversherpa.kiosk.waitUntilIdlingMain
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -50,14 +54,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
+import java.io.IOException
 import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * A signed-in Time Clock station through [KioskApp]: 5 minutes with no touch, key or scan signs
- * the person out and lands on Welcome, from any screen, even when the station key can't be had,
- * and the minutes with the screen off count. A regular kiosk, and a signed-out station, are left
- * alone.
+ * A signed-in Time Clock station through [KioskApp]: 5 minutes with no touch, key, typing, scan or
+ * RFID burst signs the person out and lands on Welcome, from any screen, even when the station key
+ * can't be had, and the minutes with the screen off count. The return runs one at a time with the
+ * Time Clock tile, holds touches while it signs out, and tries again when signing out fails. A
+ * regular kiosk, and a signed-out station, are left alone.
  *
  * Two clocks: the effects' `delay` runs on [compose]'s mainClock, and the 5 minutes are counted on
  * `SystemClock.elapsedRealtime`, which Robolectric moves only when told. [awake] moves both, as
@@ -81,6 +90,23 @@ class StationSignedInReturnTest {
     private class HeldSignOutApi : FakeKioskApi() {
         val release = CompletableDeferred<Unit>()
         override suspend fun signOut(serial: String) { super.signOut(serial); release.await() }
+    }
+
+    /** Holds each station-key request open until [release] completes; [tries] counts them. */
+    private class HeldIssueApi : FakeKioskApi() {
+        val release = CompletableDeferred<Unit>()
+        val tries = AtomicInteger()
+        override suspend fun issueStationKey(serial: String): String { tries.incrementAndGet(); release.await(); return super.issueStationKey(serial) }
+    }
+
+    /** The first sign-out call fails (before anyone is signed out, as a write that throws would);
+     *  the ones after it go through. */
+    private class SignOutFailsOnceApi : FakeKioskApi() {
+        private val failed = AtomicInteger()
+        override suspend fun signOut(serial: String) {
+            super.signOut(serial)
+            if (failed.getAndIncrement() == 0) throw IOException("the sign-out didn't go out")
+        }
     }
 
     private lateinit var c: AppContainer
@@ -149,6 +175,30 @@ class StationSignedInReturnTest {
         compose.waitForIdle()
     }
 
+    /** A hardware key the way MainActivity.dispatchKeyEvent handles one: noted on the container,
+     *  then passed on to the window, where with nothing focused nothing in the app sees it.
+     *  MainActivityConfigTest pins that MainActivity does this for every key. */
+    private fun hardwareKey(code: Int) {
+        compose.runOnUiThread {
+            for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                val key = KeyEvent(action, code)
+                c.noteKey(key)
+                compose.activity.dispatchKeyEvent(key)
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    /** [action] at 4 minutes keeps the person signed in at 5; 5 minutes after it, Welcome. */
+    private fun restartsTheCount(action: () -> Unit) {
+        awake(FOUR_MINUTES)
+        action()
+        awake(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
+        assertStillSignedIn()                                              // 5 minutes in, but activity at 4
+        awake(FOUR_MINUTES)
+        waitForWelcome()
+    }
+
     @Test fun fiveQuietMinutesSignOutAndShowWelcome() {
         kiosk()
         waitForHome()
@@ -184,20 +234,62 @@ class StationSignedInReturnTest {
         waitForWelcome()
     }
 
-    /** A hardware key (a reader typing as a keyboard) passes the app's root on its way to the
-     *  focused element. A tile holds keyboard focus here, so no touch is involved. */
-    @Test fun aHardwareKeyRestartsTheCount() {
+    /** A hardware key (a reader typing as a keyboard) on Home, where nothing has focus: no screen
+     *  sees it, but MainActivity notes every key, and that counts. */
+    @Test fun aHardwareKeyWithNothingFocusedRestartsTheCount() {
         kiosk()
         waitForHome()
-        awake(FOUR_MINUTES)
-        val tile = compose.onNodeWithTag("tile-ROLODEX")
-        tile.performSemanticsAction(SemanticsActions.RequestFocus)
-        tile.performKeyInput { pressKey(Key.A) }
-        compose.waitForIdle()
-        awake(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
-        assertStillSignedIn()
-        awake(FOUR_MINUTES)
-        waitForWelcome()
+        restartsTheCount {
+            assertTrue("nothing has focus", compose.onAllNodes(isFocused()).fetchSemanticsNodes().isEmpty())
+            hardwareKey(KeyEvent.KEYCODE_A)
+        }
+    }
+
+    /** The trigger read through the sled: a burst counts like a scan. */
+    @Test fun aRfidBurstRestartsTheCount() {
+        kiosk()
+        val reader = c.rfidReader as FakeRfidReader
+        val bursts = CopyOnWriteArrayList<List<String>>()
+        c.scope.launch { c.rfid.bursts.collect { bursts += it } }
+        c.rfid.start(); c.rfid.arm()
+        waitForHome()
+        runBlocking { c.rfid.connectNow() }
+        compose.waitForIdle(); Thread.sleep(250); compose.waitForIdle()   // the controller's own scope
+        restartsTheCount {
+            reader.emitTrigger(TriggerEvent.PRESSED)
+            compose.waitUntilIdlingMain { reader.inventoryRunning }
+            reader.emitTag("100348")
+            Thread.sleep(100)
+            reader.emitTrigger(TriggerEvent.RELEASED)
+            compose.waitUntilIdlingMain { bursts.isNotEmpty() }
+            Thread.sleep(100); compose.waitForIdle()                          // the return's collector, on the main thread
+        }
+    }
+
+    /** Typing on the system keyboard sends no touch or key the window sees: the Rolodex search
+     *  counts what is typed into it. */
+    @Test fun typingInTheRolodexSearchRestartsTheCount() {
+        kiosk()
+        waitForHome()
+        compose.onNodeWithTag("tile-ROLODEX").performClick()
+        waitForTag("rolodex-search")
+        restartsTheCount {
+            compose.onNodeWithTag("rolodex-search").performTextInput("Tina")
+            compose.waitForIdle()
+        }
+    }
+
+    /** Settings has a signed-out station's one-minute return around it: typed text restarts that
+     *  count and is passed on to this one. */
+    @Test fun typingInSettingsRestartsTheCount() {
+        kiosk()
+        waitForHome()
+        compose.onAllNodesWithText(runBlocking { c.identity.get().name }).onFirst().performClick()
+        waitForTag("kiosk-name")
+        restartsTheCount {
+            compose.onNodeWithTag("kiosk-name").performTextInput("x")
+            compose.waitForIdle()
+        }
     }
 
     /** The screen went off and the phone slept through the 5 minutes: waking it signs the person
@@ -254,6 +346,9 @@ class StationSignedInReturnTest {
 
         // Signed in again, Settings › This Kiosk (the kiosk's name in the top bar). Signed out,
         // Settings would stay put for another minute: Welcome now means the return went Home.
+        // The sign-out's clean-up ends first: no one signs in again within it, and its touch hold
+        // would come back for the instant sign-in below.
+        compose.waitUntilIdlingMain { c.stationReturnsUnderWay.value == 0 }
         c.auth.completePair(fakeSession(roles = listOf("admin"), maxRank = 60))
         waitForHome()
         compose.onAllNodesWithText(runBlocking { c.identity.get().name }).onFirst().performClick()
@@ -304,6 +399,75 @@ class StationSignedInReturnTest {
                 runBlocking { c.db.meta().get(ROLODEX_META_KEY) } == null
         }
         assertTrue("logout" in held.calls)
+    }
+
+    /** The Time Clock tile's work while the return is fetching the key waits for it, then finds
+     *  nobody signed in: one key, one sign-out. */
+    @Test fun theTimeClockTileWaitsForTheReturn() {
+        val held = HeldIssueApi()
+        kiosk(key = null, api = held)
+        waitForHome()
+        awake(STATION_SIGNED_IN_RETURN_MS)
+        compose.waitUntilIdlingMain { held.tries.get() == 1 }              // the return asked for the key
+        val tile = c.scope.async { c.startTimeclock() }
+        Thread.sleep(300)
+        assertEquals("the tile waits for the return", 1, held.tries.get())
+        held.release.complete(Unit)
+        waitForWelcome()
+        compose.waitUntilIdlingMain { tile.isCompleted }
+        runBlocking { tile.await() }                                       // done, and no error
+        assertEquals(1, held.tries.get())
+        assertEquals("station-key-1", c.stationKeys.get(ORIGIN))
+        assertEquals(1, held.calls.count { it == "logout" })
+    }
+
+    /** While the return signs the person out, a touch reaches nothing on the screen (nothing is
+     *  shown for it): the Rolodex tile doesn't open the Rolodex. */
+    @Test fun aTouchWhileTheReturnRunsReachesNothing() {
+        val held = HeldSignOutApi()
+        kiosk(api = held)
+        waitForHome()
+        awake(STATION_SIGNED_IN_RETURN_MS)
+        compose.waitUntilIdlingMain { "signOut" in held.calls }
+        assertTrue(c.stationReturnsUnderWay.value > 0)
+        compose.onNodeWithTag("tile-ROLODEX").performClick()
+        val opened = runCatching { compose.waitUntil(1_000) { compose.onAllNodesWithTag("rolodex-search").fetchSemanticsNodes().isNotEmpty() } }.isSuccess
+        assertFalse("the tap reached the tile", opened)
+        assertTrue(c.auth.state.value is AuthState.Authed)                  // still signing out
+        held.release.complete(Unit)
+        waitForWelcome()
+        compose.waitUntilIdlingMain { c.stationReturnsUnderWay.value == 0 }
+    }
+
+    /** A sign-out that fails is logged and tried again, and the station still ends on Welcome. */
+    @Test fun aSignOutThatFailsIsTriedAgain() {
+        ShadowLog.clear()
+        val failing = SignOutFailsOnceApi()
+        kiosk(api = failing)
+        c.stationReturnRetryMs = 100
+        waitForHome()
+        awake(STATION_SIGNED_IN_RETURN_MS)
+        waitForWelcome()
+        assertEquals(2, failing.calls.count { it == "signOut" })
+        assertEquals(1, failing.calls.count { it == "logout" })
+        assertTrue(ShadowLog.getLogsForTag(STATION_RETURN_LOG_TAG).any { it.type == Log.WARN && it.throwable is IOException })
+    }
+
+    /** An attempt that fails lets the touches go at once: until the next try, the person can use
+     *  the station. Signed out another way meanwhile, the return has nobody left to sign out. */
+    @Test fun theHoldEndsWithAnAttemptThatFails() {
+        val failing = SignOutFailsOnceApi()
+        kiosk(api = failing)
+        c.stationReturnRetryMs = 600_000                                   // no second try in this test
+        waitForHome()
+        awake(STATION_SIGNED_IN_RETURN_MS)
+        compose.waitUntilIdlingMain { "signOut" in failing.calls && c.stationReturnsUnderWay.value == 0 }
+        assertTrue(c.auth.state.value is AuthState.Authed)
+        compose.onNodeWithTag("tile-ROLODEX").performClick()                // touches reach the screen again
+        waitForTag("rolodex-search")
+        c.scope.launch { c.logout() }                                      // Sign out, by hand (off the main thread)
+        waitForWelcome()
+        assertEquals(2, failing.calls.count { it == "signOut" })
     }
 
     @Test fun aRegularKioskNeverReturns() {

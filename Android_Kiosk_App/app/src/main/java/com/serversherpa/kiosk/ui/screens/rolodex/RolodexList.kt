@@ -63,6 +63,7 @@ import com.serversherpa.kiosk.ui.components.PageHeader
 import com.serversherpa.kiosk.ui.components.SolidButton
 import com.serversherpa.kiosk.ui.components.hexColor
 import com.serversherpa.kiosk.ui.components.lineIcon
+import com.serversherpa.kiosk.ui.guards.LocalStationActivity
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcSearchIcon
 import com.serversherpa.kiosk.ui.theme.ChipTone
 import com.serversherpa.kiosk.ui.theme.FragmentMono
@@ -91,6 +92,7 @@ internal fun RolodexList(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalKioskColors.current
+    val activity = LocalStationActivity.current
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             val count = ui.rows.size
@@ -114,7 +116,7 @@ internal fun RolodexList(
             MiniButton("Try again", onClick = onRefresh, enabled = !ui.loading, modifier = Modifier.padding(bottom = 8.dp))
         }
         OutlinedTextField(
-            value = query, onValueChange = onQuery, singleLine = true,
+            value = query, onValueChange = { onQuery(it); activity() }, singleLine = true,
             placeholder = { Text("Search by name, job or company…", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             leadingIcon = { Icon(TcSearchIcon, contentDescription = null, tint = c.textMute, modifier = Modifier.size(20.dp)) },
             trailingIcon = if (query.isEmpty()) null else {

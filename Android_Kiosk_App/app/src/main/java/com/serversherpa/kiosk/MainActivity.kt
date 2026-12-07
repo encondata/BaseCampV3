@@ -59,12 +59,15 @@ class MainActivity : FragmentActivity() {
         uiMode = newConfig.uiMode
     }
 
-    /** Logs the first key from each external keyboard (a sled typing its barcodes), then always
-     *  passes the key on: nothing here swallows, consumes or collects a key. */
+    /** Logs the first key from each external keyboard (a sled typing its barcodes) and notes each
+     *  key down for a signed-in Time Clock station's return (every key comes through here, whether
+     *  or not anything has focus), then always passes the key on: nothing here swallows, consumes
+     *  or collects a key. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         inputDeviceFor(event.deviceId)?.let { d ->
             keyLog.note(d.id, d.name, d.vendorId, d.productId, d.isExternal, d.isVirtual)
         }
+        container.noteKey(event)
         return super.dispatchKeyEvent(event)
     }
 }

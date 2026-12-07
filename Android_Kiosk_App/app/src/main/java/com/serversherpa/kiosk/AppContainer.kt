@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.core.content.ContextCompat
 import androidx.datastore.core.DataStore
@@ -80,6 +81,7 @@ import com.serversherpa.kiosk.data.push.PushRegistrar
 import com.serversherpa.kiosk.data.rolodex.RolodexCacheStore
 import com.serversherpa.kiosk.data.station.StationKeyStore
 import com.serversherpa.kiosk.data.station.StationStatus
+import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.data.station.issueAndStore
 import com.serversherpa.kiosk.data.sync.Sync
 import com.serversherpa.kiosk.input.ScanBus
@@ -109,11 +111,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 
 private val Context.kioskDataStore by preferencesDataStore(name = "kiosk_prefs")
@@ -260,6 +268,33 @@ class AppContainer(
         )
     }
     val scanBus = ScanBus()
+
+    private val _lastInput = MutableStateFlow(Long.MIN_VALUE)
+    /** The last key down anywhere in the app's window, or the last change typed into a text field,
+     *  on elapsedRealtime: a signed-in Time Clock station's return counts both. MainActivity notes
+     *  every key ([noteKey]) before passing it on, whether or not anything has focus; the text
+     *  fields note each change ([noteTyping], through LocalStationActivity), since the system
+     *  keyboard sends no key the window sees. */
+    val lastInput: StateFlow<Long> = _lastInput.asStateFlow()
+
+    /** A key down counts for [lastInput]. Reads the key only: never consumes or changes it. */
+    fun noteKey(event: KeyEvent) {
+        if (event.action == KeyEvent.ACTION_DOWN) _lastInput.value = SystemClock.elapsedRealtime()
+    }
+
+    /** A change typed into a text field counts for [lastInput]. */
+    fun noteTyping() { _lastInput.value = SystemClock.elapsedRealtime() }
+
+    /** One station sign-out at a time: the Time Clock tile ([startTimeclock]) and each attempt of
+     *  the idle return ([returnStationToTimeclock]). */
+    private val stationSignOut = Mutex()
+    private val _stationReturnsUnderWay = MutableStateFlow(0)
+    /** Idle-return attempts under way: while above 0 and someone is still signed in, KioskApp
+     *  holds every touch (nothing is shown). Each attempt lets go as it ends, however it ends. */
+    val stationReturnsUnderWay: StateFlow<Int> = _stationReturnsUnderWay.asStateFlow()
+    /** How long a failed idle return waits before it tries again; a test seam. */
+    internal var stationReturnRetryMs = STATION_RETURN_RETRY_MS
+
     val dataWedgeReceiver = DataWedgeReceiver(scanBus)
     val flash = FlashController(scope)
     val sound = SoundPlayer(prefs, scope)
@@ -497,25 +532,61 @@ class AppContainer(
     /**
      * A Time Clock station's Home tile (the web's Start Time Clock): makes sure the station has
      * its key, then signs the person out, which leaves the station on Welcome. A key that can't
-     * be had throws ApiError and keeps the person signed in.
+     * be had throws ApiError and keeps the person signed in. One at a time with the idle return:
+     * when that signed the person out first, this finds nobody signed in and does nothing.
      */
     suspend fun startTimeclock() {
-        if (station.credentials() == null) issueStationKey()
-        logout()
+        stationSignOut.withLock {
+            if (auth.state.value !is AuthState.Authed) return
+            if (station.credentials() == null) issueStationKey()
+            logout()
+        }
     }
 
     /**
      * A signed-in Time Clock station left idle (StationSignedInReturn): the Time Clock tile's work,
      * except that a key that can't be had never keeps anyone signed in. The person is signed out
-     * anyway, and Welcome shows its missing-key state.
+     * anyway, and Welcome shows its missing-key state. One at a time with the tile, and touches are
+     * held while an attempt runs ([stationReturnsUnderWay]). A sign-out that fails is logged and
+     * tried again after [stationReturnRetryMs] while someone is still signed in at a Time Clock
+     * station; it stops once nobody is. Never throws, except to cancel.
      */
     suspend fun returnStationToTimeclock() {
+        while (true) {
+            try {
+                returnStationOnce()
+                return
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                Log.w(STATION_RETURN_LOG_TAG, "The idle Time Clock station couldn't sign the person out; trying again.", e)
+            }
+            val signedOutMeanwhile = withTimeoutOrNull(stationReturnRetryMs) { auth.state.first { it !is AuthState.Authed } } != null
+            if (signedOutMeanwhile) return
+            val stillStation = try {
+                prefs.setupSelection.first()?.stationType == TIMECLOCK_STATION
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { true /* can't tell: keep trying */ }
+            if (!stillStation) return
+        }
+    }
+
+    /** One attempt of [returnStationToTimeclock]: touches held until it ends. */
+    private suspend fun returnStationOnce() {
+        _stationReturnsUnderWay.update { it + 1 }
         try {
-            if (station.credentials() == null) issueStationKey()
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Welcome waits for its key */ }
-        logout()
+            stationSignOut.withLock {
+                if (auth.state.value !is AuthState.Authed) return
+                try {
+                    if (station.credentials() == null) issueStationKey()
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Welcome waits for its key */ }
+                logout()
+            }
+        } finally {
+            _stationReturnsUnderWay.update { it - 1 }
+        }
     }
 }
+
+/** How long a Time Clock station's failed idle return waits before it tries again. */
+internal const val STATION_RETURN_RETRY_MS = 30_000L
 
 val LocalAppContainer = staticCompositionLocalOf<AppContainer> { error("No AppContainer provided") }
 
@@ -524,3 +595,6 @@ internal const val SLED_LOG_TAG = "SledScanGuard"
 
 /** The tag of the one DataWedge line the container writes (its ENABLE_PLUGIN broadcast). */
 internal const val DATAWEDGE_LOG_TAG = "DataWedge"
+
+/** The tag of a signed-in Time Clock station's idle return (a sign-out that failed). */
+internal const val STATION_RETURN_LOG_TAG = "StationSignedInReturn"

@@ -7,12 +7,14 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Looper
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,14 +56,16 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowInputDevice
 import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 
 /**
  * The activity and manifest (spec tests 26, 29 and 30; ruling 15): every configuration change of
  * ruling 15 is handled in place (a burst survives a keyboard attaching or the phone turning),
  * edge-to-edge and the status-bar icons follow only a night-mode change, the vendor's
- * READ_EXTERNAL_STORAGE is gone, and every key goes on to the screen. Every activity a test here
- * builds is destroyed before the test ends ([closeEveryActivity], task H8).
+ * READ_EXTERNAL_STORAGE is gone, and every key goes on to the screen (each key down noted first for
+ * a Time Clock station's return). Every activity a test here builds is destroyed before the test
+ * ends ([closeEveryActivity], task H8).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = TestKioskApplication::class)
@@ -287,5 +291,24 @@ class MainActivityConfigTest {
         idle(100)
         assertEquals("ab", text)
         assertEquals(1, sledLines())
+    }
+
+    /** Every key down is noted for a signed-in Time Clock station's return, also with nothing
+     *  focused (no screen sees such a key), and the key still goes on untouched. */
+    @Test fun dispatchKeyEventNotesEveryKeyDownForTheStationReturn() {
+        val controller = build(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val container = (activity.application as TestKioskApplication).container
+        activity.setContent { Text("Nothing here takes a key") }
+        idle(500)
+
+        fun key(action: Int) = KeyEvent(0L, 0L, action, KeyEvent.KEYCODE_A, 0, 0, 7, 0, 0, InputDevice.SOURCE_KEYBOARD)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        val downAt = SystemClock.elapsedRealtime()
+        assertFalse("nothing took the key, so it went on as it came", activity.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN)))
+        assertEquals(downAt, container.lastInput.value)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        assertFalse(activity.dispatchKeyEvent(key(KeyEvent.ACTION_UP)))
+        assertEquals("a key down counts, its release doesn't", downAt, container.lastInput.value)
     }
 }

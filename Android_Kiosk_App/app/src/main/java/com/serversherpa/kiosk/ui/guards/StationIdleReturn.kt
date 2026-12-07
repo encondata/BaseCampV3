@@ -19,16 +19,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.data.auth.AuthState
-import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.ui.Routes
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.map
 
 /** On a Time Clock station an untouched signed-out page goes back to the time clock after this long. */
 const val TIMECLOCK_RETURN_MS = 60_000L
 
-/** Restarts [StationIdleReturn]'s count: text fields on those pages call it on every change,
- *  since typing on the system keyboard sends no touch the page could see. A no-op elsewhere. */
+/** Counts as activity for a Time Clock station's returns: text fields call it on every change,
+ *  since typing on the system keyboard sends no touch or key the app's window sees. KioskApp
+ *  points it at the signed-in return's count (AppContainer.noteTyping); on [StationIdleReturn]'s
+ *  pages it restarts that page's count, then passes it on. A no-op outside KioskApp. */
 val LocalStationActivity = staticCompositionLocalOf<() -> Unit> { {} }
 
 /**
@@ -53,11 +53,12 @@ fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: B
     val leaving by rememberUpdatedState(onLeave)
     val container = LocalAppContainer.current
     val auth by container.auth.state.collectAsStateWithLifecycle()
-    val station by remember(container) { container.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
-        .collectAsStateWithLifecycle(initialValue = false)
-    val active = station && auth == AuthState.Anon
+    val station by rememberIsTimeclockStation(container)
+    val active = station == true && auth == AuthState.Anon
     var touched by remember { mutableIntStateOf(0) }
-    val bump: () -> Unit = remember { { touched++ } }
+    // Passed on to the provider above too (KioskApp's), so typing here also counts signed in.
+    val outer = LocalStationActivity.current
+    val bump: () -> Unit = remember(outer) { { touched++; outer() } }
     LaunchedEffect(active, paused, touched, restartKey) {
         if (active && !paused) {
             delay(TIMECLOCK_RETURN_MS)

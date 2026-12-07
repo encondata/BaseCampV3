@@ -47,6 +47,7 @@ import com.serversherpa.kiosk.ui.components.PageHeader
 import com.serversherpa.kiosk.ui.components.SettingsRow
 import com.serversherpa.kiosk.ui.components.SetupCard
 import com.serversherpa.kiosk.ui.components.kioskViewModel
+import com.serversherpa.kiosk.ui.guards.LocalStationActivity
 import com.serversherpa.kiosk.ui.theme.ChipTone
 import com.serversherpa.kiosk.ui.theme.FragmentMono
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
@@ -75,6 +76,7 @@ private fun chipText(state: CheckState) = when (state) {
 fun PrinterSetupScreen(nav: NavHostController) {
     val container = LocalAppContainer.current
     val c = LocalKioskColors.current
+    val activity = LocalStationActivity.current
     val context = LocalContext.current
     val vm = kioskViewModel {
         val app = context.applicationContext
@@ -160,7 +162,7 @@ fun PrinterSetupScreen(nav: NavHostController) {
         }
         if (mode == FindMode.IP) {
             OutlinedTextField(
-                ui.ipText, vm::setIpText, singleLine = true, label = { Text("Printer IP") }, placeholder = { Text("192.168.1.50") },
+                ui.ipText, { vm.setIpText(it); activity() }, singleLine = true, label = { Text("Printer IP") }, placeholder = { Text("192.168.1.50") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { vm.useIp() }),
                 modifier = Modifier.fillMaxWidth(),
@@ -301,9 +303,10 @@ internal fun OffsetFields(vm: PrinterSetupViewModel, ui: PrinterSetupUi, dpi: In
 @Composable
 private fun OffsetField(label: String, hint: String, value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
     val c = LocalKioskColors.current
+    val activity = LocalStationActivity.current
     var focused by remember { mutableStateOf(false) }
     OutlinedTextField(
-        value, onChange, singleLine = true, label = { Text(label) },
+        value, { onChange(it); activity() }, singleLine = true, label = { Text(label) },
         // The phone pad has a minus sign; Compose's number pad is unsigned.
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { onDone() }),

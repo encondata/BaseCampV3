@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import com.serversherpa.kiosk.core.scan.SledScanGuard
+import com.serversherpa.kiosk.ui.guards.LocalStationActivity
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
 import kotlinx.coroutines.delay
 
@@ -110,7 +111,8 @@ internal class StaleFieldText(initial: String) {
  * screen can still set or clear it through [value].
  *
  * Typing is noted on [LocalSledScanGuard], and a submit the sled's scanner already delivered is
- * refused there: the box is cleared and nothing is submitted.
+ * refused there: the box is cleared and nothing is submitted. Each change the box reports also
+ * counts as activity for a Time Clock station's returns ([LocalStationActivity]).
  */
 @OptIn(ExperimentalComposeUiApi::class) // onPreInterceptKeyBeforeSoftKeyboard
 @Composable
@@ -128,13 +130,14 @@ fun ScanInput(
 ) {
     val requester = remember { FocusRequester() }
     val guard = LocalSledScanGuard.current
+    val activity = LocalStationActivity.current
     val echoes = remember { ScanBoxEchoes(value) }
     val drawnText = remember { StaleFieldText(value) }
     var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     if (echoes.isScreensOwn(value)) field = TextFieldValue(value, TextRange(value.length))
     // Every draw hands the text field the box's text, so it no longer holds an old one.
     SideEffect { drawnText.drawn(field.text) }
-    fun report(text: String) { echoes.reported(text); onValueChange(text) }
+    fun report(text: String) { echoes.reported(text); onValueChange(text); activity() }
     fun empty() { field = TextFieldValue(""); drawnText.emptied(); echoes.reported("") }
     fun submit() {
         val v = field.text.trim()
