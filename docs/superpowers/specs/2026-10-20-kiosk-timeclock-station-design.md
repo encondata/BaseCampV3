@@ -258,7 +258,9 @@ cache (`STATION_SYNC` in `edge/sync.py`), and `CACHEABLE` already covers
     the Rolodex and Notifications before Troubleshooting). Scanning, RFID
     Enroll and Label Printing show grayed with "This phone is a Time Clock
     station. Set it up as a regular kiosk to scan.", and their routes go back
-    to Home.
+    to Home. Printer Setup, opened from Settings › Troubleshooting, stays
+    open there (amended 2026-12-07, ruling R11: a setup choice hides nothing
+    in Settings, and it needs no scan type).
 
 This adds a `timeclock` entry to `STATION_TILES`. Jimmy owns those lists, so
 this is flagged for him. *(My call on the contents.)*
@@ -575,6 +577,14 @@ station mode.
   person out to Welcome the same way, with nothing shown first, even when
   the station key can't be issued then (amended 2026-12-06, see
   `2026-12-06-android-station-escape-design.md` §3; Android only so far).
+  - The count is kept by the app, not the screen: a screen closed and
+    opened again counts on, and signs out at once when the 5 minutes are
+    past (amended 2026-12-07).
+  - A Time Clock station never resumes a session when the app starts: the
+    person is signed out before anything is shown, or the session is
+    dropped on the phone if that fails (amended 2026-12-07).
+  - Printer Setup, opened from Settings › Troubleshooting, stays open at a
+    signed-in station (amended 2026-12-07, ruling R11).
 - The station syncs **people only**, through the station route. It does
   this when Welcome starts and each time the flow returns to it.
 - Key errors:

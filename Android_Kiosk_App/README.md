@@ -113,18 +113,20 @@ Labels are made on the device by the shared TypeScript generator in `../kiosk/sr
 Kiosk Setup › **Time Clock** makes this device a dedicated time clock. It signs out to a Welcome screen, and crews clock in and out there by name or with the QR code from the portal's /me page.
 - The station key is kept in EncryptedSharedPreferences and bound to the API origin. Changing the API URL drops it, and you run Kiosk Setup again.
 - The gear on Welcome opens sign-in.
-- Signed in, Home shows the Time Clock tile first, then the regular tiles (the Rolodex and Notifications for admins). Scanning, RFID Enroll and Label Printing are grayed with "This phone is a Time Clock station. Set it up as a regular kiosk to scan."
-- Design and rulings: `../docs/superpowers/specs/2026-10-20-kiosk-timeclock-station-design.md` (Implementation notes, phases 2 and 3).
+- Signed in, Home shows the Time Clock tile first, then the regular tiles (the Rolodex and Notifications for admins). Scanning, RFID Enroll and Label Printing are grayed with "This phone is a Time Clock station. Set it up as a regular kiosk to scan." Printer Setup, opened from Settings › Troubleshooting, still opens.
+- The sign-in page from the gear shows the assigned person's fingerprint card, as on a personal phone (see Sign-in).
+- Signed in, 5 minutes with no touch, key or scan signs the person out to Welcome, with nothing shown first. The count is the app's, so closing and opening the screen doesn't restart it. When the app starts, a station never resumes a session: the person is signed out before anything shows.
+- Design and rulings: `../docs/superpowers/specs/2026-10-20-kiosk-timeclock-station-design.md` (Implementation notes, phases 2 and 3) and `../docs/superpowers/specs/2026-12-06-android-station-escape-design.md` (fingerprint, the full Home and the 5-minute return).
 
 ## Sign-in
 
 Besides email and password, the link with phone and the move password, a person's own phone can sign in with a fingerprint or face. Design and rulings: `../docs/superpowers/specs/2026-10-23-kiosk-biometric-sign-in-design.md`.
-- **Who it's for.** Only the person assigned to the phone in the portal (Scanning Hardware › Kiosks › the device › Personal device). A device with a station key or a station type (label, RFID, time clock) is shared, so it never qualifies.
+- **Who it's for.** Only the person assigned to the phone in the portal (Scanning Hardware › Kiosks › the device › Personal device). A device with a station key or a station type (label, RFID) is shared, so it never qualifies. A Time Clock station is the exception for signing in: its assigned person signs in with a key made before the phone became a station. It never enrolls one.
 - **Turning it on.** After a password sign-in on that phone, the app offers "Use fingerprint or face…". Turn on runs the system prompt once.
 - **How it works.** The phone holds an EC key in Android Keystore that only a strong biometric can unlock. The server checks Android key attestation when the key is registered, and each sign-in answers a one-time challenge with a signature. The phone stores no password or token for it.
 - **30 days.** Biometric sign-in lasts 30 days from the last password sign-in. Biometric sign-ins don't extend it; a password sign-in does.
 - **Sign-in screen.** It opens on a "Sign in as …" card and starts the prompt. **Other account** opens the usual choices, and **Use password** opens the password form with the person's email filled in.
-- **When it turns off.** A new fingerprint is enrolled or the screen lock is removed (Android invalidates the key, and the app drops it). The password is changed or reset, the account is disabled, or the phone is reassigned to someone else (or made non-personal). After a key is dropped, the next password sign-in offers it again.
+- **When it turns off.** A new fingerprint is enrolled or the screen lock is removed (Android invalidates the key, and the app drops it). The password is changed or reset, the account is disabled, or the phone is reassigned to someone else (or made non-personal). After a key is dropped, the next password sign-in offers it again, except at a station. To get it back there, set the phone up as a regular kiosk, sign in by password, accept the offer, then set up Time Clock again.
 - **Forget.** In Settings › This Kiosk, on /me, or on the user page. The device's page in the portal can forget it too.
 
 **Server.** `SS_KIOSK_SIGNING_DIGESTS` lists the allowed app signing-certificate SHA-256 digests (release, Play app signing, and the debug key in dev); enrollment is refused for any other. `serversherpa refresh-attestation-status` seeds Google's revocation list, which the notification worker then refreshes daily. Enrollment is refused until a list exists.

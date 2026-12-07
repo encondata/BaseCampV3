@@ -77,6 +77,9 @@ Jimmy chose "Full Home, 3 tiles explained":
   "This phone is a Time Clock station. Set it up as a regular kiosk to scan." A station never has
   a scan type and never runs the move sync (even when its setup names a move), so they can't work
   there. Their routes bounce the same way (SetupGate uses the same availability rule as Home).
+  Printer Setup is the one exception: it shares Label Printing's route but stays open at a
+  station when opened from Settings › Troubleshooting, as before this round, since a setup
+  choice hides nothing in Settings and it needs no scan type (ruling R11, 2026-12-07).
 - Asset Lookup, Containers and Trucks behave as on a regular kiosk. Containers and Trucks are
   placeholders today. Asset Lookup stays live: online it asks the server, which answers an admin
   with no move; a non-admin finds what any kiosk without that move would.
@@ -91,6 +94,15 @@ tile does. Any touch or scan restarts the 5 minutes. Nothing is shown before it 
 station key is missing and can't be issued at that moment (offline, or the portal refuses), the
 person is signed out anyway: Welcome then shows its existing missing-key state and keeps trying,
 rather than leaving someone's session open on the station.
+
+The count outlives the screen (amended 2026-12-07, final review): it is kept by the app, not by
+the screen, so a station whose screen is closed and opened again while someone is signed in
+counts on from the last touch, key or scan, and signs the person out at once if the 5 minutes
+have passed. When the app itself starts again (after a restart or the phone killing it), a Time
+Clock station never resumes the session it finds: the person is signed out before anything is
+shown, and if the server can't be reached the session is dropped on the phone. So a crash or a
+restart during use at a station signs the person out, the safe way round; keeping it would mean
+storing the count across restarts on the wall clock.
 
 ### 4. The portal's device page tells the truth
 
