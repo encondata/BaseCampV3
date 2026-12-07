@@ -51,7 +51,8 @@ class BiometricSignInTest {
         val bio: BiometricSignIn,
         var stationKey: Boolean,
         var stationKeyError: Exception? = null,
-        /** While true, reading the saved setup throws (every other read still works). */
+        /** While true, every read of the store throws once a setup is stored (KioskPrefs reads all
+         *  go through it); writes still work. */
         var setupUnreadable: Boolean = false,
     ) {
         suspend fun serial() = prefs.serial.first()!!

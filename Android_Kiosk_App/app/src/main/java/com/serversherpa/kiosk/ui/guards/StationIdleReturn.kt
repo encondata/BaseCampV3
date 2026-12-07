@@ -35,13 +35,14 @@ val LocalStationActivity = staticCompositionLocalOf<() -> Unit> { {} }
  * The pages a signed-out Time Clock station can reach from Welcome's gear (sign-in, and Settings
  * from sign-in's gear) go back to Welcome after [TIMECLOCK_RETURN_MS] with no touch, so a
  * worker who wandered in can't strand the station there (Login.tsx's idle return). Any touch,
- * a change of [restartKey] (typed text), or a call to [LocalStationActivity] starts the count again. Signed in, or on any other
- * kiosk, it does nothing. While [paused] (a matched fingerprint the server is checking) it waits,
- * then counts again from the start, so a sign-in under way is never cut off: [isPaused] (default:
- * [paused]) is read once more right after the delay, since [paused] arrives by recomposition and
- * can be a frame late; if it is true then, the count runs again (a pause that ended before it
- * ever recomposed would otherwise strand the page). [onLeave] runs right before the page is left (the sign-in page closes its
- * fingerprint prompt there, which would otherwise stay up through the page's fade-out).
+ * a change of [restartKey] (typed text), or a call to [LocalStationActivity] starts the count
+ * again. Signed in, or on any other kiosk, it does nothing. While [paused] (a matched fingerprint
+ * the server is checking) it waits, then counts again from the start, so a sign-in under way is
+ * never cut off: [isPaused] (default: [paused]) is read once more right after the delay, since
+ * [paused] arrives by recomposition and can be a frame late; if it is true then, the count runs
+ * again (a pause that ended before it ever recomposed would otherwise strand the page). [onLeave]
+ * runs right before the page is left (the sign-in page closes its fingerprint prompt there, which
+ * would otherwise stay up through the page's fade-out).
  */
 @Composable
 fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: Boolean = false,
