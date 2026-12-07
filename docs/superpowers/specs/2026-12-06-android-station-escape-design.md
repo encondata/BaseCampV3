@@ -140,10 +140,10 @@ already a station is still refused (see My calls). The API's device detail gets 
 - Android (Robolectric): the card and the auto prompt on a Time Clock station's sign-in page; no
   card on a Label/RFID station or with a bare key; a `no_biometric` answer on a Time Clock
   station keeps the key; the 60 s return keeps running while the prompt is open and waits while
-  a matched fingerprint is checked; Home's list and the
-  three grayed tiles with their line; the routes bounce; the 5-minute signed-in return, reset by a
-  touch and by a scan. Tests that pin today's behavior change: `FeaturesTest`,
-  `StationModeTest.stationHomeShowsFourTiles`, `BiometricSignInTest`, `BiometricLoginTest`.
+  a matched fingerprint is checked; Home's list and the three grayed tiles with their line; the
+  routes bounce; the 5-minute signed-in return, reset by a touch and by a scan. Tests that pin
+  today's behavior change: `FeaturesTest`, `StationModeTest.stationHomeShowsFourTiles`,
+  `BiometricSignInTest`, `BiometricLoginTest`.
 - Portal (vitest): a Time Clock station with an assignment and a key shows the fingerprint status
   and "Forget fingerprint"; Label/RFID stations still show "Shared station".
 - Hardware, on the Pixel (assigned to Jimmy, with his fingerprint key): set up as a Time Clock

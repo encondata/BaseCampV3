@@ -96,7 +96,8 @@ fun LoginScreen(nav: NavHostController) {
     val station by remember(container) { container.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
         .collectAsStateWithLifecycle(initialValue = false)
 
-    StationIdleReturn(nav, restartKey = listOf(ui.email, ui.password, ui.movePassword, ui.view), paused = ui.bioChecking) { LoginContent(
+    StationIdleReturn(nav, restartKey = listOf(ui.email, ui.password, ui.movePassword, ui.view), paused = ui.bioChecking,
+        isPaused = { vm.state.value.bioChecking }, onLeave = vm::cancelBiometric) { LoginContent(
         ui = ui,
         backToTimeclock = if (station) goHome else null,
         kioskName = identity.name,

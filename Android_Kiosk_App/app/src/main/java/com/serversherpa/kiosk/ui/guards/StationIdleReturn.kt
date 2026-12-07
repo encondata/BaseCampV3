@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -36,10 +37,19 @@ val LocalStationActivity = staticCompositionLocalOf<() -> Unit> { {} }
  * worker who wandered in can't strand the station there (Login.tsx's idle return). Any touch,
  * a change of [restartKey] (typed text), or a call to [LocalStationActivity] starts the count again. Signed in, or on any other
  * kiosk, it does nothing. While [paused] (a matched fingerprint the server is checking) it waits,
- * then counts again from the start, so a sign-in under way is never cut off.
+ * then counts again from the start, so a sign-in under way is never cut off: [isPaused] (default:
+ * [paused]) is read once more right after the delay, since [paused] arrives by recomposition and
+ * can be a frame late. [onLeave] runs right before the page is left (the sign-in page closes its
+ * fingerprint prompt there, which would otherwise stay up through the page's fade-out).
  */
 @Composable
-fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: Boolean = false, content: @Composable () -> Unit) {
+fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: Boolean = false,
+    isPaused: (() -> Boolean)? = null,
+    onLeave: () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    val pausedNow by rememberUpdatedState(isPaused ?: { paused })
+    val leaving by rememberUpdatedState(onLeave)
     val container = LocalAppContainer.current
     val auth by container.auth.state.collectAsStateWithLifecycle()
     val station by remember(container) { container.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
@@ -48,7 +58,12 @@ fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: B
     var touched by remember { mutableIntStateOf(0) }
     val bump: () -> Unit = remember { { touched++ } }
     LaunchedEffect(active, paused, touched, restartKey) {
-        if (active && !paused) { delay(TIMECLOCK_RETURN_MS); nav.navigate(Routes.HOME) { popUpTo(0) } }
+        if (active && !paused) {
+            delay(TIMECLOCK_RETURN_MS)
+            if (pausedNow()) return@LaunchedEffect          // the pause's recomposition restarts the count
+            leaving()
+            nav.navigate(Routes.HOME) { popUpTo(0) }
+        }
     }
     Box(
         Modifier.fillMaxSize().pointerInput(Unit) {

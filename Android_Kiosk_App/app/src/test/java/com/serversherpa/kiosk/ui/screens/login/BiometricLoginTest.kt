@@ -487,6 +487,17 @@ class BiometricLoginTest {
         assertEquals(Routes.HOME, nav.currentDestination?.route)
     }
 
+    /** The outcomes that send the person to the password form end the check too: the return counts again. */
+    @Test fun theReturnRunsAgainAfterACheckThatSentThePersonToThePasswordForm() {
+        val p = timeClockStation()
+        p.api.bioSignInResult = { _, _, _ -> throw ApiError(403, "password_change_required") }
+        showLogin(p, FakePrompter { it })
+        waitForText(BIOMETRIC_PASSWORD_CHANGE_MESSAGE)
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 1_000)
+        waitForText("HOME SCREEN")
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+    }
+
     // ── never for shared stations or move sessions ──────────────────
 
     @Test fun noCardOnALabelStation() {

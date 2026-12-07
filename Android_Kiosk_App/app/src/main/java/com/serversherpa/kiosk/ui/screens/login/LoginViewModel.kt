@@ -17,6 +17,7 @@ import com.serversherpa.kiosk.data.auth.KioskAuth
 import com.serversherpa.kiosk.data.auth.NotAllowedReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,6 +86,7 @@ class LoginViewModel(
     // Once per screen (this ViewModel outlives a rotation; a new visit to the sign-in page makes a new one).
     private var cardLoaded = false
     private var autoPrompted = false
+    private var bioJob: Job? = null
     // The person chose the form while the card was on its way: it never replaces that form.
     @Volatile private var cardDeclined = false
 
@@ -210,7 +212,7 @@ class LoginViewModel(
         val s = _state.value
         if (s.bioBusy || s.view != LoginView.BIOMETRIC) return
         _state.update { it.copy(bioBusy = true, bioError = null) }
-        scope.launch {
+        bioJob = scope.launch {
             var problem: PromptProblem? = null
             val aware = problemAware(prompter) { problem = it }
             // A matched print is the server's to check next: bioChecking until its outcome is handled below.
@@ -235,6 +237,16 @@ class LoginViewModel(
                 BiometricOutcome.Invalidated -> toPassword(null, error = false, keepEmail = false)
             }
         }
+    }
+
+    /** Closes an open fingerprint prompt (cancelling its job cancels the system prompt), as the
+     *  station's idle return leaves the page. Never while a matched print is being checked. */
+    fun cancelBiometric() {
+        val s = _state.value
+        if (s.bioChecking) return
+        bioJob?.cancel()
+        bioJob = null
+        if (s.bioBusy) _state.update { it.copy(bioBusy = false) }
     }
 
     /** The card's Use password: this person's password form, with the email from the validated
