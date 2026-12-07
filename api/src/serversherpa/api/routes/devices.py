@@ -651,6 +651,7 @@ async def _detail_for(db: DbSession, device_id: uuid.UUID) -> dict:
         "personal_person": personal_person,
         "personal_biometric": personal_biometric,
         "shared_station": biometric.shared_station(d),
+        "fingerprint_station": biometric.timeclock_station(d),
         "config": d.config,
         "config_version": d.config_version or 0,
         "config_changed_at": d.config_changed_at,

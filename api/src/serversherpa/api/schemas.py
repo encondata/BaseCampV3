@@ -3738,6 +3738,8 @@ class DeviceDetail(DeviceItem):
     # a Label, RFID or Time Clock station, or any kiosk holding a station
     # key: never anyone's personal phone (biometric.shared_station)
     shared_station: bool = False
+    # a Time Clock station: may sign its assigned person in by fingerprint
+    fingerprint_station: bool = False
 
 
 class DevicePersonalIn(BaseModel):

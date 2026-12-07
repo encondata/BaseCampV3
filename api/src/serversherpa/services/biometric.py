@@ -314,6 +314,18 @@ def shared_station(device: Device) -> bool:
     return device.station_key_hash is not None or device.station_type is not None
 
 
+def timeclock_station(device: Device) -> bool:
+    """A Time Clock station: the one shared station that may sign its
+    assigned person in by fingerprint (never enroll)."""
+    return device.station_type == "timeclock"
+
+
+def refuses_sign_in(device: Device) -> bool:
+    """Whether the sign-in card and /sign-in refuse this device: a shared
+    station other than a Time Clock station."""
+    return shared_station(device) and not timeclock_station(device)
+
+
 async def list_live_keys(db: AsyncSession, person_id: uuid.UUID) -> list[dict]:
     """The person's live keys, newest first, as BiometricKeyOut fields (the
     user page and /auth/me). Never the public key or the nonce."""

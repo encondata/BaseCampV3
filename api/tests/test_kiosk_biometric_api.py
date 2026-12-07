@@ -519,9 +519,9 @@ async def test_move_identity_never_enrolls(client, db, seeded_user, attest):
 
 
 @pytest.mark.parametrize("station", [
-    {"station_type": "timeclock"}, {"station_type": "label"}, {"station_type": "rfid"},
+    {"station_type": "label"}, {"station_type": "rfid"}, {"station_type": "dock"},
     {"station_key_hash": "ab" * 32},
-], ids=["timeclock", "label", "rfid", "station_key"])
+], ids=["label", "rfid", "dock", "station_key"])
 async def test_shared_stations_are_never_personal(client, db, seeded_user, attest, station):
     hdrs, _, key_id, key = await _enrolled(db, client, attest)
     nonce = (await _enroll_challenge(client, hdrs)).json()["nonce"]
@@ -538,6 +538,32 @@ async def test_shared_stations_are_never_personal(client, db, seeded_user, attes
     r = await _sign_in(client, key_id, card["challenge"], _sign(key, card["challenge"]))
     assert r.status_code == 403 and _code(r) == "not_personal_device"
     assert len(attest.calls) == 1             # only the enroll before the change
+
+
+async def test_a_timeclock_station_signs_its_person_in_by_fingerprint(client, db, seeded_user, attest):
+    hdrs, _, key_id, key = await _enrolled(db, client, attest)
+    nonce = (await _enroll_challenge(client, hdrs)).json()["nonce"]
+    db.expire_all()
+    await db.execute(update(Device).where(Device.serial == SERIAL)
+                     .values(station_type="timeclock", station_key_hash="ab" * 32))
+    await db.commit()
+    assert _code(await _enroll_challenge(client, hdrs)) == "not_personal_device"   # enroll still off
+    assert _code(await _enroll(client, hdrs, nonce=nonce)) == "not_personal_device"
+    card = await _challenge(client)
+    assert card.status_code == 200
+    r = await _sign_in(client, key_id, card.json()["challenge"], _sign(key, card.json()["challenge"]))
+    assert r.status_code == 200
+
+
+async def test_a_timeclock_station_still_needs_the_assignment(client, db, seeded_user, attest):
+    await _enrolled(db, client, attest)
+    db.expire_all()
+    await db.execute(update(Device).where(Device.serial == SERIAL)
+                     .values(station_type="timeclock", station_key_hash="ab" * 32,
+                             personal_person_id=None))
+    await db.commit()
+    r = await _challenge(client)
+    assert r.status_code == 404 and _code(r) == "no_biometric"
 
 
 # ── challenge ───────────────────────────────────────────────────────

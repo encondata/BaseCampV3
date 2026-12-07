@@ -635,6 +635,7 @@ async def test_device_detail_says_whether_it_is_a_shared_station(
     sa, _ = await _super(db, client)
     body = (await client.get(f"/devices/{device_id}", headers=sa)).json()
     assert body["shared_station"] is (station is not None)
+    assert body["fingerprint_station"] is (station == "timeclock")
 
 
 # ── DELETE /devices/{id}/biometric ──────────────────────────────────
