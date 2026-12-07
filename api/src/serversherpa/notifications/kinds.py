@@ -4,9 +4,14 @@ an event of, is listed here with its category and email flags; a kind that
 is not listed stays inbox-only (never emailed). The portal mirrors the
 categories in portal/src/lib/notificationKinds.ts.
 
+The registries list Learning whether or not this environment runs it;
+`category_on` and `kind_on` say what shows and sends right now.
+
 Spec: docs/superpowers/specs/2026-10-08-notification-email-design.md"""
 
 from dataclasses import dataclass
+
+from serversherpa.config import learning_on
 
 
 @dataclass(frozen=True)
@@ -117,3 +122,20 @@ KINDS: dict[str, KindInfo] = {
 
 def kind_info(kind: str) -> KindInfo | None:
     return KINDS.get(kind)
+
+
+# The category of the Learning kinds: hidden, and never sent, while Learning is off.
+LEARNING_CATEGORY = "learning"
+
+
+def category_on(category: str) -> bool:
+    """Whether this category shows and sends in this environment: every one
+    does except Learning while Learning is off. Read on every call."""
+    return category != LEARNING_CATEGORY or learning_on()
+
+
+def kind_on(kind: str) -> bool:
+    """Whether this kind shows and sends: a kind the registry doesn't list
+    counts as on; a listed one follows its category."""
+    info = KINDS.get(kind)
+    return info is None or category_on(info.category)

@@ -51,7 +51,7 @@ from serversherpa.notifications.company import (
     CompanySettings, Switches, critical_eligible, is_critical, load_company_settings,
 )
 from serversherpa.notifications.delivery_log import EVENTS
-from serversherpa.notifications.kinds import KINDS, kind_info
+from serversherpa.notifications.kinds import KINDS, category_on, kind_info, kind_on
 from serversherpa.notifications.live import get_hub, signal_inbox
 from serversherpa.notifications.push import on_read_or_hidden
 from serversherpa.notifications.requests import RequestError, decide_request
@@ -742,10 +742,11 @@ async def check_delivery(
     summary, or not sent) and why, the address, their switches for the
     category and where each comes from, their schedule, and whether the kind
     is critical. Writes nothing. For a kind the account owner always receives,
-    `owner_copy=false` models an admin's copy instead of the owner's. Super
-    admin and above."""
+    `owner_copy=false` models an admin's copy instead of the owner's. A kind
+    that is unregistered, or hidden (Learning's while Learning is off), is 422
+    `invalid_kind`. Super admin and above."""
     ensure_super_admin(actor)
-    if kind not in KINDS:
+    if kind not in KINDS or not kind_on(kind):
         raise _err(422, "invalid_kind")
     if await db.get(Person, person_id) is None:
         raise _err(404, "person_not_found")
@@ -757,14 +758,15 @@ def _kind_flags(company: CompanySettings) -> list[dict]:
     """Every registered kind in registry order with its flags: whether it is
     ever emailed, whether it is critical (account security always; any other
     kind once an admin marked it), whether that is locked (security), and what
-    a watch can do with it (watchable, the things it reaches, everywhere)."""
+    a watch can do with it (watchable, the things it reaches, everywhere).
+    Kinds whose category is off (Learning's while Learning is off) are left out."""
     return [{"kind": kind, "label": info.label, "category": info.category,
              "email": info.email, "owner_always": info.owner_always,
              "critical": is_critical(kind, company),
              "locked": info.category == SECURITY_CATEGORY,
              "watchable": info.watchable, "everywhere": info.everywhere,
              "reaches": list(info.reaches)}
-            for kind, info in KINDS.items()]
+            for kind, info in KINDS.items() if category_on(info.category)]
 
 
 @router.get("/kinds", response_model=list[NotificationKindOut])
@@ -795,9 +797,12 @@ def _stored_settings(company: CompanySettings) -> dict:
 
 
 def _settings_out(company: CompanySettings) -> NotificationSettingsOut:
+    """The settings as the API answers them: a category that is off (Learning
+    while Learning is off) is left out, though its stored default is kept."""
     stored = _stored_settings(company)
     return NotificationSettingsOut(
-        defaults={category: SwitchPair(**pair) for category, pair in stored["defaults"].items()},
+        defaults={category: SwitchPair(**pair) for category, pair in stored["defaults"].items()
+                  if category_on(category)},
         critical_kinds=stored["critical_kinds"],
         kinds=[NotificationKindSettingOut(**flags) for flags in _kind_flags(company)])
 
@@ -823,11 +828,13 @@ async def put_notification_settings(
     the whole settings. `defaults` merges per category; `critical_kinds`
     replaces the list (de-duplicated, in registry order). Admin and above.
     422 `invalid_category` for a default of a category that has none (account
-    security included), `invalid_kind` for a critical kind that is
-    unregistered, never emailed or account security. Frozen by read-only mode
+    security included) or is off (Learning while Learning is off),
+    `invalid_kind` for a critical kind that is unregistered, never emailed,
+    account security or in a category that is off. Frozen by read-only mode
     like every other write."""
     ensure_admin(actor)
-    if body.defaults is not None and not body.defaults.keys() <= set(CONFIGURABLE_CATEGORIES):
+    if body.defaults is not None and not body.defaults.keys() <= {
+            category for category in CONFIGURABLE_CATEGORIES if category_on(category)}:
         raise _err(422, "invalid_category")
     if body.critical_kinds is not None and not all(
             critical_eligible(kind) for kind in body.critical_kinds):

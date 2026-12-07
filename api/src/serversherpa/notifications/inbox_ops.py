@@ -14,7 +14,7 @@ from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import Notification
-from serversherpa.notifications.kinds import CATEGORY_KEYS, KINDS
+from serversherpa.notifications.kinds import CATEGORY_KEYS, KINDS, category_on
 from serversherpa.notifications.live import signal_inbox
 from serversherpa.notifications.push import on_read_or_hidden
 
@@ -59,8 +59,9 @@ async def list_page(db: AsyncSession, person_id: uuid.UUID, *, unread_only: bool
     hidden) notifications, newest first. `limit` is clamped to 1..100;
     `category` is a kinds-registry category (a kind the registry does not list
     belongs to none, so it only shows unfiltered); `cursor` is the previous
-    page's `next_cursor`."""
-    if category is not None and category not in CATEGORY_KEYS:
+    page's `next_cursor`. A category that is off (Learning while Learning is
+    off) is unknown, like one the registry doesn't list."""
+    if category is not None and (category not in CATEGORY_KEYS or not category_on(category)):
         raise _err(422, "invalid_category")
     after = decode_cursor(cursor) if cursor is not None else None
     limit = max(1, min(limit, INBOX_MAX_LIMIT))

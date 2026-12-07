@@ -137,11 +137,14 @@ async def log_once(db: AsyncSession, kind: str, person_id: uuid.UUID, *,
 
 async def _enqueue(db: AsyncSession, kind: str, person_id: uuid.UUID, address: str,
                    log: LearningEmailLog, *, attachments: list[dict] | None = None,
-                   **ctx) -> EmailOutbox:
+                   **ctx) -> EmailOutbox | None:
+    """The queued email, or None when the outbox refused it (Learning is off)."""
     subject, intro = await _overrides(db, kind, await preferred_language(db, person_id))
     row = await enqueue(db, TEMPLATES[kind], address, person_id=person_id,
                         attachments=attachments, subject_override=subject,
                         intro_override=intro, **ctx)
+    if row is None:
+        return None
     log.outbox_id = row.id
     return row
 

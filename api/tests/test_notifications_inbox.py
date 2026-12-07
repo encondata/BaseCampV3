@@ -6,13 +6,14 @@ import base64
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import event, select
+from sqlalchemy import event, func, select
 
 from serversherpa.api.routes.notifications import _decode_inbox_cursor, _encode_inbox_cursor
 from serversherpa.db.engine import get_engine
-from serversherpa.db.models import Notification, Person
+from serversherpa.db.models import EmailOutbox, Notification, NotificationLog, Person, PushOutbox
 from serversherpa.notifications.inbox import notify
 
+from tests.push_helpers import _admin, _company, _phone
 from tests.test_sites_api import login
 from tests.test_status_values_write import _make
 
@@ -167,6 +168,26 @@ async def test_notify_returns_none_when_the_category_is_off(db, seeded_user):
     assert sorted(titles) == ["Shown", "Shown too"]
 
 
+async def test_learning_kinds_make_nothing_when_learning_is_off(db, email_on, fcm_on,
+                                                                learning_off):
+    """With Learning off a Learning notice writes no inbox row, queues no email
+    and no push, and leaves no delivery-log row, even with every switch on."""
+    every_channel = {"inbox": True, "email": True, "push": True}
+    await _company(db, defaults={"learning": every_channel, "reports": every_channel})
+    person = await _admin(db)
+    await _phone(db, person)
+    for kind in ("learning_complete", "learning_overdue", "learning_quiz_locked"):
+        assert await notify(db, person.id, kind, "Learning") is None, kind
+    await db.flush()
+    for model in (Notification, EmailOutbox, PushOutbox, NotificationLog):
+        assert await db.scalar(select(func.count()).select_from(model)) == 0, model.__name__
+    # control: another category still lands, on every channel
+    assert await notify(db, person.id, "report_ready", "Report ready") is not None
+    await db.flush()
+    for model in (Notification, EmailOutbox, PushOutbox):
+        assert await db.scalar(select(func.count()).select_from(model)) == 1, model.__name__
+
+
 # ── paging, categories, total ────────────────────────────────────────
 
 async def test_inbox_pages_without_gaps_or_repeats(client, db, seeded_user):
@@ -277,6 +298,13 @@ async def test_inbox_rejects_bad_category_and_cursor(client, db, seeded_user):
     ok = await client.get("/notifications/inbox",
                           params={"cursor": _b64(f"{BASE.isoformat()}|{uuid4()}")}, headers=hdrs)
     assert ok.status_code == 200
+
+
+async def test_inbox_learning_category_is_unknown_when_learning_is_off(learning_off, client, db,
+                                                                       seeded_user):
+    hdrs = await login(client)
+    resp = await client.get("/notifications/inbox", params={"category": "learning"}, headers=hdrs)
+    assert resp.status_code == 422 and resp.json()["detail"] == {"code": "invalid_category"}
 
 
 async def test_inbox_default_call_unchanged(client, db, seeded_user):

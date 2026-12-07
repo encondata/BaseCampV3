@@ -338,6 +338,28 @@ async def test_put_rejects_kinds_that_cannot_be_critical(client, db, seeded_user
     assert await _audits(db) == []
 
 
+# ── Learning off ────────────────────────────────────────────────────
+
+async def test_learning_off_hides_learning_from_the_settings(learning_off, client, db,
+                                                             seeded_user):
+    """With Learning off the settings name no Learning category or kind, and a
+    save naming either is refused as unknown."""
+    admin = await _admin(db, client)
+    body = await _get(client, admin)
+    assert body["defaults"] == {category: ON_ON for category in CONFIGURABLE
+                                if category != "learning"}
+    assert [k["kind"] for k in body["kinds"]] == [
+        kind for kind, info in KINDS.items() if info.category != "learning"]
+    assert all(k["category"] != "learning" for k in body["kinds"])
+
+    resp = await _put(client, admin, defaults={"learning": {"inbox": False, "email": False,
+                                                            "push": False}})
+    assert (resp.status_code, _code(resp)) == (422, "invalid_category")
+    resp = await _put(client, admin, critical_kinds=["learning_complete"])
+    assert (resp.status_code, _code(resp)) == (422, "invalid_kind")
+    assert await _audits(db) == []
+
+
 # ── notifications/company.py ────────────────────────────────────────
 
 def test_is_critical_rules():

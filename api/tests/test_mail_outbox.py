@@ -138,3 +138,29 @@ async def test_enqueue_logs_template_mail(db, seeded_user):
     # never the address, never the body (the reset link is in the body)
     assert "x@test.example.com" not in str(entry.detail)
     assert LINK not in str(entry.detail)
+
+
+# ── Learning off ────────────────────────────────────────────────────
+
+LEARNING_MAIL = ("learning_invite", "learning_reminder", "learning_link",
+                 "learning_new_version", "learning_complete")
+
+
+async def test_learning_mail_is_refused_when_learning_is_off(learning_off, db, seeded_user):
+    """With Learning off, enqueue answers None for Learning mail before it renders
+    anything (so it needs no template context), and writes no outbox or log row."""
+    for template in LEARNING_MAIL:
+        assert await enqueue(db, template, "a@x.test", person_id=seeded_user.id) is None, template
+    # a notice of a Learning kind is Learning mail too, whatever its template
+    assert await enqueue(db, "notification", "a@x.test", person_id=seeded_user.id,
+                         kind="learning_overdue") is None
+    await db.commit()
+    assert await db.scalar(select(func.count()).select_from(EmailOutbox)) == 0
+    assert await db.scalar(select(func.count()).select_from(NotificationLog)) == 0
+
+
+def test_learning_templates_match_learning_emails():
+    from serversherpa.learning.emails import TEMPLATES
+    from serversherpa.mail.outbox import LEARNING_TEMPLATES
+
+    assert LEARNING_TEMPLATES == frozenset(TEMPLATES.values()) == frozenset(LEARNING_MAIL)

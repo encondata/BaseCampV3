@@ -375,6 +375,15 @@ async def test_switches_hold_only_the_values_a_person_set(client, seeded_user):
         "approvals": {"inbox": False}, "learning": {"inbox": True}}
 
 
+async def test_switches_drop_learning_when_learning_is_off(learning_off, client, seeded_user):
+    """With Learning off a Learning switch is dropped like an unknown category,
+    not refused."""
+    resp = await _put(client, switches={"learning": {"inbox": False},
+                                        "reports": {"inbox": False}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["notif"]["switches"] == {"reports": {"inbox": False}}
+
+
 async def test_an_older_client_that_still_sends_categories_is_ignored_not_refused(
         client, seeded_user):
     resp = await _put(client, categories={"wiki": "sms"})     # not even a valid old choice

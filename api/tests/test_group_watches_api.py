@@ -14,10 +14,12 @@ Spec: docs/superpowers/specs/2026-11-02-notifications-phase2-design.md (sections
 
 import uuid
 
+import pytest
 from sqlalchemy import select
 
 from serversherpa.db.models import AuditLog, NotificationWatch, PermissionOverride
 from serversherpa.notifications.watches import EVERYTHING
+from tests.conftest import LEARNING_OFF_APPS
 from tests.test_status_values_write import _make
 from tests.test_watches_api import (
     INITIATIVE_CHANGED,
@@ -390,6 +392,31 @@ async def test_errors(client, db):
     assert await _count(db) == 5
     assert [a.action for a in await _audits(db, group)] == ["watch.add"] * 3
     assert [a.action for a in await _audits(db, other)] == ["watch.update"]
+
+
+@pytest.fixture(params=["learning-on", "learning-off"])
+def learning_switch(request, apps_env):
+    """Learning on, then off, for one test (set before the app is built)."""
+    if request.param == "learning-off":
+        apps_env(LEARNING_OFF_APPS)
+    return request.param
+
+
+async def test_a_learning_kind_cannot_be_watched(learning_switch, client, db):
+    """A pin: the Learning kinds reach nothing, so no group or person watch can
+    name one, whether Learning is on or off."""
+    admin = await _login(db, client, "A", "admin")
+    _initiative, site, _truck = await _things(db)
+    group = await _group(db, "Group A")
+    for thing, thing_id in ((EVERYTHING, None), ("site", site.id)):
+        resp = await _post(client, admin, group.id, thing, thing_id, kinds=["learning_complete"])
+        assert (resp.status_code, _code(resp)) == (422, "invalid_kind"), thing
+        body = {"thing": thing, "id": str(thing_id) if thing_id else None,
+                "kinds": ["learning_complete"]}
+        resp = await client.post(WATCHES, headers=admin.headers, json=body)
+        assert (resp.status_code, _code(resp)) == (422, "invalid_kind"), thing
+    assert await _count(db) == 0
+    assert not await _any_audit(db)
 
 
 async def test_read_only_mode_blocks_writes(client, db):

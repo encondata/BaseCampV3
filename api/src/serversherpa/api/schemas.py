@@ -23,7 +23,7 @@ from pydantic import (
 )
 
 from serversherpa.learning import languages as learning_languages
-from serversherpa.notifications.kinds import CATEGORY_KEYS
+from serversherpa.notifications.kinds import CATEGORY_KEYS, category_on
 from serversherpa.notifications.schedule import DAYS
 
 if TYPE_CHECKING:
@@ -147,11 +147,13 @@ class NotifPrefs(BaseModel):
     @classmethod
     def _own_values_of_known_categories(
             cls, v: dict[str, SwitchOverride]) -> dict[str, SwitchOverride]:
-        """Drop unknown categories, account security and entries that hold no
-        value; the rest in the registry's order."""
+        """Drop unknown categories, account security, a category that is off
+        (Learning while Learning is off: checked now, not at import) and entries
+        that hold no value; the rest in the registry's order."""
         return {k: v[k] for k in _SWITCH_CATEGORIES
-                if k in v and (v[k].inbox is not None or v[k].email is not None
-                       or v[k].push is not None)}
+                if k in v and category_on(k)
+                and (v[k].inbox is not None or v[k].email is not None
+                     or v[k].push is not None)}
 
 
 NAMED_ACCENTS = {"amber", "aqua", "blue", "violet", "pink", "green"}

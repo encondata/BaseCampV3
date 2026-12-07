@@ -561,3 +561,25 @@ async def test_template_mail_outcome_is_logged_under_its_template(db, email_on):
     [sent] = await _logs(row_id, "email_sent")
     assert sent.detail == {"attempt": 1}
     assert (sent.kind, sent.category, sent.notification_id) == ("password_changed", None, None)
+
+
+# ── Learning off ────────────────────────────────────────────────────
+
+async def test_queued_learning_mail_is_dropped_never_sent_never_retried(db, email_on, learning_off):
+    """Learning mail queued while Learning was on (a template's, or a notice of a
+    Learning kind) is never sent once it is off: the worker marks it skipped
+    for `learning_off` without a send attempt and writes no delivery-log row,
+    so the Delivery log never shows a Learning entry."""
+    template_mail = await _queue(db, template="learning_invite")
+    notice_mail = await _queue(db, template="notification", kind="learning_overdue")
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 2
+    assert send.calls == []
+    for row_id in (template_mail, notice_mail):
+        row = await _get(row_id)
+        assert (row.status, row.skip_reason, row.attempts) == ("skipped", "learning_off", 0)
+        assert row.sent_at is None and row.last_error is None
+        assert await _logs(row_id, "email_skipped") == []
+    # nothing is left to claim: it is not retried
+    assert await deliver_once(get_sessionmaker(), send=send) == 0
+    assert send.calls == []

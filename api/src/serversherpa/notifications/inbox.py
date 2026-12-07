@@ -14,7 +14,7 @@ from serversherpa.db.models import Notification
 from serversherpa.notifications.company import load_company_settings
 from serversherpa.notifications.delivery_log import record
 from serversherpa.notifications.email import effective_switches, load_contact, maybe_email
-from serversherpa.notifications.kinds import kind_info
+from serversherpa.notifications.kinds import kind_info, kind_on
 from serversherpa.notifications.live import signal_inbox
 from serversherpa.notifications.push import maybe_push
 
@@ -27,8 +27,9 @@ async def notify(db: AsyncSession, person_id: uuid.UUID, kind: str, title: str, 
     """Write the inbox row and email it (now, or held for the person's
     summary) when the rules allow it. Returns None (no inbox row) when the
     person's Inbox switch for this category is off, their own or the company
-    default they follow (except for kinds that are never emailed).
-    `owner_notice` marks the copy sent to the account owner about their own
+    default they follow (except for kinds that are never emailed), and,
+    writing and logging nothing at all, for a Learning kind while Learning is
+    off. `owner_notice` marks the copy sent to the account owner about their own
     account: it is emailed at once, whatever their schedule, while anyone
     else's copy of an account-security notice stays in their inbox. Logs
     `inbox_written` or `inbox_suppressed`; the email decision logs its own.
@@ -36,6 +37,9 @@ async def notify(db: AsyncSession, person_id: uuid.UUID, kind: str, title: str, 
     routes, events and group names): ids and codes, never an address or a
     body."""
     info = kind_info(kind)
+    # A Learning kind while Learning is off: nothing at all, not even a log row.
+    if not kind_on(kind):
+        return None
     # Loaded once for both decisions, the inbox row's and the email's.
     contact = await load_contact(db, person_id)
     company = await load_company_settings(db)
