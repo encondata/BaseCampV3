@@ -65,6 +65,7 @@ from serversherpa.api.schemas import (
     SetupOptionInitiative, SetupOptionScanType, SetupOptionSite, SetupOptionsOut,
     UiPreferences,
 )
+from serversherpa.api.worker_edits import active_worker_role_condition
 from serversherpa.config import get_settings
 from serversherpa.db.models import (
     Asset, AssetModel, AuditLog, AuthSession, Client, Container, ContainerAsset, Device,
@@ -1141,8 +1142,7 @@ async def sync_people(
 async def _people_body(db: AsyncSession) -> KioskPeopleSyncOut:
     # an exists(), not a join: a person with several grants is listed once
     worker_role = exists().where(PersonRole.person_id == Person.id,
-                                 PersonRole.role == "worker",
-                                 PersonRole.revoked_at.is_(None))
+                                 active_worker_role_condition())
     rows = (await db.execute(
         select(Person,
                WorkerProfile.person_id.isnot(None) | worker_role,

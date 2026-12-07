@@ -1,8 +1,8 @@
 """Kiosk local-data sync: GET /kiosk/sync/assets?initiative_id=… (the
 move's roster, each asset with its label placeholder map) and GET
-/kiosk/sync/people (everyone with a worker profile or a user account,
-with their RFID tag). Both kiosk:view — the personas that matter are a
-worker (allowed) and a client_viewer (403)."""
+/kiosk/sync/people (everyone with a worker profile, an active worker role
+or a user account, with their RFID tag). Both kiosk:view — the personas that
+matter are a worker (allowed) and a client_viewer (403)."""
 
 from datetime import UTC, datetime
 from decimal import Decimal

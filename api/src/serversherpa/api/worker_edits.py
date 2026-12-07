@@ -11,6 +11,8 @@ existence/scope guard first and maps commit-time IntegrityErrors.
 passes `{"via": "kiosk_rolodex", "device": <serial>}`); an edit that
 changes nothing writes no audit row, extras or not.
 
+`active_worker_role_condition` is the one definition of "has an active worker
+role", used by the Rolodex's query and the kiosks' people list.
 `visible_workers_query` is the one definition of which workers an actor
 can see, shared by the portal's `GET /workers` and the Rolodex.
 `initiative_history` is a worker's initiative/site history, shared by the
@@ -23,7 +25,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,6 +73,13 @@ def _audit_changes(changes: dict, audit_extra: dict | None) -> dict:
     return {**changes, **(audit_extra or {})}
 
 
+def active_worker_role_condition() -> ColumnElement[bool]:
+    """The one rule for "has an active worker role": a PersonRole row
+    that is a worker grant and not revoked. Add it to a join or an
+    exists() on PersonRole that is already tied to the person."""
+    return and_(PersonRole.role == "worker", PersonRole.revoked_at.is_(None))
+
+
 def visible_workers_query(actor: AuthContext) -> Select:
     """Every worker the actor may see: an active worker role, not
     archived, not a move's hidden kiosk identity, inside the actor's
@@ -80,8 +89,7 @@ def visible_workers_query(actor: AuthContext) -> Select:
     query = (
         select(Person, WorkerProfile, Partner.id, Partner.name, UserAccount.person_id)
         .join(PersonRole, (PersonRole.person_id == Person.id)
-              & (PersonRole.role == "worker")
-              & (PersonRole.revoked_at.is_(None)))
+              & active_worker_role_condition())
         .outerjoin(WorkerProfile, WorkerProfile.person_id == Person.id)
         .outerjoin(Partner, Partner.id == WorkerProfile.partner_id)
         .outerjoin(UserAccount, UserAccount.person_id == Person.id)

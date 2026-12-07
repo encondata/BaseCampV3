@@ -1221,11 +1221,11 @@ async def test_patch_person_and_profile_in_one_transaction(client, db, seeded_us
     assert (await _fresh(db, WorkerProfile, paz)).level == "L3"
 
 
-async def test_edit_keeps_a_profileless_worker_on_the_time_clock(client, db, seeded_user):
-    """/kiosk/sync/people reads a worker profile or an active worker role as
-    "is a worker", and the apps put a saved worker into the Time Clock's
-    roster, so every save makes sure the profile row exists, even one that
-    only changes a name."""
+async def test_edit_creates_the_profile_row_of_a_profileless_worker(client, db, seeded_user):
+    """A worker with an active worker role but no profile row is already on
+    the kiosks' people list as a worker; a save (even one that only changes
+    a name, or nothing) creates the profile row, and they stay on the list
+    as a worker before and after."""
     _, hdrs = await _kiosk_admin(db, client)
     nia = await _worker(db, "Nia", "Bare", profile=False)
     noe = await _worker(db, "Noe", "Bare", profile=False)
