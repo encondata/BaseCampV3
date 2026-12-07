@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from argon2 import PasswordHasher
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import case, exists, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, joinedload
@@ -70,7 +70,7 @@ from serversherpa.db.models import (
     Asset, AssetModel, AuditLog, AuthSession, Client, Container, ContainerAsset, Device,
     DockPass, Initiative,
     InitiativeAsset, KioskPairRequest, KioskSound, LabelFont,
-    LabelTemplate, LabelVocab, Person,
+    LabelTemplate, LabelVocab, Person, PersonRole,
     RawScan, Site, StatusValue, TimeEntry, Truck, TruckContainer, UserAccount,
     WorkerProfile,
 )
@@ -1124,31 +1124,35 @@ async def sync_people(
     db: DbSession,
     actor: AuthContext = require_permission("kiosk", "view"),
 ) -> KioskPeopleSyncOut:
-    """Every non-archived person who has a worker profile or a user
-    account, for the kiosk's local copy of the people list — the set a
-    kiosk needs to recognize whoever walks up to it.
+    """Every non-archived person who has a worker profile, an active
+    worker role or a user account, for the kiosk's local copy of the
+    people list — the set a kiosk needs to recognize whoever walks up to it.
 
     Privacy note: this caches names and RFID tags on the kiosk itself
     (IndexedDB, so they survive a reload). That is internal directory
     data, not contact details — no email, phone, or address is sent —
     and the endpoint is gated on kiosk:view, the same gate as the rest
-    of this router. Contacts with neither a worker profile nor an
+    of this router. Contacts with no worker profile, worker role or
     account (client-side people) are never included. One response, no
     paging: the list is a few hundred rows at most."""
     return await _people_body(db)
 
 
 async def _people_body(db: AsyncSession) -> KioskPeopleSyncOut:
+    # an exists(), not a join: a person with several grants is listed once
+    worker_role = exists().where(PersonRole.person_id == Person.id,
+                                 PersonRole.role == "worker",
+                                 PersonRole.revoked_at.is_(None))
     rows = (await db.execute(
         select(Person,
-               WorkerProfile.person_id.isnot(None),
+               WorkerProfile.person_id.isnot(None) | worker_role,
                UserAccount.person_id.isnot(None))
         .outerjoin(WorkerProfile, WorkerProfile.person_id == Person.id)
         .outerjoin(UserAccount, UserAccount.person_id == Person.id)
         .where(Person.archived_at.is_(None),
                Person.source != move_password_service.KIOSK_MOVE_SOURCE,
                (WorkerProfile.person_id.isnot(None))
-               | (UserAccount.person_id.isnot(None)))
+               | (UserAccount.person_id.isnot(None)) | worker_role)
         .order_by(natural(Person.last_name), natural(Person.first_name)))).all()
     return KioskPeopleSyncOut(
         generated_at=datetime.now(UTC),

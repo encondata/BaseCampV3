@@ -10,9 +10,10 @@ from decimal import Decimal
 from sqlalchemy import text
 
 from serversherpa.db.models import (
-    Asset, AssetModel, Initiative, InitiativeAsset, Person, Site, UserAccount,
-    WorkerProfile,
+    Asset, AssetModel, Initiative, InitiativeAsset, Partner, Person, PersonRole, Site,
+    UserAccount, WorkerProfile,
 )
+from serversherpa.services import move_password as move_password_service
 from tests.test_auth_kiosk_login import _client_viewer
 from tests.test_sites_api import login
 from tests.test_status_values_write import _make
@@ -254,6 +255,55 @@ async def test_people_sync_lists_workers_and_account_holders(client, db, seeded_
 
     assert str(archived.id) not in by_id     # archived
     assert str(contact.id) not in by_id      # no worker profile, no account
+
+
+async def test_people_sync_lists_every_active_worker_role(client, db, seeded_user):
+    """A last-minute worker (worker role, no profile, no account) is listed;
+    several grants still make one entry; revoked, archived and a move's
+    kiosk identity stay out."""
+    hdrs = await login(client)
+    role_only = Person(first_name="Late", last_name="Hire", rfid_tag="R-RFID-5")
+    two_roles = Person(first_name="Double", last_name="Granted",
+                       email="sync-two-roles@test.example.com")
+    revoked = Person(first_name="Revoked", last_name="Worker")
+    archived_role = Person(first_name="Archived", last_name="Role",
+                           archived_at=datetime.now(UTC))
+    move_identity = Person(first_name="Move", last_name="Identity",
+                           source=move_password_service.KIOSK_MOVE_SOURCE)
+    partner = Partner(name="Sync Role Partner")
+    db.add_all([role_only, two_roles, revoked, archived_role, move_identity, partner])
+    await db.flush()
+    db.add_all([
+        PersonRole(person_id=role_only.id, role="worker"),
+        PersonRole(person_id=two_roles.id, role="worker"),
+        # the database allows one active plain worker grant per person, so the
+        # second row is a revoked one (it must neither duplicate nor hide them)
+        PersonRole(person_id=two_roles.id, role="worker", partner_id=partner.id,
+                   revoked_at=datetime.now(UTC)),
+        WorkerProfile(person_id=two_roles.id),
+        UserAccount(person_id=two_roles.id, email="sync-two-roles@test.example.com"),
+        PersonRole(person_id=revoked.id, role="worker", revoked_at=datetime.now(UTC)),
+        PersonRole(person_id=archived_role.id, role="worker"),
+        PersonRole(person_id=move_identity.id, role="worker"),
+    ])
+    await db.commit()
+
+    resp = await client.get("/kiosk/sync/people", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    people = resp.json()["people"]
+    by_id = {p["id"]: p for p in people}
+
+    got = by_id[str(role_only.id)]
+    assert got["is_worker"] is True and got["has_account"] is False
+    assert got["badge_uid"] == str(role_only.badge_uid)
+    assert got["rfid_tag"] == "R-RFID-5"
+
+    assert len([p for p in people if p["id"] == str(two_roles.id)]) == 1
+    assert by_id[str(two_roles.id)]["is_worker"] is True
+    assert by_id[str(two_roles.id)]["has_account"] is True
+
+    for out in (revoked, archived_role, move_identity):
+        assert str(out.id) not in by_id
 
 
 async def test_people_sync_personas(client, db, seeded_user):
