@@ -50,7 +50,7 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 17 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the app's not-found sound and "We couldn't find that code.". No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. |  | |
 | 18 | On Welcome, tap "Enter Your Name", then tap card 1. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the station a card is taken on Welcome and on Enter Your Name only. |
 
-If the Pixel was the station: Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, sync the people list ("Sync now" or "Sync again"), and sign in as an admin. A station's Home has no Rolodex, Timeclock tile or Scanning, which blocks 4 to 6 need.
+If the Pixel was the station: on Welcome tap the gear and sign in as an admin, then Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, and sync the people list ("Sync now" or "Sync again"). Stay signed in as an admin. A station's Home has no Rolodex, Timeclock tile or Scanning, which blocks 4 to 6 need.
 
 ## Block 4. Overwriting a card
 
