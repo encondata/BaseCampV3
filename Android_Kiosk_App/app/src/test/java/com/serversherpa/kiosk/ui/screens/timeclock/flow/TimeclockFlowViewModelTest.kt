@@ -329,29 +329,45 @@ class TimeclockFlowViewModelTest {
     }
 
     /** A tile resting on Enter Your Name: a card nobody has is not found, and the people are read
-     *  again, so a worker added in the portal since the last read is found on the next tap. */
+     *  again, so a worker added in the portal since the last read is found on the next tap. A name
+     *  that finds nobody reads them too: "No one matches that name." stays while the read brings
+     *  nobody for the box's text, and gives way to the list once one does. */
     @Test fun aMissOnTheTileReadsThePeopleSoTheNextTapFindsAWorkerAddedSince() = runTest {
         val backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { listOf(ANN) } }
         val r = rig(backend = backend)
         assertEquals(1, backend.calls.count { it == "people" })
         backend.peopleResult = { listOf(ANN, BEN) }           // added in the portal
         r.vm.onCard("B-BEN"); runCurrent()
-        assertEquals(notFound, r.ui.message)                  // this tap still misses
+        assertEquals(notFound, r.ui.message)                  // this tap still misses, read landed or not
         assertEquals(TcStep.NAME, r.step)
         assertEquals(2, backend.calls.count { it == "people" })
         r.vm.onCard("B-BEN"); runCurrent()
         assertEquals(TcStep.CONFIRM, r.step)
         assertEquals("p-ben", r.ui.flow.status?.person?.id)
+
+        val names = FakeTcBackend()
+        val n = rig(backend = names)
+        n.vm.onType("Ben"); n.vm.onSearch(); runCurrent()
+        assertEquals(2, names.calls.count { it == "people" })
+        assertEquals("No one matches that name.", n.ui.shownMessage)   // the read brought nobody
+        assertTrue(n.ui.results.isEmpty())
+        names.peopleResult = { listOf(JIMMY, TINA, BEN) }     // added in the portal
+        n.vm.onSearch(); runCurrent()
+        assertEquals(3, names.calls.count { it == "people" })
+        assertEquals(listOf("p-ben"), n.ui.results.map { it.id })
+        assertNull(n.ui.shownMessage)
+        assertEquals(TcStep.NAME, n.step)
     }
 
     /** A station resting on Welcome: the same for a card, and for a name that finds nobody on
-     *  Enter Your Name (not the station's start, so no return reads there). */
+     *  Enter Your Name (not the station's start, so no return reads there). The name's "No one
+     *  matches that name." gives way to the list once the read brings someone for the box's text. */
     @Test fun aMissOnAStationReadsThePeopleSoTheNextTryFindsAWorkerAddedSince() = runTest {
         val backend = FakeTcBackend()
         val r = rig(mode = TcMode.STATION, backend = backend)
         backend.peopleResult = { listOf(JIMMY, TINA, BEN) }
         r.vm.onCard("B-BEN"); runCurrent()
-        assertEquals(notFound, r.ui.message)
+        assertEquals(notFound, r.ui.message)                  // the read has landed; a card's miss stays
         assertEquals(TcStep.WELCOME, r.step)
         r.vm.onCard("B-BEN"); runCurrent()
         assertEquals(TcStep.CONFIRM, r.step)
@@ -360,12 +376,16 @@ class TimeclockFlowViewModelTest {
         val names = FakeTcBackend()
         val s = rig(mode = TcMode.STATION, backend = names)
         s.vm.enterName(); runCurrent()
-        names.peopleResult = { listOf(JIMMY, TINA, BEN) }
+        val server = CompletableDeferred<List<KioskPersonRow>>()
+        names.peopleResult = { server.await() }
         s.vm.onType("Ben"); s.vm.onSearch(); runCurrent()
-        assertEquals("No one matches that name.", s.ui.shownMessage)
+        assertEquals("No one matches that name.", s.ui.shownMessage)   // the miss shows at once
         assertEquals(TcStep.NAME, s.step)
         assertEquals(2, names.calls.count { it == "people" })
+        server.complete(listOf(JIMMY, TINA, BEN)); runCurrent()
         assertEquals(listOf("p-ben"), s.ui.results.map { it.id })     // the box's text now lists them
+        assertNull(s.ui.shownMessage)                                 // and the list stands alone
+        assertEquals("Ben", s.ui.query)
     }
 
     /** A miss while a read is on its way doesn't start another one. */

@@ -269,6 +269,11 @@ class TimeclockFlowViewModel(
         val idx = buildPeopleIndex(people)
         index = idx
         _state.update { it.copy(rosterSize = people.size, peopleFailed = false, results = resultsFor(it.step, it.query, idx)) }
+        // "No one matches that name." gives way once a read lists someone for the name in the box
+        // (the read that miss started, say), so the list stands alone. A card's or a code's miss
+        // keeps its line: its box was cleared, so it lists nobody.
+        val ui = _state.value
+        if (ui.step == TcStep.NAME && ui.message == NO_NAME_MATCH && ui.results.isNotEmpty()) showMessage(null)
     }
 
     private fun resultsFor(step: TcStep, query: String, idx: PeopleIndex<PersonEntity>?): List<PersonEntity> =
@@ -357,7 +362,8 @@ class TimeclockFlowViewModel(
     }
 
     /** Nobody matched: the not-found flash, sound and [text]. The people are read again too (unless
-     *  a read is on its way), so the next try finds a worker added since the last read. */
+     *  a read is on its way), so the next try finds a worker added since the last read. When that
+     *  read lists someone for a name still in the box, [usePeople] takes the name's line away. */
     private fun notFound(text: String, clear: Boolean) {
         bad()
         if (clear) setQuery("")
