@@ -69,7 +69,7 @@
 
 **Interfaces:**
 - Consumes: Task 1's `POST /kiosk/setup/clear {serial}` → `{device_id}`.
-- Produces: `KioskApi.clearSetup(serial: String)` (suspend, Unit); `KioskSetupIn`'s neighbor `KioskSetupClearIn(serial: String)`; `KioskSetupViewModel.clearSetup(onCleared: () -> Unit)`; `SetupUi.clearing: Boolean`, `SetupUi.clearError: String?`; a new constructor parameter `onSetupCleared: suspend () -> Unit = {}`.
+- Produces: `KioskApi.clearSetup(serial: String)` (suspend, Unit); `KioskSetupIn`'s neighbor `KioskSetupClearIn(serial: String)`; `KioskSetupViewModel.clearSetup(onCleared: () -> Boolean)` (as built: `onCleared` goes Home when Kiosk Setup still shows and returns whether it did); `SetupUi.clearing: Boolean`, `SetupUi.clearError: String?`, `SetupUi.clearedSetup: KioskSetupSelection?` (as built); a new constructor parameter `onSetupCleared: suspend () -> Unit = {}`.
 
 - [ ] **Step 1: Write the failing tests**
   - `KioskSetupViewModelTest.clearSetupClearsTheServerThenThePhone`: a saved Time Clock selection, COMPLETE, a station key in the fake `StationStatus` store, a pending setupClear notice → `clearSetup(onCleared)` → the fake API saw `clearSetup` with the identity's serial; then the key is gone, `prefs.setupSelection` is null, `setupState` INCOMPLETE, the notice dismissed, `onSetupCleared` and `onCleared` each called once.
@@ -83,13 +83,18 @@
 - [ ] **Step 2: Run and see them fail:** `cd Android_Kiosk_App && export JAVA_HOME="$(ls -d /Applications/Android\ Studio*.app/Contents/jbr/Contents/Home | head -1)" && ./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.ui.screens.setup.*' --tests '<the origin-fix class>'`
 - [ ] **Step 3: Implement**
   - API: `clearSetup(serial)` posts `KioskSetupClearIn` to `/kiosk/setup/clear` and ignores the body (`authed { ... }` as `submitSetup`).
-  - ViewModel `clearSetup(onCleared)`: returns at once if `clearing`; sets `clearing = true, clearError = null`; calls the API with `identity.get().serial`; on success `station?.drop()`, `prefs.clearSetup()`, `prefs.dismissSetupClearNotice()`, `onSetupCleared()`, then `clearing = false` and `onCleared()`; on failure (rethrow `CancellationException`) `clearing = false, clearError = (e as? ApiError)?.code ?: "unknown_error"`. Order matters: the key goes before the selection.
+  - ViewModel `clearSetup(onCleared)`: returns at once if `clearing`; sets `clearing = true, clearError = null`; calls the API with `identity.get().serial`; on success `station?.drop()`, then `clearedSetup = clearedSetup ?: selection.value`, `prefs.clearSetup()`, `prefs.dismissSetupClearNotice()`, `onSetupCleared()`, then `onCleared()`, keeping `clearing` true (as built, fae23ead2: the summary holds the dropped setup until the trip Home has taken the screen away, so the wizard never flashes during the crossfade; the collector skips `restartWizard()` while `clearedSetup` is set); on failure (rethrow `CancellationException`) `clearing = false, clearError = (e as? ApiError)?.code ?: "unknown_error"`. Order matters: the key goes before the selection.
   - Screen: the summary's button row gains `MiniButton(if (ui.clearing) "Clearing…" else "Clear setup", enabled = !ui.clearing)` between "Change setup" and "Go to home", in a row that wraps (e.g. `FlowRow`) on narrow screens; the `AlertDialog` per Global Constraints; confirm calls `vm.clearSetup { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } }`; `ui.clearError` shows the error toast under the summary.
   - The ViewModel's construction in `KioskSetupScreen` passes `onSetupCleared = { container.internetTest.onSetupDropped() }, // INTERNET-TEST` on its own line.
-  - `AppContainer`: `stationKeyPresent` reads `stationKeys.get(KioskConfig.originOf(config.apiUrlNow()) ?: config.apiUrlNow())` (as `StationStatus.credentials` does).
+  - `AppContainer`: `stationKeyPresent` reads `stationKeys.get(KioskConfig.originOf(config.apiUrlNow()) ?: config.apiUrlNow())` (as `StationStatus.credentials` does). As built it calls `station.credentials() != null`, which reads by origin the same way.
   - README: in Kiosk Setup, "Clear setup" — clears the setup on the server and the phone (move, site, scan type, Time Clock station and its key); keeps sign-in, unsent scans and fingerprint sign-in; ends on Home.
 - [ ] **Step 4: Run** the setup classes and the origin-fix class, then `BiometricLoginTest`, `StationModeTest`, `StationSignedInReturnTest`, `GuardsTest`, then the full suite `./gradlew :app:testPlayDebugUnitTest` (known full-suite-only Robolectric flakes: rerun a failing class alone and report both runs). Also `./gradlew :app:compileDirectDebugKotlin`.
 - [ ] **Step 5: Commit** `feat(android): Clear setup on Kiosk Setup clears the server, then the phone`.
+
+### Implementation notes (final review fix wave)
+
+- API: a kiosk already clear, with no portal Clear Setup pending, answers the quiet 200 before `_require_move`, so a move-password session's retry after a lost answer ends in 200 (a no-move Time Clock station still has its station mark, so a move session is still refused there). The row is read `FOR UPDATE`.
+- Android: the server call and the phone's steps run in `withContext(NonCancellable)`, so leaving Kiosk Setup mid-call (the shell's Sign out, say) never leaves the server cleared and the phone not; `onCleared` runs only while the ViewModel lives (`ensureActive()`), goes Home only when `nav.currentDestination` is still Kiosk Setup, and when it isn't (Settings opened above) the ViewModel restarts the wizard instead of holding the summary. While `clearing`, "Change setup" and "Go to home" are disabled and Back is held (`BackHandler(enabled = ui.clearing) {}`). The confirm flag is remembered inside the summary branch, so a summary that goes with the dialog open forgets it.
 
 ## After the tasks
 
