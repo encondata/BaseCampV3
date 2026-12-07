@@ -101,7 +101,7 @@ class InternetTest(
     /** Call at the very start of any sign-out, before its portal calls. */
     suspend fun beforeSignOut() = turnOff()
 
-    /** Call when the move lock drops the saved setup (MoveSetupGuard). */
+    /** Call when the move lock drops the saved setup (MoveSetupGuard), or Kiosk Setup's Clear setup drops it. */
     suspend fun onSetupDropped() = turnOff()
 
     /**

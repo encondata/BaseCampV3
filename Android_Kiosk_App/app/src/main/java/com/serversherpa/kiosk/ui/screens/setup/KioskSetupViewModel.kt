@@ -22,6 +22,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The wizard's first step: what is this kiosk? */
 enum class SetupKind { REGULAR, TIMECLOCK }
@@ -54,7 +57,8 @@ data class SetupUi(
     /** A Time Clock setup was saved but its station key didn't arrive: the error code. */
     val keyError: String? = null,
     /** "Clear setup" is under way (once it has cleared, until the trip Home takes this screen
-     *  away); the error code of its last failure. */
+     *  away): the summary's other ways off the screen wait for it. The error code of its last
+     *  failure. */
     val clearing: Boolean = false, val clearError: String? = null,
     /** The setup "Clear setup" dropped from this phone: the summary keeps showing it, rather
      *  than the wizard's first step, until the trip Home has taken this screen away. */
@@ -279,30 +283,41 @@ class KioskSetupViewModel(
      * once it has answered does the phone drop its station key, then its setup (state
      * INCOMPLETE) and any "administrator cleared" banner, and run [onSetupCleared]; then
      * [onCleared]. If the call fails, nothing on the phone changes and [SetupUi.clearError] holds
-     * its code. One at a time. The summary holds the dropped setup ([SetupUi.clearedSetup]) and
-     * the wizard does not restart; on success it stays [SetupUi.clearing], since [onCleared]
-     * goes Home and that takes this screen, and this ViewModel, away.
+     * its code. One at a time. The call and the phone's steps are not cancelled when this
+     * screen goes (the shell's Sign out, say): once the call is out the server may already have
+     * cleared, so the phone always finishes too. [onCleared] runs only while this ViewModel
+     * lives; it goes Home when this screen still shows and says whether it did. If it did, the
+     * summary holds the dropped setup ([SetupUi.clearedSetup]), the wizard does not restart and
+     * it stays [SetupUi.clearing], since the trip Home takes this screen, and this ViewModel,
+     * away. If another screen shows (Settings, above this one), the person stays there and this
+     * screen goes back to the wizard of a kiosk not set up.
      */
-    fun clearSetup(onCleared: () -> Unit) {
+    fun clearSetup(onCleared: () -> Boolean) {
         if (_state.value.clearing) return
         _state.update { it.copy(clearing = true, clearError = null) }
         scope.launch {
             try {
-                api.clearSetup(identity.get().serial)
-                // The key first, so the phone is never left holding a station key with no setup.
-                station?.drop()
-                // Held before the drop, so the summary always has a setup to show (on a Try
-                // again the setup is already gone: keep the one held then).
-                _state.update { it.copy(clearedSetup = it.clearedSetup ?: selection.value) }
-                prefs.clearSetup()
-                prefs.dismissSetupClearNotice()
-                onSetupCleared()
+                withContext(NonCancellable) {
+                    api.clearSetup(identity.get().serial)
+                    // The key first, so the phone is never left holding a station key with no setup.
+                    station?.drop()
+                    // Held before the drop, so the summary always has a setup to show (on a Try
+                    // again the setup is already gone: keep the one held then).
+                    _state.update { it.copy(clearedSetup = it.clearedSetup ?: selection.value) }
+                    prefs.clearSetup()
+                    prefs.dismissSetupClearNotice()
+                    onSetupCleared()
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _state.update { it.copy(clearing = false, clearError = (e as? ApiError)?.code ?: "unknown_error") }
                 return@launch
             }
-            onCleared()
+            ensureActive()   // the screen has gone meanwhile: nothing more for it to do
+            if (!onCleared()) {
+                _state.update { fresh(it).copy(clearing = false) }
+                load()
+            }
         }
     }
 

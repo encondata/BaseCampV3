@@ -1,11 +1,14 @@
 package com.serversherpa.kiosk.ui.screens.setup
 
 import android.os.Looper
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -13,8 +16,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -23,7 +28,12 @@ import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.NativeFontsSettled
 import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskSetupResult
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
+import com.serversherpa.kiosk.core.model.SetupOptionInitiative
+import com.serversherpa.kiosk.core.model.SetupOptionScanType
+import com.serversherpa.kiosk.core.model.SetupOptionSite
+import com.serversherpa.kiosk.core.model.SetupOptions
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.config.KioskConfig
@@ -32,6 +42,7 @@ import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.guards.rememberIsTimeclockStation
 import com.serversherpa.kiosk.ui.theme.KioskTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -93,23 +104,47 @@ class KioskSetupScreenTest {
 
     /** The nav controller of the last [show]. */
     private lateinit var nav: NavHostController
+    /** System Back in the last [show]. */
+    private lateinit var back: OnBackPressedDispatcher
     /** What [rememberIsTimeclockStation] reads in the last [show]. */
     @Volatile private var station: Boolean? = null
 
-    /** Kiosk Setup and Home in a NavHost, opened on Kiosk Setup. */
-    private fun show(c: AppContainer) {
+    /** Stands in for a screen the shell opens above Kiosk Setup (Settings, from the top bar). */
+    private val OTHER = "other"
+
+    /** Kiosk Setup, Home and another screen in a NavHost, opened on Kiosk Setup ([homeBelow]:
+     *  opened from Home, so Back has somewhere to go). */
+    private fun show(c: AppContainer, homeBelow: Boolean = false) {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides c) {
                 KioskTheme {
                     nav = rememberNavController()
+                    back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
                     station = rememberIsTimeclockStation(c).value
-                    NavHost(nav, startDestination = Routes.SETUP) {
+                    NavHost(nav, startDestination = if (homeBelow) Routes.HOME else Routes.SETUP) {
                         composable(Routes.SETUP) { KioskSetupScreen(nav) }
                         composable(Routes.HOME) { Text("HOME SCREEN") }
+                        composable(OTHER) { Text("OTHER SCREEN") }
                     }
                 }
             }
         }
+        if (homeBelow) {
+            compose.waitForIdle()
+            compose.runOnUiThread { nav.navigate(Routes.SETUP) }
+        }
+    }
+
+    /** Until [condition] holds, idling the main looper between looks: the clear's steps resume
+     *  there, and with Kiosk Setup off screen nothing else drives it. */
+    private fun waitFor(condition: () -> Boolean) =
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); condition() }
+
+    /** Taps "Clear setup" and confirms it in the dialog. */
+    private fun confirmClear() {
+        waitForText("Clear setup")
+        compose.onNodeWithText("Clear setup").performClick()
+        inDialog("Clear setup").performClick()
     }
 
     private fun waitForText(text: String, substring: Boolean = false) =
@@ -220,6 +255,110 @@ class KioskSetupScreenTest {
         assertEquals(Routes.HOME, nav.currentDestination?.route)
         assertEquals(1, api.clearSetups.size)
         assertFalse("setupOptions" in api.calls)                           // no wizard load behind the trip Home
+    }
+
+    /** While the call is out the button reads "Clearing…" and nothing leaves the screen: not
+     *  Change setup, not Go to home, not Back. The clear itself then goes Home. */
+    @Test fun whileClearingTheButtonReadsClearingAndNothingLeaves() {
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeKioskApi().apply { clearSetupResult = { gate.await() } }
+        val c = testContainer(api = api)
+        saveSetup(c, regular)
+        show(c, homeBelow = true)
+        confirmClear()
+        waitForText("Clearing…")
+        compose.onNodeWithText("Clearing…").assertIsNotEnabled()
+        compose.onNodeWithText("Clear setup").assertDoesNotExist()
+        compose.onNodeWithText("Change setup").assertIsNotEnabled()
+        compose.onNodeWithText("Go to home").assertIsNotEnabled()
+        compose.runOnUiThread { back.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(Routes.SETUP, nav.currentDestination?.route)          // Back waits for the clear
+        compose.onNodeWithText("Clearing…").assertIsDisplayed()
+        assertEquals(1, api.clearSetups.size)
+        gate.complete(Unit)
+        waitForText("HOME SCREEN")
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+        waitFor { runBlocking { c.prefs.setupSelection.first() } == null }
+    }
+
+    /** The shell takes Kiosk Setup away while the call is out (Sign out: every screen goes, and
+     *  this screen's ViewModel with it). The server may already have cleared, so the phone still
+     *  finishes when the answer comes: no setup, no station key. */
+    @Test fun leavingMidClearStillClearsThePhone() {
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeKioskApi().apply { clearSetupResult = { gate.await() } }
+        val c = testContainer(api = api)
+        val origin = runBlocking { KioskConfig.originOf(c.config.apiUrlNow())!! }
+        saveSetup(c, timeClock)
+        c.stationKeys.put("k1", origin)
+        show(c)
+        confirmClear()
+        waitForText("Clearing…")
+        val setup = nav.currentBackStackEntry!!
+        compose.runOnUiThread { nav.navigate(Routes.HOME) { popUpTo(0) } }
+        waitForText("HOME SCREEN")
+        waitFor { setup.lifecycle.currentState == Lifecycle.State.DESTROYED }        // its ViewModel cleared
+        gate.complete(Unit)
+        waitFor { runBlocking { c.prefs.setupSelection.first() } == null }
+        assertEquals(SetupState.INCOMPLETE, runBlocking { c.prefs.setupState.first() })
+        assertNull(c.stationKeys.get(origin))
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+    }
+
+    /** The clear lands while another screen shows above Kiosk Setup (Settings, opened from the
+     *  top bar): the person stays where they went, and Back to Kiosk Setup finds the wizard of a
+     *  kiosk not set up, not a summary stuck on "Clearing…". */
+    @Test fun aClearLandingUnderAnotherScreenLeavesThePersonThere() {
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeKioskApi().apply { clearSetupResult = { gate.await() } }
+        val c = testContainer(api = api)
+        saveSetup(c, regular)
+        show(c)
+        confirmClear()
+        waitForText("Clearing…")
+        compose.runOnUiThread { nav.navigate(OTHER) }
+        waitForText("OTHER SCREEN")
+        gate.complete(Unit)
+        waitFor { "setupOptions" in api.calls }                             // cleared, and the wizard loads behind
+        compose.waitForIdle()
+        assertNull(runBlocking { c.prefs.setupSelection.first() })
+        assertEquals(OTHER, nav.currentDestination?.route)                  // not taken Home
+        compose.runOnUiThread { back.onBackPressed() }
+        waitForText("What is this kiosk?")
+        assertEquals(Routes.SETUP, nav.currentDestination?.route)
+        compose.onNodeWithText("Clearing…").assertDoesNotExist()
+    }
+
+    /** The dialog is open when the summary goes (a portal Clear Setup lands): the dialog goes with
+     *  it, and finishing a new setup afterwards never brings "Clear setup?" back over it. */
+    @Test fun theDialogGoesWithTheSummaryAndNeverReturnsOverANewSetup() {
+        val options = SetupOptions(
+            initiatives = listOf(SetupOptionInitiative("i1", "Move A", "in_progress", "In progress", "Acme", null, null, SetupOptionSite("s1", "Origin"), SetupOptionSite("s2", "Dest"))),
+            scan_types = listOf(SetupOptionScanType("pre_stage", "Pre-stage", "#abc")),
+        )
+        val api = FakeKioskApi().apply {
+            setupOptionsResult = { options }
+            submitSetupResult = { KioskSetupResult("d", it.initiative_id, "Move A", it.site_id, "Dest", "destination", it.scan_status, "Pre-stage") }
+        }
+        val c = testContainer(api = api)
+        saveSetup(c, regular)
+        show(c)
+        waitForText("Clear setup")
+        compose.onNodeWithText("Clear setup").performClick()
+        waitForText("Clear setup?")
+        runBlocking { c.prefs.applySetupClear("pc1") }
+        waitForText("What is this kiosk?")
+        compose.onNodeWithText("Clear setup?").assertDoesNotExist()
+        compose.onNodeWithTag("setup-kind-REGULAR").performClick()
+        waitForText("Move A"); compose.onNodeWithText("Move A").performClick()
+        waitForText("Dest"); compose.onNodeWithText("Dest").performClick()
+        waitForText("Pre-stage"); compose.onNodeWithText("Pre-stage").performClick()
+        waitForText("Top"); compose.onNodeWithText("Top").performClick()
+        waitForText("This kiosk is set up for", substring = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Clear setup?").assertDoesNotExist()
+        assertFalse("clearSetup" in api.calls)
     }
 
     @Test fun clearSetupErrorShowsAndKeepsTheSummary() {

@@ -1,5 +1,6 @@
 package com.serversherpa.kiosk.ui.screens.setup
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,11 +65,13 @@ fun KioskSetupScreen(nav: NavHostController) {
     val setupState by vm.setupState.collectAsStateWithLifecycle()
     val sync by container.sync.status.collectAsStateWithLifecycle()
     val setupClear by container.prefs.setupClear.collectAsStateWithLifecycle(initialValue = null)
-    var confirmClear by remember { mutableStateOf(false) }
+    // While "Clear setup" is out, Back waits for it: it goes Home itself, or shows its error here.
+    BackHandler(enabled = ui.clearing) {}
 
     Column {
         PageHeader("Kiosk · Setup", "Kiosk setup")
-        // Raised when a Clear Setup from the portal is applied; dismissed when setup completes.
+        // Raised when a Clear Setup from the portal is applied; dismissed when setup completes or
+        // Clear setup succeeds.
         if (setupClear?.notice == true) KioskToast("An administrator cleared this kiosk's setup. Run Kiosk Setup to continue.")
         // Nothing until the stored setup has been read, so an already-configured
         // kiosk never flashes step 1 of the wizard on the way to its summary.
@@ -77,6 +80,9 @@ fun KioskSetupScreen(nav: NavHostController) {
         // Home (the crossfade still draws it), never the wizard's first step.
         val sel = selection ?: ui.clearedSetup
         if (!wizardOpen && sel != null) {
+            // Remembered here, so a summary that goes with the dialog open (a portal Clear Setup
+            // lands) forgets it, and the dialog never comes back over the next setup's summary.
+            var confirmClear by remember { mutableStateOf(false) }
             if (sel.stationType == TIMECLOCK_STATION) {
                 // A Time Clock station downloads no move data.
                 Text(buildString { append("This kiosk is a Time Clock station for "); append(sel.initiativeName ?: "no move"); append(" at "); append(sel.siteName ?: "no site"); append(".") },
@@ -88,10 +94,11 @@ fun KioskSetupScreen(nav: NavHostController) {
             }
             ui.clearError?.let { KioskToast("Couldn't clear the kiosk setup ($it). Try again.", error = true) }
             // Wraps on a narrow phone (360 dp), so no button sits off-screen.
+            // While "Clearing…", nothing leaves the screen: the clear goes Home itself.
             FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MiniButton("Change setup", { vm.openWizard(true) })
+                MiniButton("Change setup", { vm.openWizard(true) }, enabled = !ui.clearing)
                 MiniButton(if (ui.clearing) "Clearing…" else "Clear setup", { confirmClear = true }, enabled = !ui.clearing)
-                SolidButton("Go to home", { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } })
+                SolidButton("Go to home", { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } }, enabled = !ui.clearing)
             }
             if (confirmClear) AlertDialog(
                 onDismissRequest = { confirmClear = false },
@@ -100,8 +107,14 @@ fun KioskSetupScreen(nav: NavHostController) {
                 confirmButton = {
                     TextButton({
                         confirmClear = false
-                        // Home; the next feature tap goes through the setup gate to Kiosk Setup.
-                        vm.clearSetup { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } }
+                        // Home; the next feature tap goes through the setup gate to Kiosk Setup. Only
+                        // from this screen: a clear that lands under another one (Settings, opened
+                        // from the top bar) leaves the person there.
+                        vm.clearSetup {
+                            val here = nav.currentDestination?.route == Routes.SETUP
+                            if (here) nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } }
+                            here
+                        }
                     }) { Text("Clear setup", color = ChipTone.RED.text) }
                 },
                 dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } },
