@@ -6,8 +6,8 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 
 ## Before you start
 
-- A debug build of this branch on the Pixel. Kiosk Setup done on a test move, with the people list synced ("Sync now" or "Sync again" in Kiosk Setup). Signed in as an admin.
-- Two test workers on that move, each with a photo and a badge: worker A and worker B. Neither is clocked in.
+- A debug build of this branch on the Pixel, signed in as an admin, with no Kiosk Setup done. Block 1 runs on that never-set-up phone: it proves "Write NFC card" needs no Kiosk Setup. Kiosk Setup on the test move, with the people list synced ("Sync now"), happens between block 1 and block 2.
+- Two test workers on the test move, each with a photo and a badge: worker A and worker B. Neither is clocked in.
 - Three blank NTAG213, NTAG215 or NTAG216 cards, labeled 1, 2 and 3 with a marker. A contactless bank card.
 - If at hand, for step 34: a factory-blank MIFARE Ultralight EV1 or Ultralight C card that has never been written or formatted, labeled 4. These come without NDEF formatting, unlike NTAG213/215/216 cards, which come NDEF-formatted from the factory.
 - For block 3, a second phone with NFC set up as a Time Clock station for the same move, or the Pixel itself set up that way after block 2.
@@ -19,12 +19,14 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 1 | Home › Rolodex. Open worker A's page. | "Write NFC card" sits just left of "Edit" in the page header, on one line, and is enabled. No line about the badge below the header. |  | |
+| 1 | Home › Rolodex. Open worker A's page. | "Write NFC card" sits just left of "Edit" in the page header, on one line, and is enabled. No line about the badge below the header. |  | With no Kiosk Setup the badge is read from the server: the button may stay off, with no line about the badge, for a moment first. |
 | 2 | Tap "Write NFC card". | A dialog with rounded corners: "WRITE NFC CARD", then `<A>`, then "Hold a blank NFC card to the back of the phone." and "Cancel". |  | |
 | 3 | Hold card 1 to the back of the phone and keep it there. | "Writing… hold the card still." may only flicker, or not show at all (the write takes a fraction of a second): not seeing it is not a fail. Then "Card written. Tapping it on the Time Clock now finds `<A>`." with "Done" (no "Cancel"). The app's good sound plays. No Android NFC sound, and no other app or Wallet opens. |  | |
 | 4 | Take card 1 away from the phone, then tap "Done". | The dialog closes; worker A's page is as it was. A card left on the phone after the dialog closes is handled by Android itself (its own sound or note, or nothing): that is expected, not a fail. |  | |
 | 5 | Tap "Write NFC card" again and hold card 1. | "This card is already `<A>`'s badge." with "Done". |  | Nothing is written: the card already holds the badge. |
 | 6 | Take card 1 away and tap "Done", then "Write NFC card" again, and hold the bank card. | "This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card." under "Hold a blank NFC card to the back of the phone.", with the app's not-found sound. No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. Take the bank card away, then tap "Cancel". A card left on the phone after the dialog closes is Android's own, as in step 4: expected, not a fail. |  | |
+
+Now set the Pixel up: Home › Kiosk Setup, set it up as a "Regular kiosk" on the test move, and sync the people list ("Sync now"). Stay signed in as an admin. Blocks 2 to 6 run on the set-up phone, so block 4 also covers badges read from the phone's own people list.
 
 ## Block 2. The Timeclock tile
 
@@ -83,7 +85,7 @@ If the Pixel was the station: on Welcome tap the gear and sign in as an admin, t
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 31 | Rolodex › "+ New": create a test worker, then open their page. | "Write NFC card" shows but is off, with "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again." below the header. |  | Creates a worker on the test move. |
-| 32 | Kiosk Setup › "Sync again", then back to that worker's page. | "Write NFC card" is on and the line about the badge is gone. |  | |
+| 31 | Rolodex › "+ New": create a test worker, then open their page. | "Write NFC card" is on, with no line about the badge below the header: the new worker's badge is read from the server at once, with no sync. It may stay off, with no line about the badge, for a moment first. |  | Creates a worker on the test move. |
+| 32 | Kiosk Setup › "Sync again", then back to that worker's page. | "Write NFC card" is still on, with no line about the badge. |  | The badge now comes from the phone's people list. |
 | 33 | On a phone without NFC (the MC2200): the Rolodex worker page, and the Timeclock tile. | No "Write NFC card" and no line about the badge. The Time Clock works by QR and name as before. |  | |
 | 34 | On the Pixel: Rolodex › worker A's page › "Write NFC card". Hold card 4 (the factory-blank MIFARE Ultralight EV1 or Ultralight C) and keep it there. Then take it away, tap "Done", go Home › Timeclock and tap card 4 on Enter Your Name. | "Card written. Tapping it on the Time Clock now finds `<A>`." with "Done", and the app's good sound. On the Timeclock tile: "Is this you?" for worker A. Tap "No, search again". |  | The only step that formats a card and reads it back through its pages: cards 1 to 3 come NDEF-formatted, so they never take that path. "Couldn't write the card. Hold it still against the phone and try again." here is a Fail, even if holding it again then says "This card is already `<A>`'s badge.". |

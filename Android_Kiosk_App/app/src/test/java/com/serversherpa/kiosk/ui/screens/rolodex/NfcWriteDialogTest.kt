@@ -16,7 +16,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.serversherpa.kiosk.LocalAppContainer
-import com.serversherpa.kiosk.data.db.PersonEntity
 import com.serversherpa.kiosk.input.nfc.CardContent
 import com.serversherpa.kiosk.input.nfc.FakeNfcCard
 import com.serversherpa.kiosk.input.nfc.FakeNfcCards
@@ -25,7 +24,6 @@ import com.serversherpa.kiosk.input.nfc.badgeText
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.theme.KioskTheme
 import com.serversherpa.kiosk.waitUntilIdlingMain
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -45,19 +43,18 @@ class NfcWriteDialogTest {
 
     private val waiting = "Hold a blank NFC card to the back of the phone."
 
-    /** Ben Carter, another worker on this phone, with his own badge. */
-    private val carter = PersonEntity("p-carter", "Ben Carter", "Ben", "Carter", null, rfidTag = null, isWorker = true, hasAccount = false, badgeUid = "C-9")
+    /** Ben Carter, another worker, owns badge c-9: the owners the Rolodex hands the dialog. */
+    private val carterOwns = mapOf("c-9" to "Ben Carter")
 
     /** Whether the dialog is still open: its onDismiss closes it. */
     private var open by mutableStateOf(true)
 
-    /** The dialog for Ann Abbott (badge B-1), with the phone's NFC [fake] and Ben Carter in the people table. */
-    private fun show(fake: FakeNfcCards) {
+    /** The dialog for Ann Abbott (badge B-1), with the phone's NFC [fake] and the badge [owners]. The people table is empty. */
+    private fun show(fake: FakeNfcCards, owners: Map<String, String> = carterOwns) {
         val c = testContainer(nfc = fake)
-        runBlocking { c.db.people().insertAll(listOf(carter)) }
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides c) {
-                KioskTheme { if (open) NfcWriteDialog("Ann Abbott", "B-1", onDismiss = { open = false }) }
+                KioskTheme { if (open) NfcWriteDialog("Ann Abbott", "B-1", owners, onDismiss = { open = false }) }
             }
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("nfc-write-text").fetchSemanticsNodes().isNotEmpty() }
@@ -108,6 +105,18 @@ class NfcWriteDialogTest {
         assertText("Card written. Tapping it on the Time Clock now finds Ann Abbott.")
         assertEquals("b-1", badgeText(card.written.single()))
         compose.onNodeWithTag("nfc-write-done").assertIsDisplayed()
+    }
+
+    /** The card's owner is named from the owners given, with nothing in the phone's people table (no Kiosk Setup). */
+    @Test fun anotherWorkersCardIsNamedFromTheOwnersGiven() {
+        val fake = FakeNfcCards(NfcState.ON)
+        show(fake, owners = mapOf("d-4" to "Dana Diaz"))
+        compose.waitUntilIdlingMain { fake.reading }
+        val card = FakeNfcCard(content = CardContent.Text("D-4"))
+        fake.tap(card)
+        compose.waitForIdle()
+        assertText("This card is Dana Diaz's badge. Write Ann Abbott's badge over it?")
+        assertTrue(card.written.isEmpty())
     }
 
     /** NFC off: the dialog says so and opens Android's NFC settings; back with NFC on, it waits for a card. */

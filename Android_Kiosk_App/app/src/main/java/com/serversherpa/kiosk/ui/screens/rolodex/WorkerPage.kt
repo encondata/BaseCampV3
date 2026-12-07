@@ -90,8 +90,8 @@ import com.serversherpa.kiosk.ui.theme.LocalKioskColors
 /** Why Edit is off for a worker whose portal login outranks the admin (spec §4.2). */
 private const val EDIT_BLOCKED = "This person has a portal login ranked above yours."
 
-/** Why Write NFC card is off: the people sync hasn't brought this worker's badge to the phone. */
-private const val NFC_NO_BADGE = "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again."
+/** Why Write NFC card is off: neither the phone's people list nor the server's (offline) has this worker's badge. */
+private const val NFC_NO_BADGE = "This worker's badge isn't on this phone yet. Connect to the internet, then try again."
 
 /** Why the status control is off: yourself, or someone the admin can't touch. */
 private fun statusBlockedText(reason: String?): String =
@@ -106,7 +106,8 @@ private fun statusBlockedText(reason: String?): String =
  * ([WorkerPhotoScreens]). The badge is off without it, when the worker can't be edited, and offline
  * (spec §3.17). A new worker whose photo didn't upload gets the failure box with Try again. On a
  * phone with NFC, Write NFC card beside Edit writes the worker's badge to a card ([NfcWriteDialog]),
- * offline too and whatever Edit's rules; it is off until the phone has the worker's badge.
+ * whatever Edit's rules; it needs no Kiosk Setup. The badge comes from the phone's people list
+ * (offline too), else the server's ([RolodexUi.badgeUid]); the button is off until it is found.
  */
 @Composable
 internal fun WorkerPage(
@@ -150,11 +151,12 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
     // This worker's badge read has landed (the last worker's doesn't count). Until it has, the button is off with no reason line.
     val badgeRead = ui.badgeFor == personId
     val badge = ui.badgeUid?.takeIf { badgeRead }
-    // The badge the open Write NFC card dialog writes; null while it is closed. Closed when another worker is chosen.
-    var writing by remember(personId) { mutableStateOf<String?>(null) }
+    // The badge the open Write NFC card dialog writes, with the badges' owners as it opened (a refresh
+    // meanwhile doesn't remake its writer); null while it is closed. Closed when another worker is chosen.
+    var writing by remember(personId) { mutableStateOf<Pair<String, Map<String, String>>?>(null) }
     val nfcButton = @Composable {
         if (hasNfc) {
-            MiniButton("Write NFC card", onClick = { writing = badge }, enabled = badge != null, modifier = Modifier.testTag("worker-nfc"))
+            MiniButton("Write NFC card", onClick = { writing = badge?.let { it to ui.badgeOwners } }, enabled = badge != null, modifier = Modifier.testTag("worker-nfc"))
             Spacer(Modifier.width(8.dp))
         }
     }
@@ -217,7 +219,7 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
     }
     reason?.let { reasonLine(it) }
     if (hasNfc && badgeRead && badge == null) reasonLine(NFC_NO_BADGE)
-    writing?.let { NfcWriteDialog(workerName = name, badgeUid = it, onDismiss = { writing = null }) }
+    writing?.let { (badgeUid, owners) -> NfcWriteDialog(workerName = name, badgeUid = badgeUid, owners = owners, onDismiss = { writing = null }) }
     if (ui.error != null) {
         KioskToast(ui.error, error = true)
         if (detail == null && !ui.detailLoading) MiniButton("Try again", onClick = { vm.select(personId) })

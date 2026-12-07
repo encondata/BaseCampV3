@@ -43,6 +43,8 @@ import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.NativeFontsSettled
 import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskPeopleSync
+import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.RolodexDetail
 import com.serversherpa.kiosk.core.model.RolodexJob
 import com.serversherpa.kiosk.core.model.RolodexList
@@ -557,7 +559,7 @@ class WorkerPageTest {
 
     // ── Write NFC card ──
 
-    private val noBadge = "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again."
+    private val noBadge = "This worker's badge isn't on this phone yet. Connect to the internet, then try again."
 
     /** Ann Abbott in the phone's people table, with [badge]. */
     private fun abbottPerson(badge: String? = "b-1") =
@@ -633,7 +635,7 @@ class WorkerPageTest {
         return gate
     }
 
-    /** A worker just made with + New: the phone has no badge for them until the next people sync. Said once the read has found none. */
+    /** Neither the phone's people table nor the server's people list has the worker's badge. Said once the read has found none. */
     @Config(qualifiers = "w360dp-h800dp")
     @Test fun noBadgeDisablesTheButtonAndSaysWhy() {
         val gate = showPageWhileTheBadgeIsRead(abbottPerson(badge = null))
@@ -675,6 +677,15 @@ class WorkerPageTest {
         compose.onNodeWithTag("worker-edit").assertIsNotEnabled()
         compose.onNodeWithTag("worker-nfc").assertIsDisplayed()
         waitForNfcEnabled()
+    }
+
+    /** A phone never set up (empty people table): the badge comes from the server's people list, so writing works. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun noKioskSetupStillWrites() {
+        val api = FakeKioskApi().apply { people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", badge_uid = "b-1"))) } }
+        showPage(abbott, rolodexDetail(abbott), api = api, nfc = FakeNfcCards(NfcState.ON))
+        waitForNfcEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
     }
 
     /** Not Edit's rules: writing a card changes nothing on the worker's record. */

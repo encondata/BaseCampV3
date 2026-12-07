@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
 import com.serversherpa.kiosk.NativeFontsSettled
 import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskPeopleSync
+import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.RolodexCompany
 import com.serversherpa.kiosk.core.model.RolodexDetail
 import com.serversherpa.kiosk.core.model.RolodexJob
@@ -115,7 +117,7 @@ class RolodexViewModelTest {
 
     private fun cached(db: KioskDatabase): String? = runBlocking { db.meta().get(ROLODEX_META_KEY)?.value }
 
-    private fun onlineApi() = FakeKioskApi().apply {
+    private fun onlineApi(api: FakeKioskApi = FakeKioskApi()) = api.apply {
         rolodexWorkersResult = { RolodexList("2026-10-22T20:42:00Z", listOf(obrien, abbott, nunez)) }
         rolodexOptionsResult = { ROLODEX_OPTIONS }
         rolodexWorkerResult = { id -> rolodexDetail(listOf(obrien, abbott, nunez).first { it.person_id == id }) }
@@ -519,11 +521,16 @@ class RolodexViewModelTest {
         assertNull(vm.state.value.badgeFor)
     }
 
-    @Test fun aNewWorkerHasNoBadgeYet() = runTest {
+    /** + New puts the worker in the people table with no badge: it comes from the server's people list at once. */
+    @Test fun aNewWorkerGetsTheirBadgeFromTheServer() = runTest {
         val db = newDb()
         db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
         val reed = rolodexRow("p-reed", "Marcus", "Reed")
-        val api = onlineApi().apply { rolodexCreateResult = { rolodexDetail(reed) } }
+        val api = onlineApi().apply {
+            rolodexCreateResult = { rolodexDetail(reed) }
+            // Ann renamed on the portal since the last people sync: the server's name wins.
+            people = { KioskPeopleSync("now", listOf(serverPerson("p-abbott", "Ann Abbott-Reyes", "b-1"), serverPerson("p-reed", "Marcus Reed", "r-1"))) }
+        }
         val vm = build(api, db)
         vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
         assertEquals("b-1", vm.state.value.badgeUid)                // the page open before + New has a badge
@@ -536,8 +543,8 @@ class RolodexViewModelTest {
         settle { runBlocking { db.people().get("p-reed") } != null }
         settle { vm.state.value.badgeFor == "p-reed" }
         assertEquals("p-reed", vm.state.value.selectedId)
-        assertEquals("p-reed", vm.state.value.badgeFor)
-        assertNull(vm.state.value.badgeUid)
+        assertEquals("r-1", vm.state.value.badgeUid)
+        assertEquals(mapOf("b-1" to "Ann Abbott-Reyes", "r-1" to "Marcus Reed"), vm.state.value.badgeOwners)
     }
 
     /** A people sync brought the badge while the page was open: the refresh action reads it again. */
@@ -550,6 +557,105 @@ class RolodexViewModelTest {
         vm.refresh(); settle { vm.state.value.badgeUid != null }
         assertEquals("p-abbott", vm.state.value.badgeFor)
         assertEquals("b-1", vm.state.value.badgeUid)
+    }
+
+    /** [id] in the server's people list (GET /kiosk/sync/people) with [badge]. */
+    private fun serverPerson(id: String, name: String, badge: String?) = KioskPersonRow(id, name, badge_uid = badge)
+
+    /** Ann Abbott and José Núñez in the server's people list, with badges a-1 and n-1. */
+    private val serverPeople = KioskPeopleSync("now", listOf(serverPerson("p-abbott", "Ann Abbott", "a-1"), serverPerson("p-nunez", "José Núñez", "n-1")))
+
+    /** The worker's badge in the people table: it and every owner come from there, and the server isn't asked. */
+    @Test fun badgeFromThePeopleTableNeedsNoServer() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", " B-1 "), person("p-carter", "Ben Carter", "C-9"), person("p-diaz", "Dana Diaz", null)))
+        val api = onlineApi().apply { people = { serverPeople } }
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals("B-1", vm.state.value.badgeUid)
+        assertEquals(mapOf("b-1" to "Ann Abbott", "c-9" to "Ben Carter"), vm.state.value.badgeOwners)
+        settle()
+        assertFalse("syncPeople" in api.calls)
+    }
+
+    /** A phone never set up has an empty people table: the badge and the owners come from the server's people list. */
+    @Test fun badgeFromTheServerWithoutKioskSetup() = runTest {
+        val api = onlineApi().apply { people = { serverPeople } }
+        val vm = build(api)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
+        assertEquals("a-1", vm.state.value.badgeUid)
+        assertEquals(mapOf("a-1" to "Ann Abbott", "n-1" to "José Núñez"), vm.state.value.badgeOwners)
+    }
+
+    /** One read per visit: a select while it is on its way shares it, and later selects reuse the list. */
+    @Test fun theServerListIsReadOncePerVisit() = runTest {
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val api = onlineApi(object : FakeKioskApi() {
+            override suspend fun syncPeople(): KioskPeopleSync { asked.complete(Unit); gate.await(); return super.syncPeople() }
+        }).apply { people = { serverPeople } }
+        val vm = build(api)
+        vm.select("p-abbott"); settle { asked.isCompleted }
+        vm.select("p-nunez"); settle { !vm.state.value.detailLoading }
+        assertNull(vm.state.value.badgeFor)                             // the list is still on its way
+        gate.complete(Unit); settle { vm.state.value.badgeFor == "p-nunez" }
+        assertEquals("n-1", vm.state.value.badgeUid)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
+        assertEquals("a-1", vm.state.value.badgeUid)
+        assertEquals(1, api.calls.count { it == "syncPeople" })
+    }
+
+    /** The refresh action drops the held list: the badge is read from the server again. */
+    @Test fun refreshReadsTheServerListAgain() = runTest {
+        val api = onlineApi().apply { people = { serverPeople } }
+        val vm = build(api)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals("a-1", vm.state.value.badgeUid)
+        api.people = { KioskPeopleSync("now", listOf(serverPerson("p-abbott", "Ann Abbott", "a-2"))) }
+        vm.refresh(); settle { vm.state.value.badgeUid == "a-2" && !vm.state.value.loading }
+        assertEquals("a-2", vm.state.value.badgeUid)
+        assertEquals("p-abbott", vm.state.value.badgeFor)
+        assertEquals(2, api.calls.count { it == "syncPeople" })
+    }
+
+    /** A worker the held list doesn't have (made since it was read): the list is read again. */
+    @Test fun aWorkerMissingFromTheHeldListReadsItAgain() = runTest {
+        val api = onlineApi().apply { people = { KioskPeopleSync("now", listOf(serverPerson("p-abbott", "Ann Abbott", "a-1"))) } }
+        val vm = build(api)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
+        assertEquals("a-1", vm.state.value.badgeUid)
+        api.people = { serverPeople }
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" }
+        assertEquals("n-1", vm.state.value.badgeUid)
+        assertEquals(2, api.calls.count { it == "syncPeople" })
+    }
+
+    /** Offline, with no badge in the people table: no badge (the reason line), and the next select reads again. */
+    @Test fun offlineWithoutTheBadgeLandsNoBadge() = runTest {
+        val api = onlineApi().apply { people = { throw ApiError(0, "network") } }
+        val vm = build(api)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
+        assertNull(vm.state.value.badgeUid)
+        assertEquals("p-abbott", vm.state.value.badgeFor)
+        api.people = { serverPeople }                                   // back online
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" }
+        assertEquals("n-1", vm.state.value.badgeUid)
+    }
+
+    /** The server's list stays in memory: the people table (the move sync's) and the list cache are as they were. */
+    @Test fun theServerListNeverFillsThePeopleTable() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-carter", "Ben Carter", "c-9")))
+        val api = onlineApi().apply { people = { serverPeople } }
+        val vm = build(api, db)
+        val people = db.people().all()
+        val cache = cached(db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals("a-1", vm.state.value.badgeUid)
+        assertEquals(mapOf("c-9" to "Ben Carter", "a-1" to "Ann Abbott", "n-1" to "José Núñez"), vm.state.value.badgeOwners)
+        settle()
+        assertEquals(people, db.people().all())
+        assertEquals(cache, cached(db))
     }
 
     // ── the offline copy after sign-out (spec §3.15) ──
