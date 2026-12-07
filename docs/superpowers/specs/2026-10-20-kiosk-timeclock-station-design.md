@@ -567,8 +567,10 @@ station mode.
 - When nobody is signed in at a station, the guard shows Welcome instead of
   Login. The gear opens Login, which offers **Back to the time clock**.
   Login, and Settings opened from it, return to Welcome after 60 s idle.
-- Signed in at a station, Home shows only Time Clock, Kiosk Setup and
-  Settings. The Time Clock tile signs the person out to Welcome.
+- Signed in at a station, Home shows Time Clock first, then the regular
+  tiles with Scanning, RFID Enroll and Label Printing grayed (amended
+  2026-12-06, see `2026-12-06-android-station-escape-design.md` §2; Android
+  only so far). The Time Clock tile signs the person out to Welcome.
 - The station syncs **people only**, through the station route. It does
   this when Welcome starts and each time the flow returns to it.
 - Key errors:

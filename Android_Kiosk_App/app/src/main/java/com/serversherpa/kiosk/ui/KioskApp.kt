@@ -89,7 +89,8 @@ fun KioskApp() {
                 gated(nav, Routes.LOOKUP, FeatureId.LOOKUP) { AssetLookupScreen(nav) }
                 gated(nav, Routes.LABELS, FeatureId.LABELS) { LabelsHomeScreen(nav) }
                 gated(nav, Routes.LABELS_PRINT, FeatureId.LABELS) { PrintLabelsScreen(nav) }
-                gated(nav, Routes.LABELS_PRINTER, FeatureId.LABELS) { PrinterSetupScreen(nav) }
+                // Opened from Settings › Troubleshooting, so it stays reachable at a Time Clock station.
+                gated(nav, Routes.LABELS_PRINTER, FeatureId.LABELS, stationBlocked = false) { PrinterSetupScreen(nav) }
                 // Admins only, and no setup step: AdminGate instead of SetupGate. The list is a
                 // LazyColumn, so the shell's page doesn't scroll.
                 composable(Routes.ROLODEX) { KioskGuard(nav) { AdminGate(nav) { KioskShell(nav, scroll = false) { RolodexScreen(nav) } } } }
@@ -159,7 +160,8 @@ internal fun SetupClearedRedirect(nav: NavHostController, cleared: Flow<String>)
 
 /** KioskGuard + SetupGate + KioskShell around a feature screen; [shell] false for a full-screen one. */
 private fun androidx.navigation.NavGraphBuilder.gated(
-    nav: NavHostController, route: String, id: FeatureId, shell: Boolean = true, content: @Composable () -> Unit,
+    nav: NavHostController, route: String, id: FeatureId, shell: Boolean = true, stationBlocked: Boolean = true,
+    content: @Composable () -> Unit,
 ) {
-    composable(route) { KioskGuard(nav) { SetupGate(feature(id), nav) { if (shell) KioskShell(nav) { content() } else content() } } }
+    composable(route) { KioskGuard(nav) { SetupGate(feature(id), nav, stationBlocked) { if (shell) KioskShell(nav) { content() } else content() } } }
 }

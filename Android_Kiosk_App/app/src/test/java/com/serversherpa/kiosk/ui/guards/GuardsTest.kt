@@ -29,7 +29,21 @@ import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.theme.KioskTheme
+import android.app.Application
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -135,14 +149,15 @@ class GuardsTest {
     /** A Time Clock station with its setup complete, on Home, with Scanning, RFID Enroll, Label
      *  Printing and Asset Lookup behind SetupGate. Each screen adds its route to [opened] once it
      *  shows, so a screen that showed before going back Home is caught. */
-    private fun stationGates(opened: MutableSet<String>): () -> NavHostController {
-        val c = testContainer()
+    private fun stationGates(opened: MutableSet<String>, devMode: Boolean = false, start: String = Routes.HOME, lateCollector: Int? = null): () -> NavHostController {
+        val c = if (lateCollector == null) testContainer() else testContainer(dataStore = LateCollectorStore(lateCollector))
         c.auth.completePair(fakeSession())
         runBlocking {
             c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
             c.prefs.setSetupState(SetupState.COMPLETE)
+            if (devMode) c.prefs.setDevMode(true)
         }
-        val gated = listOf(Routes.SCAN to FeatureId.SCAN, Routes.ENROLL to FeatureId.ENROLL, Routes.LABELS_PRINT to FeatureId.LABELS, Routes.LOOKUP to FeatureId.LOOKUP)
+        val gated = listOf(Routes.SCAN to FeatureId.SCAN, Routes.ENROLL to FeatureId.ENROLL, Routes.LABELS_PRINT to FeatureId.LABELS, Routes.LOOKUP to FeatureId.LOOKUP, Routes.LABELS_PRINTER to FeatureId.LABELS)
         lateinit var nav: NavHostController
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides c) {
@@ -153,10 +168,10 @@ class GuardsTest {
                         .collectAsState(initial = false)
                     Column {
                         if (armed) Text("station armed")
-                        NavHost(nav, startDestination = Routes.HOME) {
+                        NavHost(nav, startDestination = start) {
                             composable(Routes.HOME) { Text("home page") }
                             for ((route, id) in gated) composable(route) {
-                                SetupGate(feature(id), nav) { SideEffect { opened += route }; Text("$route page") }
+                                SetupGate(feature(id), nav, stationBlocked = route != Routes.LABELS_PRINTER) { SideEffect { opened += route }; Text("$route page") }
                             }
                         }
                     }
@@ -189,6 +204,48 @@ class GuardsTest {
         compose.waitForIdle()
         assertEquals(Routes.LOOKUP, nav().currentDestination?.route)
         assertEquals(setOf(Routes.LOOKUP), opened)
+    }
+
+    /** Developer mode is part of the gate's wait, so a complete station with it on opens Scanning
+     *  without a bounce Home first (the content composes). */
+    @Test fun aStationInDeveloperModeOpensScanning() {
+        val opened = mutableSetOf<String>()
+        // The seventh reader of the store (counting every reader the app and the gate start) is the
+        // gate's developer-mode one before the fix; it gets its first value late, as a slow disk read would.
+        val nav = stationGates(opened, devMode = true, start = Routes.SCAN, lateCollector = 6)   // the gate decides on its first read
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("${Routes.SCAN} page").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(Routes.SCAN, nav().currentDestination?.route)
+        assertEquals(setOf(Routes.SCAN), opened)
+    }
+
+    /** Printer Setup is opened from Settings, not a Home tile: it stays reachable at a station,
+     *  while Print Labels (a tile's own route) still goes Home. */
+    @Test fun aStationOpensPrinterSetupButNotPrintLabels() {
+        val opened = mutableSetOf<String>()
+        val nav = stationGates(opened)
+        compose.runOnIdle { nav().navigate(Routes.LABELS_PRINTER) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("${Routes.LABELS_PRINTER} page").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(Routes.LABELS_PRINTER, nav().currentDestination?.route)
+        assertEquals(setOf(Routes.LABELS_PRINTER), opened)
+        compose.runOnIdle { nav().navigate(Routes.LABELS_PRINT) }
+        compose.waitUntil(5_000) { nav().currentDestination?.route == Routes.HOME }
+        compose.waitForIdle()
+        assertEquals(setOf(Routes.LABELS_PRINTER), opened)                    // Print Labels never showed
+    }
+
+    /** A real store whose [late]th collector (counting from 0) sees its first value 600 ms after the rest. */
+    private class LateCollectorStore(private val late: Int) : DataStore<Preferences> {
+        private val real = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + SupervisorJob())) {
+            File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "late-${UUID.randomUUID()}.preferences_pb")
+        }
+        private var collectors = 0
+        override val data: Flow<Preferences> = flow {
+            if (collectors++ == late) delay(600)
+            emitAll(real.data)
+        }
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = real.updateData(transform)
     }
 
     // ── StationIdleReturn (a signed-out Time Clock station) ──

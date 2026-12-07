@@ -129,4 +129,21 @@ class HomeScreenTest {
         for (tag in listOf("tile-ENROLL", "tile-LABELS")) compose.onNodeWithTag(tag).assertIsEnabled()
         assertEquals(0, compose.onAllNodesWithText(STATION_SCAN_LINE).fetchSemanticsNodes().size)
     }
+
+    /** The station's line outranks the setup-failed one on the three blocked tiles (they can't
+     *  work at a station whatever the setup state); another locked tile keeps the failed line. */
+    @Test fun aStationsScanTilesKeepTheStationLineWhenSetupFailed() {
+        val c = testContainer()
+        runBlocking {
+            c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            c.prefs.setSetupState(SetupState.FAILED)
+        }
+        compose.setContent { CompositionLocalProvider(LocalAppContainer provides c) { KioskTheme { HomeScreen(rememberNavController()) } } }
+        waitForStationHome()
+        for (tag in listOf("tile-SCAN", "tile-ENROLL", "tile-LABELS")) {
+            compose.onNodeWithTag(tag).assertIsNotEnabled().assert(hasText(STATION_SCAN_LINE)).assert(!hasText("Kiosk setup failed — open Kiosk Setup."))
+        }
+        assertEquals(3, compose.onAllNodesWithText(STATION_SCAN_LINE).fetchSemanticsNodes().size)
+        compose.onNodeWithTag("tile-LOOKUP").assertIsNotEnabled().assert(hasText("Kiosk setup failed — open Kiosk Setup."))
+    }
 }

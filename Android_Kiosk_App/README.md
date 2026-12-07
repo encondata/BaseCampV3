@@ -113,7 +113,7 @@ Labels are made on the device by the shared TypeScript generator in `../kiosk/sr
 Kiosk Setup › **Time Clock** makes this device a dedicated time clock. It signs out to a Welcome screen, and crews clock in and out there by name or with the QR code from the portal's /me page.
 - The station key is kept in EncryptedSharedPreferences and bound to the API origin. Changing the API URL drops it, and you run Kiosk Setup again.
 - The gear on Welcome opens sign-in.
-- Signed in, Home shows Time Clock, Kiosk Setup and Settings.
+- Signed in, Home shows the Time Clock tile first, then the regular tiles (the Rolodex and Notifications for admins). Scanning, RFID Enroll and Label Printing are grayed with "This phone is a Time Clock station. Set it up as a regular kiosk to scan."
 - Design and rulings: `../docs/superpowers/specs/2026-10-20-kiosk-timeclock-station-design.md` (Implementation notes, phases 2 and 3).
 
 ## Sign-in
