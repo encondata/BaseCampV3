@@ -464,6 +464,55 @@ class RolodexViewModelTest {
         assertEquals("Lead", db.people().get("p-abbott")?.jobTitle)
     }
 
+    // ── the badge, for Write NFC card ──
+
+    /** [id] in the people table (the Time Clock's roster) with [badge]. */
+    private fun person(id: String, name: String, badge: String?) =
+        PersonEntity(id, name, null, null, null, rfidTag = null, isWorker = true, hasAccount = false, badgeUid = badge)
+
+    @Test fun selectReadsTheBadgeFromThePeopleTable() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
+        val vm = build(onlineApi(), db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeUid != null }
+        assertEquals("b-1", vm.state.value.badgeUid)
+        // Another worker, not on this phone yet: no badge, not the last one's.
+        vm.select("p-nunez"); settle { !vm.state.value.detailLoading }
+        assertEquals("p-nunez", vm.state.value.selectedId)
+        assertNull(vm.state.value.badgeUid)
+    }
+
+    @Test fun aNewWorkerHasNoBadgeYet() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
+        val reed = rolodexRow("p-reed", "Marcus", "Reed")
+        val api = onlineApi().apply { rolodexCreateResult = { rolodexDetail(reed) } }
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeUid != null }
+        assertEquals("b-1", vm.state.value.badgeUid)                // the page open before + New has a badge
+
+        vm.startNewWorker()
+        vm.newWorker.update(RolodexEdit(firstName = "Marcus", lastName = "Reed"))
+        vm.newWorker.next(); settle { vm.newWorker.state.value?.checking == false }
+        vm.newWorker.continueWithoutPhoto()
+        vm.newWorker.createWithoutPhoto(); settle { vm.newWorker.state.value == null }
+        settle { runBlocking { db.people().get("p-reed") } != null }
+        settle()
+        assertEquals("p-reed", vm.state.value.selectedId)
+        assertNull(vm.state.value.badgeUid)
+    }
+
+    /** A people sync brought the badge while the page was open: the refresh action reads it again. */
+    @Test fun refreshReadsTheBadgeAgain() = runTest {
+        val db = newDb()
+        val vm = build(onlineApi(), db)
+        vm.select("p-abbott"); settle { !vm.state.value.detailLoading }
+        assertNull(vm.state.value.badgeUid)
+        db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
+        vm.refresh(); settle { vm.state.value.badgeUid != null }
+        assertEquals("b-1", vm.state.value.badgeUid)
+    }
+
     // ── the offline copy after sign-out (spec §3.15) ──
 
     /** Sign-out clears the list; a save that answers afterwards must not write it back. */

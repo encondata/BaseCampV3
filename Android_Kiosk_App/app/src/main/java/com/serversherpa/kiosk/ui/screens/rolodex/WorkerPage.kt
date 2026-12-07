@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.model.RolodexDetail
 import com.serversherpa.kiosk.core.people.BLACKLIST_STATUS
 import com.serversherpa.kiosk.core.people.RolodexEdit
@@ -72,6 +73,7 @@ import com.serversherpa.kiosk.input.camera.PhotoCaptureSheet
 import com.serversherpa.kiosk.input.camera.PhotoStepBar
 import com.serversherpa.kiosk.input.camera.PhotoStepsWindow
 import com.serversherpa.kiosk.input.camera.rememberPhotoPicker
+import com.serversherpa.kiosk.input.nfc.NfcState
 import com.serversherpa.kiosk.ui.components.CameraIcon
 import com.serversherpa.kiosk.ui.components.ColorChip
 import com.serversherpa.kiosk.ui.components.KioskToast
@@ -88,6 +90,9 @@ import com.serversherpa.kiosk.ui.theme.LocalKioskColors
 /** Why Edit is off for a worker whose portal login outranks the admin (spec §4.2). */
 private const val EDIT_BLOCKED = "This person has a portal login ranked above yours."
 
+/** Why Write NFC card is off: the people sync hasn't brought this worker's badge to the phone. */
+private const val NFC_NO_BADGE = "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again."
+
 /** Why the status control is off: yourself, or someone the admin can't touch. */
 private fun statusBlockedText(reason: String?): String =
     if (reason == "self") "You can't change your own status." else EDIT_BLOCKED
@@ -99,7 +104,9 @@ private fun statusBlockedText(reason: String?): String =
  * fields. Before the page loads, and offline, it shows what the list row knows. [onBack] is the
  * phone's "‹ Rolodex" (null in the split view); [onPhoto] opens the photo sheet
  * ([WorkerPhotoScreens]). The badge is off without it, when the worker can't be edited, and offline
- * (spec §3.17). A new worker whose photo didn't upload gets the failure box with Try again.
+ * (spec §3.17). A new worker whose photo didn't upload gets the failure box with Try again. On a
+ * phone with NFC, Write NFC card beside Edit writes the worker's badge to a card ([NfcWriteDialog]),
+ * offline too and whatever Edit's rules; it is off until the phone has the worker's badge.
  */
 @Composable
 internal fun WorkerPage(
@@ -137,6 +144,18 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
     val editButton = @Composable {
         MiniButton("Edit", onClick = vm::startEdit, enabled = canEdit, modifier = Modifier.testTag("worker-edit"))
     }
+    // Write NFC card: shown on a phone with NFC (on or off), left of Edit.
+    val nfc by LocalAppContainer.current.nfc.state.collectAsStateWithLifecycle()
+    val hasNfc = nfc != NfcState.ABSENT
+    val badge = ui.badgeUid
+    // The badge the open Write NFC card dialog writes; null while it is closed. Closed when another worker is chosen.
+    var writing by remember(personId) { mutableStateOf<String?>(null) }
+    val nfcButton = @Composable {
+        if (hasNfc) {
+            MiniButton("Write NFC card", onClick = { writing = badge }, enabled = badge != null, modifier = Modifier.testTag("worker-nfc"))
+            Spacer(Modifier.width(8.dp))
+        }
+    }
     val photo = @Composable { size: Dp ->
         PhotoWithBadge(
             personId, name, detail?.photo_url ?: row?.photo_url, detail?.photo_version ?: row?.photo_version, size,
@@ -164,6 +183,7 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             photo(84.dp)
             Box(Modifier.weight(1f).padding(horizontal = 16.dp)) { words(Alignment.Start, TextAlign.Start) }
+            nfcButton()
             editButton()
         }
     } else {
@@ -174,6 +194,7 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
                 }
             }
             Spacer(Modifier.weight(1f))
+            nfcButton()
             editButton()
         }
         Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -183,13 +204,18 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
         }
     }
 
-    // Why Edit is off, in the spec's words.
+    // Why Edit is off, in the spec's words; then why Write NFC card is.
+    val reasonLine = @Composable { text: String ->
+        Text(text, style = MaterialTheme.typography.bodySmall, color = c.textMute, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = if (wide) TextAlign.Start else TextAlign.Center)
+    }
     val reason = when {
         detail != null && !detail.can_edit -> EDIT_BLOCKED
         ui.offline -> "Changes need a connection."
         else -> null
     }
-    reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.textMute, modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = if (wide) TextAlign.Start else TextAlign.Center) }
+    reason?.let { reasonLine(it) }
+    if (hasNfc && badge == null) reasonLine(NFC_NO_BADGE)
+    writing?.let { NfcWriteDialog(workerName = name, badgeUid = it, onDismiss = { writing = null }) }
     if (ui.error != null) {
         KioskToast(ui.error, error = true)
         if (detail == null && !ui.detailLoading) MiniButton("Try again", onClick = { vm.select(personId) })

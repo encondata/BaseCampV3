@@ -90,6 +90,8 @@ data class RolodexUi(
     /** The list's error: no list to show, or the server refused it. */
     val listError: String? = null,
     val options: RolodexOptions = RolodexOptions(),
+    /** The selected worker's badge, from the phone's people table (Write NFC card); null until read, and when the phone has none. */
+    val badgeUid: String? = null,
 ) {
     /** The selected worker's list row: the page shows it offline, and before the detail lands. */
     val selectedRow: RolodexRow? get() = selectedId?.let { id -> rows.firstOrNull { it.person_id == id } }
@@ -204,8 +206,9 @@ class RolodexViewModel(
         }
     }
 
-    /** Reads the list from the server again (the refresh action). */
+    /** Reads the list from the server again (the refresh action), and the open worker's badge from the people table. */
     fun refresh() {
+        _state.value.selectedId?.let(::readBadge)
         if (loadJob?.isActive == true) return
         loadJob = scope.launch { fetch() }
     }
@@ -267,8 +270,19 @@ class RolodexViewModel(
         if (s.editing != null && personId != null && personId != s.selectedId) return
         if (personId != null && personId == s.selectedId && (s.detail != null || s.detailLoading)) return
         detailJob?.cancel()
-        _state.update { it.copy(selectedId = personId, detail = null, editing = null, error = null, detailLoading = personId != null) }
-        if (personId != null) detailJob = scope.launch { loadDetail(personId) }
+        _state.update { it.copy(selectedId = personId, detail = null, editing = null, error = null, detailLoading = personId != null, badgeUid = null) }
+        if (personId != null) {
+            detailJob = scope.launch { loadDetail(personId) }
+            readBadge(personId)
+        }
+    }
+
+    /** Reads [personId]'s badge from the people table, for Write NFC card. It works offline, and only lands while they are still the one open. */
+    private fun readBadge(personId: String) {
+        scope.launch {
+            val badge = try { db.people().get(personId)?.badgeUid } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            _state.update { if (it.selectedId == personId) it.copy(badgeUid = badge) else it }
+        }
     }
 
     private suspend fun loadDetail(personId: String) {
@@ -372,7 +386,8 @@ class RolodexViewModel(
         try { db.upsertWorker(created) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings them */ }
         replaceRow(created.toRow())
         detailJob?.cancel()
-        _state.update { project(it.copy(selectedId = created.person_id, detail = created, detailLoading = false, editing = null, error = null)) }
+        _state.update { project(it.copy(selectedId = created.person_id, detail = created, detailLoading = false, editing = null, error = null, badgeUid = null)) }
+        readBadge(created.person_id)
         writeCache()
     }
 
