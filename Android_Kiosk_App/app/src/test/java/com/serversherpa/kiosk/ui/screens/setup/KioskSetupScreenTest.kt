@@ -1,5 +1,6 @@
 package com.serversherpa.kiosk.ui.screens.setup
 
+import android.os.Looper
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
@@ -42,6 +43,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -186,6 +188,38 @@ class KioskSetupScreenTest {
         assertNull(runBlocking { c.prefs.setupSelection.first() })
         assertEquals(SetupState.INCOMPLETE, runBlocking { c.prefs.setupState.first() })
         assertNull(c.stationKeys.get(origin))
+    }
+
+    /** Frame by frame from the confirm until Kiosk Setup has left the screen: every frame that
+     *  shows it shows its summary, never the wizard's first step. Not while the phone clears,
+     *  and not while the NavHost's crossfade (700 ms) still draws the leaving screen. */
+    @Test fun clearSetupHoldsTheSummaryAllTheWayHome() {
+        val api = FakeKioskApi().apply { clearSetupResult = { } }
+        val c = testContainer(api = api)
+        saveSetup(c, regular)
+        show(c)
+        waitForText("Clear setup")
+        compose.onNodeWithText("Clear setup").performClick()
+        waitForText("Clear setup?")
+        compose.mainClock.autoAdvance = false
+        inDialog("Clear setup").performClick()
+        fun shows(text: String, substring: Boolean = false) = compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
+        val deadline = System.currentTimeMillis() + 10_000
+        var frames = 0
+        var crossfading = 0
+        while (shows("Kiosk setup") || !shows("HOME SCREEN")) {
+            assertTrue("still on Kiosk Setup after $frames frames", System.currentTimeMillis() < deadline)
+            shadowOf(Looper.getMainLooper()).idle()                       // the clear's steps resume here
+            compose.mainClock.advanceTimeByFrame(); frames++
+            assertFalse("the wizard showed on frame $frames", shows("What is this kiosk?"))
+            if (shows("Kiosk setup")) assertTrue("the summary went on frame $frames", shows("This kiosk is set up for", substring = true))
+            if (shows("Kiosk setup") && shows("HOME SCREEN")) crossfading++
+        }
+        compose.mainClock.autoAdvance = true
+        assertTrue("the crossfade was stepped through", crossfading > 10)
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+        assertEquals(1, api.clearSetups.size)
+        assertFalse("setupOptions" in api.calls)                           // no wizard load behind the trip Home
     }
 
     @Test fun clearSetupErrorShowsAndKeepsTheSummary() {

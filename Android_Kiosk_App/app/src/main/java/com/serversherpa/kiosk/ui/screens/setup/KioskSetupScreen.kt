@@ -73,7 +73,9 @@ fun KioskSetupScreen(nav: NavHostController) {
         // Nothing until the stored setup has been read, so an already-configured
         // kiosk never flashes step 1 of the wizard on the way to its summary.
         val wizardOpen = ui.wizardOpen ?: return@Column
-        val sel = selection
+        // After "Clear setup", the setup it dropped: the summary holds while this screen goes
+        // Home (the crossfade still draws it), never the wizard's first step.
+        val sel = selection ?: ui.clearedSetup
         if (!wizardOpen && sel != null) {
             if (sel.stationType == TIMECLOCK_STATION) {
                 // A Time Clock station downloads no move data.

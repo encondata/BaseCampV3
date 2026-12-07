@@ -217,8 +217,9 @@ class KioskSetupViewModelTest {
 
     private class Rig(val vm: KioskSetupViewModel, val api: FakeKioskApi, val prefs: KioskPrefs, val keys: StationKeyStore, val bodies: MutableList<KioskSetupIn>, val events: MutableList<String>)
 
-    /** [saved] runs on the prefs before the ViewModel is made (a setup it opens on). */
-    private suspend fun kotlinx.coroutines.test.TestScope.rig(name: String, preKey: String? = null, saved: suspend (KioskPrefs) -> Unit = {}): Rig {
+    /** [saved] runs on the prefs before the ViewModel is made (a setup it opens on); [setupCleared]
+     *  runs as the ViewModel's onSetupCleared, after the event is recorded. */
+    private suspend fun kotlinx.coroutines.test.TestScope.rig(name: String, preKey: String? = null, setupCleared: suspend () -> Unit = {}, saved: suspend (KioskPrefs) -> Unit = {}): Rig {
         val bodies = mutableListOf<KioskSetupIn>()
         val events = mutableListOf<String>()
         val api = FakeKioskApi().apply {
@@ -239,7 +240,7 @@ class KioskSetupViewModelTest {
             api, prefs, Identity(prefs), sync, backgroundScope,
             station = StationStatus(keys, apiBase = { "https://api.example.com" }, io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)),
             signInBeat = { events += "beat" }, signOut = { events += "signOut" },
-            onSetupCleared = { events += "setupCleared" },
+            onSetupCleared = { events += "setupCleared"; setupCleared() },
         )
         return Rig(vm, api, prefs, keys, bodies, events)
     }
@@ -353,8 +354,8 @@ class KioskSetupViewModelTest {
 
     /** A Time Clock station on its summary: set up, holding its key, with a portal clear's
      *  "administrator cleared" notice still up. */
-    private suspend fun kotlinx.coroutines.test.TestScope.stationOnItsSummary(name: String): Rig {
-        val r = rig(name, preKey = "tc-key") { prefs ->
+    private suspend fun kotlinx.coroutines.test.TestScope.stationOnItsSummary(name: String, setupCleared: suspend () -> Unit = {}): Rig {
+        val r = rig(name, preKey = "tc-key", setupCleared = setupCleared) { prefs ->
             prefs.applySetupClear("pc1")
             prefs.setSetupSelection(KioskSetupSelection(siteId = "s9", siteName = "Yard", siteRole = "other", stationType = "timeclock"))
             prefs.setSetupState(SetupState.COMPLETE)
@@ -377,11 +378,36 @@ class KioskSetupViewModelTest {
         assertEquals(SetupState.INCOMPLETE, r.prefs.setupState.first())
         assertEquals(false, r.prefs.setupClear.first()?.notice)
         assertEquals(1, cleared)
-        assertEquals(false, r.vm.state.value.clearing)
         assertNull(r.vm.state.value.clearError)
-        // The dropped setup restarts the wizard behind the trip Home, so a later visit starts fresh.
-        assertEquals(true, r.vm.state.value.wizardOpen)
-        assertEquals(0, r.vm.state.value.step)
+        // On its way Home the screen keeps the summary it cleared, still "Clearing…": the wizard
+        // never restarts (no first step, no second load of the moves) behind the trip Home.
+        assertEquals(true, r.vm.state.value.clearing)
+        assertEquals(false, r.vm.state.value.wizardOpen)
+        assertEquals("timeclock", r.vm.state.value.clearedSetup?.stationType)
+        assertEquals(false, "setupOptions" in r.api.calls)
+    }
+
+    /** The server cleared it, but a step on the phone failed after the setup was dropped: the
+     *  summary holds with the error and Try again, never a wizard that loaded no moves. */
+    @Test fun aClearFailingOnThePhoneHoldsTheSummaryToTryAgain() = runTest {
+        var fail = true
+        val r = stationOnItsSummary("x3", setupCleared = { if (fail) error("turn-off failed") })
+        r.api.clearSetupResult = { }
+        var cleared = 0
+        r.vm.clearSetup { cleared++ }; settle()
+        assertNull(r.prefs.setupSelection.first())                       // dropped before the failure
+        assertEquals("unknown_error", r.vm.state.value.clearError)
+        assertEquals(false, r.vm.state.value.clearing)
+        assertEquals(false, r.vm.state.value.wizardOpen)
+        assertEquals("timeclock", r.vm.state.value.clearedSetup?.stationType)
+        assertEquals(0, cleared)
+        fail = false
+        r.vm.clearSetup { cleared++ }; settle()
+        assertEquals(2, r.api.clearSetups.size)
+        assertNull(r.vm.state.value.clearError)
+        assertEquals(1, cleared)
+        assertEquals("timeclock", r.vm.state.value.clearedSetup?.stationType)   // still the one it cleared
+        assertEquals(false, "setupOptions" in r.api.calls)
     }
 
     @Test fun clearSetupFailureKeepsEverything() = runTest {
@@ -420,6 +446,10 @@ class KioskSetupViewModelTest {
         assertEquals(1, r.api.clearSetups.size)
         assertEquals(1, cleared)
         assertEquals(listOf("setupCleared"), r.events)
-        assertEquals(false, r.vm.state.value.clearing)
+        // Cleared and on its way Home: still "Clearing…", so a tap now does nothing either.
+        assertEquals(true, r.vm.state.value.clearing)
+        r.vm.clearSetup { cleared++ }; settle()
+        assertEquals(1, r.api.clearSetups.size)
+        assertEquals(1, cleared)
     }
 }

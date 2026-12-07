@@ -53,8 +53,12 @@ data class SetupUi(
     val submitting: Boolean = false, val submitError: String? = null,
     /** A Time Clock setup was saved but its station key didn't arrive: the error code. */
     val keyError: String? = null,
-    /** "Clear setup" is under way; the error code of its last failure. */
+    /** "Clear setup" is under way (once it has cleared, until the trip Home takes this screen
+     *  away); the error code of its last failure. */
     val clearing: Boolean = false, val clearError: String? = null,
+    /** The setup "Clear setup" dropped from this phone: the summary keeps showing it, rather
+     *  than the wizard's first step, until the trip Home has taken this screen away. */
+    val clearedSetup: KioskSetupSelection? = null,
 )
 
 private fun day(iso: String): String = try {
@@ -105,7 +109,8 @@ class KioskSetupViewModel(
             // open (a Clear Setup from the portal, a move-password sign-in for another
             // move). On the summary there is then nothing to show; in "Change setup" the
             // choices belong to a setup that no longer exists. Either way the wizard
-            // starts over and loads the moves, never sitting on "Loading moves…".
+            // starts over and loads the moves, never sitting on "Loading moves…". Not after this
+            // screen's own "Clear setup", though: its summary holds until the trip Home.
             var wasSetUp: Boolean? = null
             combine(prefs.setupSelection, prefs.setupState) { sel, st -> Saved(sel != null, sel != null && st.isComplete) }
                 .distinctUntilChanged()
@@ -114,7 +119,7 @@ class KioskSetupViewModel(
                     wasSetUp = saved.setUp
                     when (_state.value.wizardOpen) {
                         null -> { _state.update { it.copy(wizardOpen = !saved.setUp) }; if (!saved.setUp) load() }
-                        false -> if (!saved.setUp) restartWizard()
+                        false -> if (!saved.setUp && _state.value.clearedSetup == null) restartWizard()
                         // finish() only ever writes a selection and then COMPLETE, so it never
                         // looks like a drop: only a cleared selection restarts an open wizard.
                         true -> if (dropped) restartWizard()
@@ -130,7 +135,7 @@ class KioskSetupViewModel(
 
     /** The wizard at its first step with nothing chosen. */
     private fun fresh(ui: SetupUi) = ui.copy(
-        wizardOpen = true, step = 0, kind = null, submitError = null, keyError = null, clearError = null,
+        wizardOpen = true, step = 0, kind = null, submitError = null, keyError = null, clearError = null, clearedSetup = null,
         initiativeId = "", siteId = "", scanStatus = "", noMove = false, noSite = false, labelKind = "top",
     )
 
@@ -274,7 +279,9 @@ class KioskSetupViewModel(
      * once it has answered does the phone drop its station key, then its setup (state
      * INCOMPLETE) and any "administrator cleared" banner, and run [onSetupCleared]; then
      * [onCleared]. If the call fails, nothing on the phone changes and [SetupUi.clearError] holds
-     * its code. One at a time. The dropped setup restarts the wizard (see init) for a later visit.
+     * its code. One at a time. The summary holds the dropped setup ([SetupUi.clearedSetup]) and
+     * the wizard does not restart; on success it stays [SetupUi.clearing], since [onCleared]
+     * goes Home and that takes this screen, and this ViewModel, away.
      */
     fun clearSetup(onCleared: () -> Unit) {
         if (_state.value.clearing) return
@@ -284,6 +291,9 @@ class KioskSetupViewModel(
                 api.clearSetup(identity.get().serial)
                 // The key first, so the phone is never left holding a station key with no setup.
                 station?.drop()
+                // Held before the drop, so the summary always has a setup to show (on a Try
+                // again the setup is already gone: keep the one held then).
+                _state.update { it.copy(clearedSetup = it.clearedSetup ?: selection.value) }
                 prefs.clearSetup()
                 prefs.dismissSetupClearNotice()
                 onSetupCleared()
@@ -292,7 +302,6 @@ class KioskSetupViewModel(
                 _state.update { it.copy(clearing = false, clearError = (e as? ApiError)?.code ?: "unknown_error") }
                 return@launch
             }
-            _state.update { it.copy(clearing = false) }
             onCleared()
         }
     }
