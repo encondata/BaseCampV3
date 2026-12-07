@@ -103,11 +103,19 @@ const wikiAdmin = (resource: string, action = 'view') =>
   resource === 'wiki' && (action === 'view' || action === 'delete');
 const worker = () => false;
 
+const learnOn = () => true;
+
 it('shows every item to a learning admin, a global wiki admin, and nobody else', () => {
   for (const item of section().items) {
-    expect(isNavItemVisible(item, learningAdmin, false, 60, true)).toBe(true);
-    expect(isNavItemVisible(item, wikiAdmin, false, 60, true)).toBe(true);
-    expect(isNavItemVisible(item, worker, false, 5, false)).toBe(false);
+    expect(isNavItemVisible(item, learningAdmin, false, 60, true, learnOn)).toBe(true);
+    expect(isNavItemVisible(item, wikiAdmin, false, 60, true, learnOn)).toBe(true);
+    expect(isNavItemVisible(item, worker, false, 5, false, learnOn)).toBe(false);
+  }
+});
+
+it('hides every item from a caller that does not say Learning runs', () => {
+  for (const item of section().items) {
+    expect(isNavItemVisible(item, learningAdmin, false, 60, true)).toBe(false);
   }
 });
 
@@ -147,6 +155,20 @@ it('renders all five items when the environment runs Learning', () => {
   for (const label of learningLabels) {
     expect(screen.getByRole('link', { name: label })).toBeTruthy();
   }
+});
+
+it('opens the Learning section once the status says Learning runs (a hard reload on a Learning page)', () => {
+  sys.apps = undefined;
+  auth.can = learningAdmin;
+  const { rerender } = renderAt('/learning/library');
+  expect(screen.queryByRole('button', { name: 'Learning' })).toBeNull();
+  sys.apps = { wiki: true, kiosk: true, learn: true };
+  rerender(
+    <MemoryRouter initialEntries={['/learning/library']}>
+      <AppShell>content</AppShell>
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('button', { name: 'Learning' }).getAttribute('aria-expanded')).toBe('true');
 });
 
 it.each([

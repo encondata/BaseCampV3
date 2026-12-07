@@ -18,13 +18,15 @@ export interface GodGatedItem {
   app?: PortalApp;
 }
 
+/** `appOn` says which apps the environment runs. Without it every app counts
+ *  as on except Learning, which shows only when the caller says it runs. */
 export function isNavItemVisible(
   item: GodGatedItem,
   can: (resource: string, action: Action) => boolean,
   godMode: boolean,
   maxRank: number,
   isGlobal: boolean,
-  appOn: (app: PortalApp) => boolean = () => true,
+  appOn: (app: PortalApp) => boolean = (app) => app !== 'learn',
 ): boolean {
   if (item.app && !appOn(item.app)) return false;
   if (item.globalOnly && !isGlobal) return false;
