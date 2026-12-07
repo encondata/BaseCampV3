@@ -143,16 +143,20 @@ class BiometricSignIn(
                 Probe.UNAVAILABLE -> return false
                 Probe.GONE -> dropLocal()
                 is Probe.Ready -> {
+                    var refused = false
                     val live = try {
                         api.biometricChallenge(serial).key_id == local.keyId
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (codeOf(e) != "no_biometric") return false   // offline, throttled: ask another time
+                        refused = true
                         false
                     }
                     if (live) return false            // this password sign-in renews it
-                    dropLocal()
+                    // Another key on the server: this one is dead. A no_biometric answer is too,
+                    // except on a Time Clock station, which keeps it (Turn on replaces it).
+                    if (!refused || !keepsKeyOnRefusal()) dropLocal()
                 }
             }
         }
@@ -366,8 +370,8 @@ class BiometricSignIn(
     }
 
     /** A Time Clock station never forgets its key over a no_biometric or not_personal_device
-     *  answer (an older server still gives one there). True when it can't be told: keeping a key
-     *  is the safe side. */
+     *  answer, at the card, the sign-in or the offer (an older server still gives one there);
+     *  Turn on replaces it. True when it can't be told: keeping a key is the safe side. */
     private suspend fun keepsKeyOnRefusal(): Boolean = try {
         prefs.setupSelection.first()?.stationType == TIMECLOCK_STATION
     } catch (e: CancellationException) {
