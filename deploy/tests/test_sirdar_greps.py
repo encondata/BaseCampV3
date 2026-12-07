@@ -66,7 +66,8 @@ def test_the_learn_devices_and_command_greps_are_all_found():
     for playbook, command in (("data.yml", "data"), ("dump.yml", "hba"),
                               ("first_admin.yml", "admin"), ("seed.yml", "seed")):
         assert any(p == playbook and f"{command})" in argv[-2] for p, _, argv in GREPS), playbook
-    assert {p for p, _, argv in GREPS if "LEARNING_STRIP" in argv[-2]} == {"render.yml"}
+    assert {p for p, _, argv in GREPS if "LEARNING_STRIP" in argv[-2]} == {"render.yml",
+                                                                           "slot_smoke.yml"}
 
 
 def test_every_ss_stack_grep_is_one_these_tests_can_run():
@@ -119,10 +120,11 @@ OLDER_STACK_LINES = ("      wiki|kiosk|status|mailpit) ;;\n",
                      "DEVICES_DB=serversherpa_devices\n")
 
 
-def test_the_learning_off_grep_is_render_s_and_finds_only_its_marker():
+def test_the_learning_off_grep_is_render_s_and_slot_smoke_s_and_finds_only_its_marker():
     marker = [(p, argv) for p, _, argv in GREPS if "LEARNING_STRIP" in argv[-2]]
-    assert [p for p, _ in marker] == ["render.yml"]
-    ((_, argv),) = marker
+    assert [p for p, _ in marker] == ["render.yml", "slot_smoke.yml"]
+    assert marker[0][1] == marker[1][1], marker
+    argv = marker[0][1]
     found = subprocess.run(["grep", "-E", argv[-2], str(SS_STACK)], check=False,
                            capture_output=True, text=True).stdout.splitlines()
     assert found == ["LEARNING_STRIP=learning-strip"]

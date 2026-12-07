@@ -7,6 +7,10 @@ Every environment that runs learn and has run it gets the lock now: a
 commit recorded, or a Start services that succeeded (a first deploy that
 failed after step 10). Its Learning data is in its database.
 
+Also deployments.apps: the apps a deployment's Render config wrote into the
+host's .env. A Retry that would start after Render config is refused once
+Learning was turned on or off since. NULL on every deployment from before.
+
 Revision ID: 0022
 Revises: 0021
 Create Date: 2026-12-07
@@ -29,8 +33,10 @@ def upgrade() -> None:
                              JOIN deployments d ON d.id = s.deployment_id
                             WHERE d.environment_id = e.id AND s.key = 'up'
                               AND s.status = 'succeeded'));
+        ALTER TABLE deployments ADD COLUMN apps text[];
     """)
 
 
 def downgrade() -> None:
+    op.execute("ALTER TABLE deployments DROP COLUMN apps")
     op.execute("ALTER TABLE environments DROP COLUMN learning_locked_at")

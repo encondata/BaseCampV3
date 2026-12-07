@@ -1059,11 +1059,12 @@ def test_up_shows_what_the_learning_strip_printed(tmp_path):
 
 def test_up_shows_why_the_learning_strip_stopped_it(tmp_path):
     """The strip refuses (its reason on stdout), so ss-stack up stops with
-    its own reason on stderr: the step's log shows both."""
+    its own reason on stderr: the step still fails, and its log shows what
+    up printed, then ends with both lines, readably."""
     result = _up(tmp_path, f"echo '{STRIP_REFUSED}'\necho '{STRIP_STOPPED_UP}' >&2\nexit 1\n")
-    out = result.stdout + result.stderr
-    assert result.returncode != 0, out
-    assert STRIP_REFUSED in out and STRIP_STOPPED_UP in out, out
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert f'"{STRIP_REFUSED}"' in result.stdout, result.stdout
+    assert f"{STRIP_REFUSED} / {STRIP_STOPPED_UP}" in result.stdout, result.stdout
 
 
 # ---- whether a checkout knows the learning site and the Devices app (its ss-stack) ----
@@ -1226,7 +1227,8 @@ def test_render_keeps_learn_for_a_checkout_that_knows_it(tmp_path, apps, stack):
 @pytest.mark.parametrize("apps, kept", [("wiki,learn,kiosk", "wiki,kiosk"),
                                         ("learn,wiki", "wiki"),
                                         ("wiki,kiosk,learn", "wiki,kiosk"),
-                                        ("wiki,learn,kiosk,learn", "wiki,kiosk")])
+                                        ("wiki,learn,kiosk,learn", "wiki,kiosk"),
+                                        ("learn,devices", "none")])
 def test_render_drops_learn_for_a_checkout_from_before_it(tmp_path, apps, kept):
     """Roll back, Update or adopt to a commit whose ss-stack refuses learn:
     the .env runs without the learning site, and the step says so."""
@@ -1290,9 +1292,11 @@ def test_render_drops_learn_and_devices_for_a_checkout_before_both(tmp_path):
     assert PREDATES_LEARN in result.stdout and PREDATES_DEVICES in result.stdout
 
 
-def _slot_smoke_asked(tmp_path: Path, stack: str | None) -> list[str]:
-    """Run slot_smoke.yml for api, learn and devices with `stack` as the
-    checkout's ss-stack (None: the real one); the names it tried."""
+def _slot_smoke(tmp_path: Path, stack: str | None, services: tuple[str, ...],
+                apps: list[str]):
+    """Run slot_smoke.yml for `services` in an environment running `apps`,
+    with `stack` as the checkout's ss-stack (None: the real one); (result,
+    the names it tried)."""
     _Answer.status, _Answer.seen = 200, []
     server = HTTPServer(("127.0.0.1", 0), _Answer)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1300,16 +1304,24 @@ def _slot_smoke_asked(tmp_path: Path, stack: str | None) -> list[str]:
         env_dir, env = _target(tmp_path)
         hosts = [{"service": service, "hostname": f"{service}.e2e.serversherpa.com",
                   "path": "/healthz" if service == "api" else "/"}
-                 for service in ("api", "learn", "devices")]
+                 for service in services]
         extra = {**_common(env_dir), "public_hosts": hosts, "slot_port": server.server_port,
-                 "slot_smoke_retries": 1, "slot_smoke_delay": 0}
+                 "slot_smoke_retries": 1, "slot_smoke_delay": 0, "env_apps": apps}
         if stack is not None:
             extra["ss_stack"] = str(_ss_stack(tmp_path, stack))
         result, _ = _play(tmp_path, "slot_smoke.yml", extra, env)
     finally:
         server.shutdown()
+    return result, [seen[0] for seen in _Answer.seen]
+
+
+def _slot_smoke_asked(tmp_path: Path, stack: str | None) -> list[str]:
+    """Run slot_smoke.yml for api, learn and devices, both apps running, with
+    `stack` as the checkout's ss-stack (None: the real one); the names it
+    tried."""
+    result, asked = _slot_smoke(tmp_path, stack, ("api", "learn", "devices"),
+                                ["learn", "devices"])
     assert result.returncode == 0, result.stdout + result.stderr
-    asked = [seen[0] for seen in _Answer.seen]
     assert "api.e2e.serversherpa.com" in asked
     return asked
 
@@ -1335,6 +1347,40 @@ def test_slot_smoke_keeps_devices_for_a_checkout_that_knows_it(tmp_path, stack):
     asked = _slot_smoke_asked(tmp_path, stack)
     assert "devices.e2e.serversherpa.com" in asked
     assert "learn.e2e.serversherpa.com" in asked
+
+
+# Activate runs only this step and the switch, so the slot smoke test asks
+# render.yml's Learning-off question of the slot's own checkout too.
+@pytest.mark.parametrize("stack", list(PREDATES_HIDING_LEARNING.values()),
+                         ids=list(PREDATES_HIDING_LEARNING))
+@pytest.mark.parametrize("apps", [["wiki", "kiosk"], []])
+def test_slot_smoke_refuses_learning_off_for_a_checkout_that_predates_hiding_it(
+        tmp_path, apps, stack):
+    """Learning off on a slot whose ss-stack has no LEARNING_STRIP line: it
+    would show Learning and send its emails once live, so the step stops
+    before it tries any name."""
+    result, asked = _slot_smoke(tmp_path, stack, ("api", "portal"), apps)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert HIDING_REFUSED in result.stdout
+    assert asked == []
+
+
+@pytest.mark.parametrize("apps", [["wiki", "kiosk"], [],
+                                  ["wiki", "kiosk", "status", "devices", "mailpit"]])
+def test_slot_smoke_runs_learning_off_on_a_checkout_that_hides_it(tmp_path, apps):
+    result, asked = _slot_smoke(tmp_path, None, ("api", "portal"), apps)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert HIDING_REFUSED not in result.stdout
+    assert "api.e2e.serversherpa.com" in asked
+
+
+@pytest.mark.parametrize("stack", list(PREDATES_HIDING_LEARNING.values()),
+                         ids=list(PREDATES_HIDING_LEARNING))
+def test_slot_smoke_runs_learning_on_for_a_checkout_that_predates_hiding_it(tmp_path, stack):
+    result, asked = _slot_smoke(tmp_path, stack, ("api", "learn"), ["wiki", "learn"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert HIDING_REFUSED not in result.stdout
+    assert "api.e2e.serversherpa.com" in asked
 
 
 # ---- LAN Blue/Green (phase 8b): the data VM, its dump and the slot smoke test ----

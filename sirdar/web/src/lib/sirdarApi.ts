@@ -225,6 +225,7 @@ const MESSAGES: Record<string, string> = {
   not_retryable: "That deployment can't be retried.",
   retry_not_latest: 'Only the most recent deployment can be retried.',
   from_step_invalid: 'Pick a step at or before the one where the deployment stopped.',
+  learning_changed: 'Learning was turned on or off after this deploy started, so a retry would run the old setting. Retry from step 4 (Render config), or start a new deploy.',
   invalid_start_step: "That step isn't part of this deployment.",
   // snapshots, backups and rollback
   snapshot_name_invalid: 'Use letters, numbers, dots, hyphens and underscores, starting with a letter or number (up to 64).',

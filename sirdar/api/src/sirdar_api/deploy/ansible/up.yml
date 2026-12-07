@@ -1,8 +1,9 @@
 # Step 10 — Start services: ss-stack up starts db, storage, the migrate job,
 # api + workers, web and status in order and waits on their health checks.
-# With Learning off it runs the Learning strip right after migrate. What the
-# strip printed shows in this step's log; when the strip stops up, the
-# step's error shows it, with ss-stack's reason.
+# With Learning off it runs the Learning strip right after migrate. What
+# ss-stack up printed, the strip's lines with it, shows in this step's log;
+# when up fails, the log ends with its last lines (the strip's reason and
+# ss-stack's among them), as seed.yml does.
 - name: Start services
   hosts: target
   gather_facts: false
@@ -11,7 +12,16 @@
       ansible.builtin.command:
         argv: ["{{ ss_stack }}", up, "{{ env_dir }}"]
       register: started
+      failed_when: false
 
     - name: What ss-stack up printed
       ansible.builtin.debug:
         msg: "{{ started.stdout_lines | default([]) }}"
+
+    - name: Stop when ss-stack up failed
+      ansible.builtin.fail:
+        msg: >-
+          Starting services stopped (exit {{ started.rc }}). Its last lines:
+          {{ ((started.stdout_lines | default([])) + (started.stderr_lines | default([])))[-20:]
+             | join(' / ') }}
+      when: started.rc != 0

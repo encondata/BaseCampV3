@@ -882,7 +882,7 @@ async def adopt(db: AsyncSession, settings: Settings, *, name: str, type_: str,
         env.learning_locked_at = now
     dep = Deployment(environment_id=env.id, mode="adopt", git_ref=git_ref, sha=sha,
                      status="adopted", start_step=1, actor_id=actor_id, started_at=now,
-                     finished_at=now)
+                     finished_at=now, apps=list(env.apps))
     db.add(dep)
     await db.flush()
     # a droplet's keys (EXTRA_KEYS) never come from a hand-built .env; its

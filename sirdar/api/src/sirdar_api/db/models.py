@@ -349,6 +349,10 @@ class Deployment(Base):
     # Force delete (migration 0019, teardown only): a step that fails is
     # skipped, and the environment goes from Sirdar anyway. Retries keep it.
     force: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # The apps its Render config wrote into the host's .env (migration 0022):
+    # the environment's apps, or a retry's chain's when it starts after
+    # Render config. NULL on a deployment from before the record.
+    apps: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     previous_sha: Mapped[str | None]
     error: Mapped[str | None]
     actor_id: Mapped[uuid.UUID | None]

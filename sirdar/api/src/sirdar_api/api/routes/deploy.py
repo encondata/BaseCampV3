@@ -1802,6 +1802,14 @@ async def retry_deployment(deployment_id: uuid.UUID, body: RetryIn, request: Req
         stopped = max(stopped, from_step)
     if from_step not in [s.number for s in plan] or from_step > stopped:
         raise HTTPException(status_code=422, detail={"code": "from_step_invalid"})
+    # Render config wrote Learning's switch into the host's .env. A retry that
+    # starts after it runs that .env, so once Learning was turned on or off
+    # since, it must start at Render config again (a deployment from before
+    # the record, apps NULL, retries as it always did).
+    render_step = STEPS_BY_KEY["render"].number
+    if (any(s.key == "render" for s in plan) and from_step > render_step
+            and dep.apps is not None and ("learn" in dep.apps) != ("learn" in env.apps)):
+        raise HTTPException(status_code=409, detail={"code": "learning_changed"})
     # The Publish switch as it is now: a retry never publishes an environment
     # whose switch was turned off since. A data retry drops steps 12–14; one
     # that would start at them (or a publish job's retry) is refused.

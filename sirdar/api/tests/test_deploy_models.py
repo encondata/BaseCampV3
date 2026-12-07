@@ -1193,3 +1193,36 @@ async def test_migration_0022_locks_learning_where_it_ran():
                 "'environments' AND column_name = 'learning_locked_at'").fetchone()[0] == 0
     finally:
         _alembic("upgrade", "head")
+
+
+async def test_migration_0022_records_the_apps_each_deployment_rendered():
+    """0022 also adds deployments.apps: what a deployment's Render config
+    wrote. It is NULL on every deployment from before (a retry of one keeps
+    today's behavior), and the downgrade drops it."""
+    from sirdar_api.db.engine import dispose_engine
+    await dispose_engine()
+    _alembic("downgrade", "0021")
+    try:
+        with psycopg.connect(_psycopg_url(TEST_DB), autocommit=True) as conn:
+            env_id = conn.execute(
+                "INSERT INTO environments (name, type, target_id, base_domain, proxy_ip, apps) "
+                "VALUES ('older', 'dev', 'ssh', 'older.serversherpa.com', '10.0.0.2', "
+                "'{wiki,learn,mailpit}') RETURNING id").fetchone()[0]
+            conn.execute(
+                "INSERT INTO deployments (environment_id, mode, git_ref, sha, status, "
+                "start_step, failed_step) VALUES (%s, 'update', 'main', %s, 'failed', 1, 10)",
+                (env_id, SHA))
+        _alembic("upgrade", "head")
+        with psycopg.connect(_psycopg_url(TEST_DB), autocommit=True) as conn:
+            assert conn.execute(
+                "SELECT data_type, is_nullable FROM information_schema.columns WHERE "
+                "table_name = 'deployments' AND column_name = 'apps'").fetchone() == (
+                "ARRAY", "YES")
+            assert conn.execute("SELECT apps FROM deployments").fetchall() == [(None,)]
+        _alembic("downgrade", "0021")
+        with psycopg.connect(_psycopg_url(TEST_DB), autocommit=True) as conn:
+            assert conn.execute(
+                "SELECT count(*) FROM information_schema.columns WHERE table_name = "
+                "'deployments' AND column_name = 'apps'").fetchone()[0] == 0
+    finally:
+        _alembic("upgrade", "head")

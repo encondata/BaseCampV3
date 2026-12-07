@@ -163,6 +163,10 @@ async def test_the_update_that_turns_learning_on_may_seed(client, db, target, fa
     env = await db.scalar(select(Environment).where(Environment.name == "qa1")
                           .execution_options(populate_existing=True))
     assert (env.current_sha, env.learning_locked_at) == (REMOTE_SHA, None)
+    # deployed, unlocked, learn off: no seed until learn is turned on
+    resp = await client.post(f"{URL}/qa1/deployments", headers=h,
+                             json={"mode": "update", "seed_content": True})
+    assert (resp.status_code, resp.json()["detail"]["code"]) == (422, "seed_content_not_allowed")
     resp = await client.patch(f"{URL}/qa1", headers=h,
                               json={"apps": ["wiki", "kiosk", "learn", "mailpit"]})
     assert resp.status_code == 200, resp.text

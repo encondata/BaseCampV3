@@ -15,9 +15,9 @@
 # commit that dumps and restores the devices database, writes its Blue/Green
 # pg_hba.conf lines and gives it its own Spaces key): commits from 79674823f
 # until then run devices, but not the way Sirdar deploys it, so Sirdar runs
-# them without it. The learn and devices patterns are in slot_smoke.yml too,
-# and tests/test_deploy_stack_drift.py runs all these greps against the real
-# ss-stack.
+# them without it. The Learning-off, learn and devices patterns are in
+# slot_smoke.yml too, and tests/test_deploy_stack_drift.py runs all these
+# greps against the real ss-stack.
 - name: Render config
   hosts: target
   gather_facts: false

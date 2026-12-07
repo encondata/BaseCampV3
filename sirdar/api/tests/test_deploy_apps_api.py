@@ -326,6 +326,8 @@ async def test_lan_bluegreen_smokes_only_the_running_apps(db, lan, fake_runner, 
     await _lan_run(db, lan, go_live=True)
     smoke = next(r for r in fake_runner.requests if r.step == "slot_smoke")
     assert {h["service"] for h in smoke.extravars["public_hosts"]} == {"api", "portal", "kiosk"}
+    # its Learning-off question (Activate runs no render)
+    assert smoke.extravars["env_apps"] == ["kiosk", "mailpit"]
     assert (await _render_values(fake_runner))["STACK_APPS"] == "kiosk,mailpit"
 
 
