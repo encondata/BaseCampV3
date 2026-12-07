@@ -157,8 +157,9 @@ async def test_quiet_hours_only_critical(db, fcm_on, clock):
     assert len(await _outbox(db)) == 1
 
 
-@pytest.mark.parametrize("change", [{"sub_type": "zebra"}, {"station_type": "label"}],
-                         ids=["zebra", "station"])
+@pytest.mark.parametrize("change", [{"sub_type": "zebra"}, {"station_type": "label"},
+                                    {"station_type": "timeclock"}],
+                         ids=["zebra", "station", "timeclock"])
 async def test_zebra_and_station_not_a_phone(db, fcm_on, change):
     await _company(db)
     p = await _admin(db)

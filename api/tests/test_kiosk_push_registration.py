@@ -141,12 +141,27 @@ async def test_zebra_refused(client, db, seeded_user):
     assert (await _device(db)).personal_person_id is None
 
 
-async def test_station_refused(client, db, seeded_user):
+@pytest.mark.parametrize("station", [
+    {"station_key_hash": "k" * 64},
+    {"station_type": "timeclock", "station_key_hash": "k" * 64},
+], ids=["station_key", "timeclock"])
+async def test_station_refused(client, db, seeded_user, station):
+    # a Time Clock station signs its person in by fingerprint, but is never claimed for push
     hdrs, _ = await _on_phone(db, client)
-    await _set_device(db, station_key_hash="k" * 64)
+    await _set_device(db, **station)
     r = await _personal(client, hdrs, True)
     assert r.status_code == 422 and _reason(r) == "shared_station"
     assert (await _device(db)).personal_person_id is None
+
+
+async def test_register_refused_on_a_timeclock_station(client, db, seeded_user):
+    """A phone claimed for push and then made a Time Clock station registers no push token."""
+    hdrs, _ = await _on_phone(db, client)
+    assert (await _personal(client, hdrs, True)).status_code == 200
+    await _set_device(db, station_type="timeclock", station_key_hash="k" * 64)
+    r = await _register(client, hdrs)
+    assert r.status_code == 403 and _code(r) == "not_personal_device"
+    assert await _registrations(db) == []
 
 
 async def test_platform_unknown_refused(client, db, seeded_user):
