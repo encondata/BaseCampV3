@@ -103,7 +103,9 @@ whose card can't. Jimmy chose three fixes:
   list when it opens and each time it comes back to Enter Your Name, and replaces the phone's people table
   with it, as a Time Clock station already does. The list the phone already has is used at once
   while the read is on its way. Offline, or when the read fails, the phone keeps its list and
-  shows nothing new.
+  shows nothing new. A card, code or name that finds nobody (on the tile or a station) also
+  starts a read when none is on its way, so trying again finds someone added since; the miss
+  itself shows as before (my call, closing review; Jimmy can change it).
 
 Not chosen: making the portal's Add person create a worker profile. iOS has the same Rolodex gap
 and gets its own round.
