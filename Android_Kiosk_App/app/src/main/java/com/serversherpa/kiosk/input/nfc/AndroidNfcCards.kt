@@ -27,6 +27,12 @@ private const val READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG
     NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
 
 /**
+ * Bytes a freshly formatted Type 2 tag may hold before the message: lock and memory control TLVs
+ * (5 bytes each), NULL padding and the message TLV's own header (up to 4).
+ */
+private const val TLV_ROOM = 32
+
+/**
  * The phone's own NFC adapter. No adapter: [NfcState.ABSENT] for good. Otherwise on or off from
  * Android's setting, read again by [refresh] and by a receiver for the adapter's state changes
  * (registered once, when this is built). Only maps Android's calls; nothing here decides anything.
@@ -41,8 +47,15 @@ class AndroidNfcCards(app: Application) : NfcCards {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) = refresh()
             }
+            // Exported: ADAPTER_STATE_CHANGED comes from the NFC service (com.android.nfc, its own
+            // uid), which a receiver that is not exported never hears (on API 33 and up only the
+            // system and this app reach one; below, ContextCompat stands in with this app's
+            // signature permission, which the NFC app does not hold). Without it, NFC switched from
+            // the quick-settings tile goes unseen until the next resume. It is a protected broadcast
+            // that only the system side can send, so exporting opens nothing (SledNudgeReceiver and
+            // BluetoothLeClient do the same for the Bluetooth process).
             ContextCompat.registerReceiver(
-                app, receiver, IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+                app, receiver, IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED), ContextCompat.RECEIVER_EXPORTED,
             )
         }
     }
@@ -123,10 +136,14 @@ private class AndroidNfcCard(private val tag: Tag) : NfcCard {
                     it.connect()
                     it.format(message)
                 }
-                Ndef.get(tag)?.use {
+                // A Tag keeps the technologies it was found with, so Ndef.get(tag) is still null
+                // after the format (only a rediscovered Tag, a hidden API, gains Ndef): read the
+                // message back from the card's pages instead.
+                val expected = message.toByteArray()
+                MifareUltralight.get(tag).use {
                     it.connect()
-                    sameBytes(it.ndefMessage, message)
-                } ?: false
+                    type2NdefMessage(it::readPages, expected.size + TLV_ROOM)?.contentEquals(expected) == true
+                }
             }
             else -> false
         }
