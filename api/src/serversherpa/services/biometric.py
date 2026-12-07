@@ -66,7 +66,7 @@ from serversherpa.security.key_attestation import (
 )
 from serversherpa.security.tokens import ISSUER as JWT_ISSUER
 from serversherpa.security.tokens import TokenError
-from serversherpa.services import push_registrations
+from serversherpa.services import push_registrations, station_keys
 from serversherpa.services.audit import audit
 
 logger = logging.getLogger(__name__)
@@ -309,15 +309,16 @@ async def clear_personal_on_platform_change(
 
 def shared_station(device: Device) -> bool:
     """A Label, RFID or Time Clock station, or any kiosk holding a station
-    key, is shared: it is never anyone's personal phone for biometrics,
-    whatever its personal_person_id says."""
+    key, is shared: it is never anyone's personal phone for enrolling, push or
+    assignment, whatever its personal_person_id says. (The card and sign-in
+    are decided by refuses_sign_in, which lets a Time Clock station through.)"""
     return device.station_key_hash is not None or device.station_type is not None
 
 
 def timeclock_station(device: Device) -> bool:
     """A Time Clock station: the one shared station that may sign its
     assigned person in by fingerprint (never enroll)."""
-    return device.station_type == "timeclock"
+    return device.station_type == station_keys.TIMECLOCK
 
 
 def refuses_sign_in(device: Device) -> bool:

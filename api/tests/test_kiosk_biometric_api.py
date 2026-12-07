@@ -555,6 +555,18 @@ async def test_a_timeclock_station_signs_its_person_in_by_fingerprint(client, db
     assert r.status_code == 200
 
 
+async def _timeclock_with_card(db, client, attest):
+    """An enrolled phone made a Time Clock station, with its card showing."""
+    _, _, key_id, key = await _enrolled(db, client, attest)
+    db.expire_all()
+    await db.execute(update(Device).where(Device.serial == SERIAL)
+                     .values(station_type="timeclock", station_key_hash="ab" * 32))
+    await db.commit()
+    c = await _challenge(client)
+    assert c.status_code == 200, c.text
+    return key_id, key, c.json()
+
+
 async def test_a_timeclock_station_still_needs_the_assignment(client, db, seeded_user, attest):
     await _enrolled(db, client, attest)
     db.expire_all()
@@ -564,6 +576,20 @@ async def test_a_timeclock_station_still_needs_the_assignment(client, db, seeded
     await db.commit()
     r = await _challenge(client)
     assert r.status_code == 404 and _code(r) == "no_biometric"
+
+
+async def test_timeclock_sign_in_refuses_once_assignment_cleared(client, db, seeded_user, attest):
+    key_id, key, c = await _timeclock_with_card(db, client, attest)
+    await _make_personal(db, SERIAL, None)
+    r = await _sign_in(client, key_id, c["challenge"], _sign(key, c["challenge"]))
+    assert r.status_code == 403 and _code(r) == "not_personal_device"
+
+
+async def test_timeclock_sign_in_refuses_once_assigned_to_someone_else(client, db, seeded_user, attest):
+    key_id, key, c = await _timeclock_with_card(db, client, attest)
+    await _make_personal(db, SERIAL, await _alice_id(db))
+    r = await _sign_in(client, key_id, c["challenge"], _sign(key, c["challenge"]))
+    assert r.status_code == 403 and _code(r) == "not_personal_device"
 
 
 # ── challenge ───────────────────────────────────────────────────────

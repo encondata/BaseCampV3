@@ -3736,7 +3736,9 @@ class DeviceDetail(DeviceItem):
     # whether that person's push registration exists on this device
     push_registered: bool = False
     # a Label, RFID or Time Clock station, or any kiosk holding a station
-    # key: never anyone's personal phone (biometric.shared_station)
+    # key: never anyone's personal phone for enroll, push or assignment
+    # (biometric.shared_station); the card and sign-in follow
+    # biometric.refuses_sign_in
     shared_station: bool = False
     # a Time Clock station: may sign its assigned person in by fingerprint
     fingerprint_station: bool = False
