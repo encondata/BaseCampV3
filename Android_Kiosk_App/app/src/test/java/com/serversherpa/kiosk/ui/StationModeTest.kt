@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
@@ -36,6 +37,7 @@ import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.input.ScanEvent
 import com.serversherpa.kiosk.input.ScanSource
 import com.serversherpa.kiosk.testContainer
+import com.serversherpa.kiosk.ui.screens.settings.NO_TROUBLESHOOTING_PRINTER_TEXT
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.KEY_MISSING_TEXT
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.PAUSED_TEXT
 import com.serversherpa.kiosk.useApi
@@ -210,6 +212,25 @@ class StationModeTest {
         assertEquals(AuthState.Anon, s.c.auth.state.value)
         assertTrue("logout" in s.api.calls)
         assertEquals(false, "issueStationKey" in s.api.calls)            // it already had one
+    }
+
+    /** Settings › Troubleshooting's Printer Setup opens at a station through the app's own routes
+     *  (Settings links are never gated on the station type, ruling R11): no silent drop to Home. */
+    @Test fun aSignedInStationOpensPrinterSetupFromSettings() {
+        val s = station(signedIn = true)
+        waitForTag("tile-SETTINGS")
+        compose.onNodeWithTag("tile-SETTINGS").performClick()
+        val tab = hasText("Troubleshooting") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)
+        compose.waitUntil(5_000) { compose.onAllNodes(tab).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(tab).performClick()
+        waitForText(NO_TROUBLESHOOTING_PRINTER_TEXT)
+        compose.onNodeWithText("Printer Setup").performScrollTo().performClick()
+        val setupPage = "Find Zebra printers on this device's Wi-Fi or Ethernet network."   // Printer Setup's first card
+        waitForText(setupPage)
+        compose.waitForIdle()
+        compose.onNodeWithText(setupPage).assertIsDisplayed()
+        compose.onNodeWithTag("tile-TIMECLOCK_STATION").assertDoesNotExist()   // not bounced Home
+        assertTrue(s.c.auth.state.value is AuthState.Authed)
     }
 
     @Test fun theTimeClockTileFetchesAMissingKeyFirst() {
