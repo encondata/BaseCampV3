@@ -120,6 +120,12 @@ export default function EnvSettings({ env, targets, onSaved, onDeleteStarted }: 
   // does: it would wipe unsaved edits and typed secrets.
   const reset = (from: Environment) => { setForm(fromEnv(from)); setSecretAction({}); setSecretValue({}); };
   useEffect(() => { reset(env); }, [env.name]);  // eslint-disable-line react-hooks/exhaustive-deps
+  // A deploy locked Learning while the form was open (the page polls): Learning
+  // and the wiki turn back on in the form too, so Save isn't stuck on the lock;
+  // other unsaved edits stay.
+  useEffect(() => {
+    if (learnLocked) setForm((f) => (f.apps.learn && f.apps.wiki ? f : { ...f, apps: { ...f.apps, learn: true, wiki: true } }));
+  }, [learnLocked]);
   useEffect(() => {
     getEnvironmentDefaults().then((d) => { setLevels(d.log_levels); setOptional(d.optional_secrets); setVmLimits(d.vm?.limits ?? null); setPasswordMin(d.first_admin?.password_min_length); }).catch(() => { /* only the current level is offered */ });
   }, []);

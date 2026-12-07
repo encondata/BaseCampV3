@@ -379,6 +379,18 @@ it('Apps & mail: before any deploy starts Learning, Learning and the wiki can be
   expect(screen.queryByText(LEARN_LOCKED_NOTE)).toBeNull();
 });
 
+it('Apps & mail: a deploy that locks Learning over an unsaved Learning-off edit leaves no dead end', async () => {
+  const learnOn = { ...ENV, apps: ['wiki', 'kiosk', 'learn', 'status', 'mailpit'] };
+  const { rerender } = render(<EnvSettings env={learnOn} targets={TARGETS.targets} onSaved={vi.fn()} />);
+  await userEvent.click(screen.getByLabelText('Learning'));
+  await userEvent.clear(screen.getByLabelText('Proxy IP'));
+  await userEvent.type(screen.getByLabelText('Proxy IP'), '10.10.48.7');
+  rerender(<EnvSettings env={{ ...learnOn, learning_locked_at: '2026-12-06T12:00:00Z' }} targets={TARGETS.targets} onSaved={vi.fn()} />);
+  await save();
+  await waitFor(() => expect(api.updateEnvironment).toHaveBeenCalledWith('uat', { proxy_ip: '10.10.48.7' }));
+  expect(screen.queryByText(LEARNING_LOCKED)).toBeNull();
+});
+
 it('Apps & mail: a learning_locked refusal lands on the apps', async () => {
   api.updateEnvironment.mockRejectedValueOnce(new ApiError(409, 'learning_locked', { code: 'learning_locked' }));
   open();
