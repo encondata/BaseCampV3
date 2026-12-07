@@ -177,8 +177,10 @@ With Learning off these do nothing:
 
 - `assign_on_add` returns at once. That one check covers single add, team
   import and assign-from-template.
-- `cancel_for_removed` and `codes.refresh_expiry` skip. There is no data
-  for them anyway.
+- `cancel_for_removed` and `codes.refresh_expiry` still run, whatever the
+  switch says. They only keep existing codes in step: someone who leaves a
+  move still has their code revoked, and a new end day still re-stamps
+  the codes' expiry. Neither sends anything.
 - `send_markers` returns `{}`, so initiatives and the timeline get
   `learning_send_at: null`.
 - The kiosk time clock status returns no `learning` block (`_learning_out`
@@ -234,10 +236,23 @@ What people see with Learning off:
 - The stored grants stay in the database untouched. They are only hidden.
   - Every save that replaces a whole set keeps the hidden entries it can't
     see. That covers a role's matrix, a person's overrides, a person's
-    roles and Copy access. A person who holds `learning_admin` can still
-    have their other roles changed.
+    roles, Copy access, and wiki space and page grants. A person who holds
+    `learning_admin` can still have their other roles changed.
+  - Saving a person's roles with a hidden role's name in the list is
+    refused (`unknown_role`), whether they hold it or not, so the answer
+    never tells who does.
   - Demote to worker still removes every role, `learning_admin` included,
-    but its audit row doesn't name it.
+    and its audit row records every removal.
+  - Cloning a role copies its hidden grants with the rest, so a role cloned
+    while Learning is off keeps the source's hidden Learning grants.
+- A hidden role is inert everywhere while Learning is off: holding
+  `learning_admin` gives nothing. The permission resolver, the wiki grant
+  matcher, wiki review approvers, the 2FA policy and its recipients,
+  approver lists, plan staff, badges and the workers export all leave it
+  out. `perms.learning` is left out of sign-in and `/auth/me`.
+- The audit views (the audit log and a person's activity) hide the hidden
+  names while Learning is off: rows about the hidden role, its name in role
+  lists, and the hidden resource's cells. The stored rows don't change.
 
 ### 6. Reports
 
@@ -341,9 +356,16 @@ Learning, and fails if one doesn't check.
   for the learner site and Devices: by grepping a marker line in the
   checkout's `ss-stack`. The refusal says to deploy a newer commit. The
   grep gets drift tests like the existing ones.
-  - This can only bite an operator who deliberately deploys an old commit.
-    Roll back and Restore backup return to states that already ran this
-    code.
+  - Every deploy kind that runs Render config gets this check. So with
+    Learning off, an environment still on a commit from before this change
+    can't Restore backup or Roll back until it Updates to a newer one.
+  - Activate runs no Render config, so the slot smoke test (step 13) asks
+    the same question of the slot's checkout. With Learning off it refuses
+    a slot running older code.
+- **Retry.** A Retry that starts after Render config is refused
+  (`learning_changed`) when Learning was turned on or off since the deploy
+  started, because it would run the old setting. A Retry from Render config,
+  or a new deploy, renders the new one.
 
 ### 10. Learning data in an environment without Learning
 
@@ -391,6 +413,8 @@ Reset, Restore backup, Roll back and a hand-run `ss-stack up`.
   - Their Delivery log rows. The Delivery log is the `notification_log`
     table, so these are deleted separately.
   - Held summary items in the `learning` category.
+  - Summary emails not yet sent that bundle Learning items. Sent ones
+    stay.
 - Watches on the Learning space and its pages, and each person's
   `learning` notification switch.
 - Runs of `learning_compliance` and of its clones, with their report-inbox
@@ -420,7 +444,7 @@ someone with no role, since it also grants wiki view.
 It also keeps a few things it can't tie to Learning, or that the API
 already hides:
 - company notification defaults
-- a summary email that bundled Learning items with others
+- a sent summary email that bundled Learning items with others
 - wiki search history
 - process logs
 - audit rows for Learning pages purged before the copy was taken
@@ -509,6 +533,14 @@ Update. To keep that data, turn Learning on before that Update.
   nowhere, as links to any deleted page do. Their text stays.
 - A stored file the strip couldn't delete stays in the bucket, reachable
   from nothing.
+- Restore VM snapshot brings back the snapshot's own commit and `.env`.
+- Developer › Database › Health lists the `learning_*` table names, and the
+  non-production `/docs` still names Learning fields.
+- A database copied into an environment at the same address that ran
+  Learning can't be stripped there. Restore it into an environment with a
+  different address.
+- A role cloned while Learning is off keeps the source's hidden Learning
+  grants.
 
 ## Tests the build must have
 

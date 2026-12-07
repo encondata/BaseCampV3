@@ -73,7 +73,7 @@ These settle what the code showed and the spec didn't. Each one is reflected in 
    - `enqueue` returns `None` for Learning mail when Learning is off.
    - The delivery worker marks an already-queued Learning row `skipped` with `skip_reason='learning_off'`.
    - Neither writes a delivery-log row, so the Delivery log never shows a Learning entry.
-5. **Hidden access stays stored.** Every write that replaces a set (role matrix, overrides, a person's roles, copy access) keeps the hidden `learning` grants and `learning_admin` role it can't see. Hidden roles are also left out of per-person role lists, session roles and the wiki's role picker. Demote to worker still removes everything, `learning_admin` included, but its audit row doesn't name it.
+5. **Hidden access stays stored.** Every write that replaces a set (role matrix, overrides, a person's roles, copy access, wiki space and page grants) keeps the hidden `learning` grants and `learning_admin` role it can't see. Hidden roles are also left out of per-person role lists, session roles and the wiki's role picker. `set_roles` refuses a hidden role name (422 `unknown_role`), whether the person holds it or not. Demote to worker still removes everything, `learning_admin` included, and its audit row records every removal. Cloning a role copies its hidden grants, so a role cloned while Learning is off keeps them. A hidden role is inert everywhere while Learning is off: the resolver, the wiki grant matcher, wiki review approvers, the 2FA policy and its recipients, approver lists, plan staff, badges and the workers export all leave it out, and `perms.learning` is left out of sign-in and `/auth/me`. The audit views (GET /audit, a person's activity) hide the hidden names while Learning is off; the stored rows don't change.
 6. **The portal hides Learning until it knows.** In the portal, Learning counts as on only once `/system/status` says `apps.learn: true`. That means:
    - Nothing about Learning flashes before the status arrives.
    - If the status can't be fetched, Learning stays hidden.
@@ -86,12 +86,13 @@ These settle what the code showed and the spec didn't. Each one is reflected in 
 8. **What else the strip removes:**
    - `notification_log` rows: the Delivery log is that table.
    - `notification_held` rows in the `learning` category.
+   - Summary emails not yet sent (queued or sending) that bundle Learning items. Sent ones stay.
    - The `system_config` `learning` section, so the code defaults apply.
    - The `learning_override_id` and `learning_override_rejected` keys inside `kiosk_clock_in` audit rows. The rows themselves stay.
    - Personal `notif.switches.learning`.
 9. **What the strip keeps:**
    - Company notification defaults (hidden by the API).
-   - Summary emails that bundled Learning items with others.
+   - Sent summary emails that bundled Learning items with others.
    - `wiki_search_log`.
    - Process logs.
    - Audit rows it can't tie to Learning, such as a page purged earlier.
@@ -112,7 +113,16 @@ These settle what the code showed and the spec didn't. Each one is reflected in 
 14. **Sirdar web copy.**
     - The switch lives in New deployment › Extras › Apps and in Environment › Settings › Apps & mail. Both use `AppToggles`, so the hint goes there.
     - The Review step needs no change; its Apps line already says "Learning".
-15. **The Start services log shows the strip's output.** `up.yml` registers `ss-stack up`'s stdout and prints it with a debug task, as `seed.yml` does.
+15. **The Start services log shows the strip's output.** `up.yml` registers `ss-stack up`'s stdout and prints it with a debug task, as `seed.yml` does. When `ss-stack up` fails, the step still fails, and its log ends with the last 20 lines (the strip's reason and ss-stack's among them).
+16. **Older code and Retry in Sirdar:**
+    - Every deploy kind that runs Render config refuses older code with Learning off. So with Learning off, an environment still on a commit from before this change can't Restore backup or Roll back until it Updates.
+    - Activate runs no Render config: the slot smoke test (step 13) greps the slot's `ss-stack` for the same marker and refuses a slot running older code with Learning off.
+    - Each deployment records the apps it rendered (`deployments.apps`). A Retry that starts after Render config is refused (409 `learning_changed`) when Learning was turned on or off since the deploy started. A Retry from Render config re-renders.
+17. **Accepted limits found while building:**
+    - Restore VM snapshot brings back the snapshot's own commit and `.env`.
+    - Developer › Database › Health lists the `learning_*` table names, and the non-production `/docs` still names Learning fields.
+    - A database copied into an environment at the same address that ran Learning can't be stripped there. Restore it into an environment with a different address.
+    - A role cloned while Learning is off keeps the source's hidden Learning grants.
 
 ## Review Focus
 
@@ -252,8 +262,8 @@ async def test_with_learning_on_the_routes_still_answer(client):
 **Files:**
 - Modify: `api/src/serversherpa/learning/assign.py`
   - `assign_on_add` (`:331`): add `if not learning_on(): return` before `plan_for`.
-  - `cancel_for_removed` (`:349`): add the same return.
-- Modify: `api/src/serversherpa/learning/codes.py:127` `refresh_expiry`: return `0`.
+  - `cancel_for_removed` (`:349`): no gate. It runs whatever the switch says: it only keeps existing codes in step (revokes a leaver's code).
+- `api/src/serversherpa/learning/codes.py:127` `refresh_expiry`: no gate, for the same reason (it re-stamps existing codes' expiry).
 - Modify: `api/src/serversherpa/learning/invites.py:101` `send_markers`: return `{}`.
 - Modify: `api/src/serversherpa/learning/completion.py:53` `check`: return `False`.
 - Modify: `api/src/serversherpa/api/routes/kiosk.py`
@@ -386,10 +396,10 @@ async def test_with_learning_on_the_routes_still_answer(client):
   - `get_user_detail`: roles (`:321-328`), `gated_pages` (`:284-285`), `overrides` (`:288-292`)
   - `create_user` (`:374-377`): a hidden role gives 422 `unknown_role`
   - `set_roles` (`:885-922`):
-    - Refuse a hidden role the person doesn't already hold (422 `unknown_role`).
+    - Refuse a hidden role name in the list (422 `unknown_role`), whether the person holds it or not, so the answer never tells who does.
     - Before `apply_global_roles`, set `desired |= current & hidden_roles()`.
     - Leave hidden names out of the audit and out of the reply.
-  - `demote_to_worker`: leave hidden names out of the audit `roles`.
+  - `demote_to_worker`: the audit `roles` records every removal, `learning_admin` included.
 - Modify: `api/src/serversherpa/api/routes/auth.py:160` and `:387`: leave hidden roles out of `SessionOut.roles` and `MeOut.roles`.
 - Modify: `api/src/serversherpa/api/routes/wiki/spaces.py`:
   - `list_principals` role branch (`:353-360`) leaves out hidden roles.
@@ -417,13 +427,12 @@ async def test_with_learning_on_the_routes_still_answer(client):
     - `test_role_matrix_save_keeps_hidden_learning_grants`. Setup: give `staff` the grants `learning:view` while on, switch off, then PUT staff's matrix built from `shown_resources()`. Assert: the `RolePermission(staff, learning, view)` row still exists.
     - `test_override_editor_round_trip_with_learning_off`: a person has a `learning` override set while Learning was on. With it off, `GET /access/overrides/{id}` has no `learning` key. A PUT of exactly what GET returned (values padded with `null`, as `OverrideEditor` does) gives 200, and the stored `learning` `PermissionOverride` row still exists.
     - `test_set_roles_keeps_a_held_learning_admin`:
-      - A person holds `staff` and `learning_admin`. While off, `PUT /users/{id}/roles` with `["staff", "learning_admin"]` returns 200, and the person still holds both. The reply and the audit don't name `learning_admin`.
-      - The same PUT with only `["staff"]` also keeps `learning_admin`.
-      - Granting `learning_admin` to someone without it gives 422 `unknown_role`.
+      - A person holds `staff` and `learning_admin`. While off, `PUT /users/{id}/roles` with only `["staff"]` returns 200, and the person still holds both. The reply and the audit don't name `learning_admin`.
+      - `PUT /users/{id}/roles` with `["staff", "learning_admin"]` gives 422 `unknown_role`, alike for someone who holds it and someone who doesn't.
     - `test_copy_access_never_copies_or_drops_learning_admin`: the source holds it and the target doesn't, so the target doesn't get it. When the target holds it, it keeps it.
   - `create_user` with `roles=["learning_admin"]` gives 422 `unknown_role`.
   - `POST /access/roles` (`RoleCloneIn`) with `source: "learning_admin"` gives 404 `role_not_found`, and no new `Role` row exists.
-  - `test_demote_removes_learning_admin_without_naming_it`: a person holds `staff` and `learning_admin`. While off, `POST /users/{id}/demote` removes both, and its `account.demote` audit row's `roles` doesn't contain `learning_admin`.
+  - `test_demote_removes_and_records_learning_admin`: a person holds `staff` and `learning_admin`. While off, `POST /users/{id}/demote` removes both, and its `account.demote` audit row's `roles` records both.
   - `GET /wiki/principals?type=role` doesn't list `learning_admin`. A space grant to role `learning_admin` gives 422 `bad_principal`.
   - `test_with_learning_on_access_shows_learning`: the summary has resource `learning` and role `learning_admin`.
 - [ ] **Step 2: Run; they fail.**

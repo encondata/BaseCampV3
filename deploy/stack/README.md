@@ -126,9 +126,11 @@ Learning: the portal's Learning pages, the learner site, Learning emails and
 the kiosk's training step. With `learn` off, `ss-stack up` runs the
 `learning-strip` job (`serversherpa learning-strip`) right after `migrate`
 and before any app starts: it deletes the Learning data a copied database
-brought in and prints what it removed. If it fails, `up` stops there. With
-`devices` off, `ss-stack up` stops the devices stack and creates no
-database.
+brought in and prints what it removed. If it fails, `up` stops there. It
+won't strip a database at the same address that ran Learning, so to run
+such a copy without Learning, restore it into an environment with a
+different address. With `devices` off, `ss-stack up` stops the devices
+stack and creates no database.
 `SS_KIOSK_SIGNING_DIGESTS` (comma-separated SHA-256 digests of the kiosk
 app's signing certificates) reaches the API unchanged; empty refuses every
 biometric enroll.
