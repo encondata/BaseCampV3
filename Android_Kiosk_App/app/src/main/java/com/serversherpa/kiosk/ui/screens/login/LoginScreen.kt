@@ -52,10 +52,10 @@ import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.model.SessionData
 import com.serversherpa.kiosk.data.auth.BiometricCard
 import com.serversherpa.kiosk.data.identity.KioskIdentity
-import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.input.camera.CameraScanSheet
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.guards.StationIdleReturn
+import com.serversherpa.kiosk.ui.guards.rememberIsTimeclockStation
 import com.serversherpa.kiosk.ui.screens.settings.EnvironmentBadge
 import com.serversherpa.kiosk.ui.components.LocalSledScanGuard
 import com.serversherpa.kiosk.ui.components.kioskViewModel
@@ -64,7 +64,6 @@ import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcArrowLeftIcon
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.loadPhoto
 import com.serversherpa.kiosk.ui.theme.Geologica
 import com.serversherpa.kiosk.ui.theme.StatusBarIcons
-import kotlinx.coroutines.flow.map
 
 /**
  * The sign-in screen, in the light mockup style of the portal's login page
@@ -90,13 +89,15 @@ fun LoginScreen(nav: NavHostController) {
     var scanning by rememberSaveable { mutableStateOf(false) }
     // A Time Clock station (Login.tsx): the way back to its Welcome, which Home shows while
     // nobody is signed in, also taken on its own after a quiet minute (StationIdleReturn) so a
-    // worker who tapped the gear by mistake can't strand the station here.
-    val station by remember(container) { container.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
-        .collectAsStateWithLifecycle(initialValue = false)
+    // worker who tapped the gear by mistake can't strand the station here. An open fingerprint
+    // prompt doesn't hold it (leaving the page closes the prompt); a matched print the server is
+    // checking does.
+    val station by rememberIsTimeclockStation(container)
 
-    StationIdleReturn(nav, restartKey = listOf(ui.email, ui.password, ui.movePassword, ui.view)) { LoginContent(
+    StationIdleReturn(nav, restartKey = listOf(ui.email, ui.password, ui.movePassword, ui.view), paused = ui.bioChecking,
+        isPaused = { vm.state.value.bioChecking }, onLeave = vm::cancelBiometric) { LoginContent(
         ui = ui,
-        backToTimeclock = if (station) goHome else null,
+        backToTimeclock = if (station == true) goHome else null,
         kioskName = identity.name,
         environmentBadge = { EnvironmentBadge() },
         actions = LoginActions(

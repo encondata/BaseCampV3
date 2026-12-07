@@ -250,6 +250,17 @@ cache (`STATION_SYNC` in `edge/sync.py`), and `CACHEABLE` already covers
 - A small gear in the Welcome header goes to `/login`.
 - After sign-in, Home shows the station's tiles: **Time Clock** (back to
   Welcome), **Kiosk Setup** and **Settings**.
+  - *Amended 2026-12-06 (Jimmy chose "Full Home, 3 tiles explained",
+    `2026-12-06-android-station-escape-design.md` §2; Android only so far,
+    iOS follows in its own round, the web kiosk's `STATION_TILES` are
+    unchanged):* Home shows **Time Clock** first, then every tile a regular
+    kiosk shows, in its order, without the regular Timeclock tile (admins get
+    the Rolodex and Notifications before Troubleshooting). Scanning, RFID
+    Enroll and Label Printing show grayed with "This phone is a Time Clock
+    station. Set it up as a regular kiosk to scan.", and their routes go back
+    to Home. Printer Setup, opened from Settings › Troubleshooting, stays
+    open there (amended 2026-12-07, ruling R11: a setup choice hides nothing
+    in Settings, and it needs no scan type).
 
 This adds a `timeclock` entry to `STATION_TILES`. Jimmy owns those lists, so
 this is flagged for him. *(My call on the contents.)*
@@ -558,8 +569,22 @@ station mode.
 - When nobody is signed in at a station, the guard shows Welcome instead of
   Login. The gear opens Login, which offers **Back to the time clock**.
   Login, and Settings opened from it, return to Welcome after 60 s idle.
-- Signed in at a station, Home shows only Time Clock, Kiosk Setup and
-  Settings. The Time Clock tile signs the person out to Welcome.
+- Signed in at a station, Home shows Time Clock first, then the regular
+  tiles with Scanning, RFID Enroll and Label Printing grayed (amended
+  2026-12-06, see `2026-12-06-android-station-escape-design.md` §2; Android
+  only so far). The Time Clock tile signs the person out to Welcome.
+- Signed in at a station, 5 minutes with no touch, key or scan signs the
+  person out to Welcome the same way, with nothing shown first, even when
+  the station key can't be issued then (amended 2026-12-06, see
+  `2026-12-06-android-station-escape-design.md` §3; Android only so far).
+  - The count is kept by the app, not the screen: a screen closed and
+    opened again counts on, and signs out at once when the 5 minutes are
+    past (amended 2026-12-07).
+  - A Time Clock station never resumes a session when the app starts: the
+    person is signed out before anything is shown, or the session is
+    dropped on the phone if that fails (amended 2026-12-07).
+  - Printer Setup, opened from Settings › Troubleshooting, stays open at a
+    signed-in station (amended 2026-12-07, ruling R11).
 - The station syncs **people only**, through the station route. It does
   this when Welcome starts and each time the flow returns to it.
 - Key errors:

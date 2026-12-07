@@ -211,13 +211,14 @@ async def challenge(
     """The sign-in card for this phone: its personal person's live key, a
     challenge for it, their name and photo,
     and whether the 30 days have run out. Never their email. 404
-    no_biometric when the phone has no such key, or is a shared station.
+    no_biometric when the phone has no such key, or is a shared station
+    other than a Time Clock station.
     An outstanding challenge is returned again, never replaced (see
     biometric.challenge_for); per-IP capped."""
     if not challenge_limiter.hit(rate_limit_ip(request)):
         raise _err(429, "biometric_rate_limited")
     device = await _kiosk_device(db, body.serial)
-    if device is None or device.personal_person_id is None or _shared_station(device):
+    if device is None or device.personal_person_id is None or biometric.refuses_sign_in(device):
         raise _err(404, "no_biometric")
     person = await db.get(Person, device.personal_person_id)
     key = await biometric.live_key(db, device.personal_person_id, device.id)
@@ -283,7 +284,7 @@ async def sign_in(
 
     device = await db.get(Device, key.device_id)
     if (device is None or device.personal_person_id != key.person_id
-            or _shared_station(device)):
+            or biometric.refuses_sign_in(device)):
         raise await fail("not_personal_device", 403)
     account = await db.scalar(
         select(UserAccount).options(joinedload(UserAccount.person))

@@ -65,6 +65,7 @@ import com.serversherpa.kiosk.ui.components.MiniButton
 import com.serversherpa.kiosk.ui.components.Segmented
 import com.serversherpa.kiosk.ui.components.SettingsRow
 import com.serversherpa.kiosk.ui.components.kioskViewModel
+import com.serversherpa.kiosk.ui.guards.LocalStationActivity
 import com.serversherpa.kiosk.ui.screens.labels.BluetoothRefusal
 import com.serversherpa.kiosk.ui.screens.labels.PrinterReachNotice
 import com.serversherpa.kiosk.ui.screens.labels.Section
@@ -228,6 +229,7 @@ private fun DetailsSection(vm: TroubleshootingModel, ui: TroubleshootingUi) {
 @Composable
 private fun AskSection(vm: TroubleshootingModel, ui: TroubleshootingUi, showsCommandBox: Boolean) {
     val c = LocalKioskColors.current
+    val activity = LocalStationActivity.current
     Section("Ask the printer")
     Text(
         "Each button sends one question and shows the reply as the printer sent it.",
@@ -245,7 +247,7 @@ private fun AskSection(vm: TroubleshootingModel, ui: TroubleshootingUi, showsCom
         SettingsRow("Send a command", "Admins and developers only: a command can change the printer's settings.") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    ui.commandText, vm::setCommandText, singleLine = true,
+                    ui.commandText, { vm.setCommandText(it); activity() }, singleLine = true,
                     placeholder = { Text("! U1 getvar \"device.languages\"", fontFamily = FragmentMono, fontSize = 14.sp) },
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FragmentMono),
                     keyboardOptions = KeyboardOptions(

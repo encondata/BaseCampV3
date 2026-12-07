@@ -1,8 +1,16 @@
 package com.serversherpa.kiosk.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -12,11 +20,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.environment.Environments
+import com.serversherpa.kiosk.core.features.STATION_SCAN_LINE
 import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.core.setup.SetupState
@@ -27,6 +37,7 @@ import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.input.ScanEvent
 import com.serversherpa.kiosk.input.ScanSource
 import com.serversherpa.kiosk.testContainer
+import com.serversherpa.kiosk.ui.screens.settings.NO_TROUBLESHOOTING_PRINTER_TEXT
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.KEY_MISSING_TEXT
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.PAUSED_TEXT
 import com.serversherpa.kiosk.useApi
@@ -45,7 +56,8 @@ import org.robolectric.annotation.Config
 /**
  * A Time Clock station end to end through [KioskApp]: signed out it rests on Welcome (never the
  * sign-in page), its people and punches go through the station key, and a dropped or paused key
- * shows the matching copy. The gear leads to sign-in and back; signed in, Home has four tiles.
+ * shows the matching copy. The gear leads to sign-in and back; signed in, Home is the full list
+ * with the scan tiles grayed.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w800dp-h1280dp")
@@ -96,6 +108,13 @@ class StationModeTest {
 
     private fun waitForText(text: String, substring: Boolean = false) =
         compose.waitUntil(5_000) { compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty() }
+
+    /** Home's tiles in reading order (rows top to bottom, each left to right), by feature id. */
+    private fun tilesInOrder(): List<String> =
+        compose.onAllNodes(SemanticsMatcher("a Home tile") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("tile-") == true })
+            .fetchSemanticsNodes()
+            .sortedWith(compareBy({ it.positionInRoot.y }, { it.positionInRoot.x }))
+            .map { it.config[SemanticsProperties.TestTag].removePrefix("tile-") }
 
     @Test fun aRelaunchedArmedStationRestsOnWelcome() {
         val s = station()
@@ -167,15 +186,25 @@ class StationModeTest {
         compose.onNodeWithText("Back to the time clock").assertDoesNotExist()
     }
 
-    @Test fun stationHomeShowsFourTiles() {
+    /** Signed in (an admin) at a station whose setup is complete: Time Clock first, then the
+     *  regular list without the regular Timeclock tile; the three scan tiles are grayed with the
+     *  station's line, and Asset Lookup and the Rolodex open. */
+    @Test fun stationHomeShowsTheFullList() {
         val s = station(signedIn = true)
-        compose.waitUntil(5_000) { compose.onAllNodesWithTag("tile-TIMECLOCK_STATION").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithTag("tile-SETUP").assertIsDisplayed()
-        compose.onNodeWithTag("tile-TROUBLESHOOTING").assertIsDisplayed()
-        compose.onNodeWithTag("tile-SETTINGS").assertIsDisplayed()
-        for (other in listOf("SCAN", "ENROLL", "CONTAINERS", "TRUCKS", "LABELS", "TIMECLOCK")) {
-            assertEquals(0, compose.onAllNodesWithTag("tile-$other").fetchSemanticsNodes().size)
+        waitForTag("tile-TIMECLOCK_STATION")
+        // Asset Lookup opens once the complete setup has loaded too (it starts as incomplete).
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("tile-LOOKUP") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(
+            listOf("TIMECLOCK_STATION", "SETUP", "SCAN", "ENROLL", "CONTAINERS", "TRUCKS", "LOOKUP", "LABELS", "ROLODEX", "NOTIFICATIONS", "TROUBLESHOOTING", "SETTINGS"),
+            tilesInOrder(),
+        )
+        compose.onNodeWithTag("tile-TIMECLOCK").assertDoesNotExist()
+        for (blocked in listOf("SCAN", "ENROLL", "LABELS")) {
+            compose.onNodeWithTag("tile-$blocked").assertIsNotEnabled().assert(hasText(STATION_SCAN_LINE))
         }
+        assertEquals(3, compose.onAllNodesWithText(STATION_SCAN_LINE).fetchSemanticsNodes().size)
+        compose.onNodeWithTag("tile-ROLODEX").assertIsEnabled()
+        compose.onNodeWithText("Finish Kiosk Setup first.").assertDoesNotExist()
         compose.onNodeWithText("Time Clock").assertIsDisplayed()
         // the Time Clock tile signs out and lands on Welcome
         compose.onNodeWithTag("tile-TIMECLOCK_STATION").performClick()
@@ -183,6 +212,25 @@ class StationModeTest {
         assertEquals(AuthState.Anon, s.c.auth.state.value)
         assertTrue("logout" in s.api.calls)
         assertEquals(false, "issueStationKey" in s.api.calls)            // it already had one
+    }
+
+    /** Settings › Troubleshooting's Printer Setup opens at a station through the app's own routes
+     *  (Settings links are never gated on the station type, ruling R11): no silent drop to Home. */
+    @Test fun aSignedInStationOpensPrinterSetupFromSettings() {
+        val s = station(signedIn = true)
+        waitForTag("tile-SETTINGS")
+        compose.onNodeWithTag("tile-SETTINGS").performClick()
+        val tab = hasText("Troubleshooting") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)
+        compose.waitUntil(5_000) { compose.onAllNodes(tab).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(tab).performClick()
+        waitForText(NO_TROUBLESHOOTING_PRINTER_TEXT)
+        compose.onNodeWithText("Printer Setup").performScrollTo().performClick()
+        val setupPage = "Find Zebra printers on this device's Wi-Fi or Ethernet network."   // Printer Setup's first card
+        waitForText(setupPage)
+        compose.waitForIdle()
+        compose.onNodeWithText(setupPage).assertIsDisplayed()
+        compose.onNodeWithTag("tile-TIMECLOCK_STATION").assertDoesNotExist()   // not bounced Home
+        assertTrue(s.c.auth.state.value is AuthState.Authed)
     }
 
     @Test fun theTimeClockTileFetchesAMissingKeyFirst() {

@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 
 import { ApiError } from './api';
 import {
-  EXPIRED_RENEWS, SHARED_STATION_LINE, fingerprintStatus, isSharedStation, keyForgetErrorMessage,
+  EXPIRED_RENEWS, SHARED_STATION_LINE, fingerprintAtStation, fingerprintStatus, isSharedStation, keyForgetErrorMessage,
   monthDay, personalErrorMessage, renewsText,
 } from './biometric';
 
@@ -71,4 +71,10 @@ it('keyForgetErrorMessage: read-only, self, then a retry line', () => {
   expect(keyForgetErrorMessage(new ApiError(404, 'user_not_found'))).toBe('That person no longer exists.');
   expect(keyForgetErrorMessage(new Error('x'), 'one')).toBe('Could not forget that fingerprint. Try again.');
   expect(keyForgetErrorMessage(new Error('x'))).toBe('Could not forget the fingerprints. Try again.');
+});
+
+it('fingerprintAtStation is true only for a Time Clock station the server flags', () => {
+  expect(fingerprintAtStation({ fingerprint_station: true })).toBe(true);
+  expect(fingerprintAtStation({ fingerprint_station: false })).toBe(false);
+  expect(fingerprintAtStation({})).toBe(false);
 });

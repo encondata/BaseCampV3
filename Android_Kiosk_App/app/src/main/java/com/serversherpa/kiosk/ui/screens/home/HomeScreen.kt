@@ -24,8 +24,10 @@ import androidx.navigation.NavHostController
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.features.FeatureId
+import com.serversherpa.kiosk.core.features.STATION_SCAN_LINE
 import com.serversherpa.kiosk.core.features.homeFeatures
 import com.serversherpa.kiosk.core.features.featureAvailable
+import com.serversherpa.kiosk.core.features.stationBlocks
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.auth.AuthState
 import com.serversherpa.kiosk.ui.components.KioskToast
@@ -39,10 +41,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
- * kiosk/src/pages/Home.tsx: the launcher, two tiles per row. At a Time Clock station only Time
- * Clock, Kiosk Setup, Troubleshooting and Settings show; Time Clock (the web's Start Time Clock)
- * gets the station key if it is missing and signs the person out, which leaves the station on
- * Welcome. An admin (rank 60+) also gets the Rolodex on any other kiosk's Home.
+ * kiosk/src/pages/Home.tsx: the launcher, two tiles per row. An admin (rank 60+) also gets the
+ * Rolodex and Notifications. At a Time Clock station Time Clock comes first, then the regular
+ * list ([homeFeatures]); Scanning, RFID Enroll and Label Printing are grayed with the station's
+ * line. Time Clock (the web's Start Time Clock) gets the station key if it is missing and signs
+ * the person out, which leaves the station on Welcome.
  */
 @Composable
 fun HomeScreen(nav: NavHostController) {
@@ -87,7 +90,7 @@ fun HomeScreen(nav: NavHostController) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 for (f in pair) {
-                    val available = featureAvailable(f, setupState, devMode)
+                    val available = featureAvailable(f, setupState, devMode, stationType)
                     val station = f.id == FeatureId.TIMECLOCK_STATION
                     SetupCard(
                         selected = false,
@@ -98,7 +101,14 @@ fun HomeScreen(nav: NavHostController) {
                         FeatureIcon(f.id, c.accent)
                         Text(f.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
                         Text(f.blurb, style = MaterialTheme.typography.bodySmall, color = c.textMute, modifier = Modifier.padding(top = 4.dp))
-                        if (!available) Text(if (failed) "Kiosk setup failed — open Kiosk Setup." else "Finish Kiosk Setup first.", fontFamily = FragmentMono, style = MaterialTheme.typography.labelSmall, color = c.textMute, modifier = Modifier.padding(top = 6.dp))
+                        if (!available) {
+                            val line = when {
+                                stationBlocks(f, stationType) -> STATION_SCAN_LINE
+                                failed -> "Kiosk setup failed — open Kiosk Setup."
+                                else -> "Finish Kiosk Setup first."
+                            }
+                            Text(line, fontFamily = FragmentMono, style = MaterialTheme.typography.labelSmall, color = c.textMute, modifier = Modifier.padding(top = 6.dp))
+                        }
                     }
                 }
                 if (pair.size == 1) androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))

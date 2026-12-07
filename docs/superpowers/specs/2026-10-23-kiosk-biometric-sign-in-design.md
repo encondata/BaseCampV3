@@ -130,7 +130,7 @@ When the kiosk app runs on a person's own phone, that person is nearly always th
 - **Settings › This Kiosk:** the row with Forget, or "Personal device of someone else / not personal" as information.
 - `LoginMethod` gains `BIOMETRIC`. The server's `HeartbeatIn.login_method` gains `"biometric"`.
 - Reset app keeps the key, as it keeps the sign-in. Clear Setup keeps it.
-- Move-locked sessions, Time Clock stations and station-key sessions never offer biometric sign-in or show the card.
+- Move-locked sessions, Time Clock stations and station-key sessions never offer biometric sign-in or show the card. Update 2026-12-06: a Time Clock station may show the card and sign in its assigned person; enroll and the other station types are unchanged (see the 2026-12-06 android-station-escape design).
 
 ## Non-goals
 
@@ -175,7 +175,7 @@ Built on branch `biometric-sign-in` by subagent-driven development, with per-tas
 - **Attestation challenge.** SHA-256 of the nonce (UTF-8), because of KeyMint's 128-byte cap.
 - **Challenge reuse.** `/challenge` returns the outstanding challenge while 20 s or more of its 60 s remain, so a third party who knows the serial can void it at most once it is 40 s old. A new one is minted only when none is outstanding, or it expired or was spent. Single use still holds. The per-IP cap is 120 per 5 minutes (shared site NAT).
 - **Rate limit.** Biometric sign-in failures are audited under move-login's id with method `biometric`, share its per-IP cap, and return 429 `biometric_rate_limited`.
-- **Shared stations.** A device with a station key or any station type (label, RFID, time clock) is never personal, on any layer: enroll returns `not_personal_device`, the challenge returns 404 `no_biometric`, and the picker and PUT refuse assigning one.
+- **Shared stations.** A device with a station key or any station type (label, RFID, time clock) is never personal, on any layer: enroll returns `not_personal_device`, the challenge returns 404 `no_biometric`, and the picker and PUT refuse assigning one. Update 2026-12-06: a Time Clock station may show the card and sign in its assigned person; enroll and the other station types are unchanged (see the 2026-12-06 android-station-escape design).
 - **Regular setup.** A plain Kiosk Setup clears any station type, not only the time clock.
 - **Enroll nonce errors.** Expired, spent or mismatched nonces return 422 `bad_enroll_nonce`; sign-in keeps 401 `bad_challenge`. On an authenticated route 401 means "session dead" to every client.
 - **Prompt order.** The phone prompts first, then fetches the challenge and signs (auth-per-use allows the update after auth). A single-flight lock lives in `BiometricSignIn`.

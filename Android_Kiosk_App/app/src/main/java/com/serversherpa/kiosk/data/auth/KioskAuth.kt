@@ -67,11 +67,23 @@ class KioskAuth(
         }
     }
 
-    /** Cookie restore on launch. */
-    suspend fun restore() {
+    /** Cookie restore on launch. [adopt] is asked about a session the cookie still holds; when it
+     *  says no, the state stays Loading and false comes back, so the caller signs that session out
+     *  before anything shows it (AppContainer.start, at a Time Clock station). True otherwise. */
+    suspend fun restore(adopt: suspend () -> Boolean = { true }): Boolean {
         val data = refresher.refresh()
         signedIn = null
+        if (data != null && !adopt()) return false
         _state.value = if (data != null) AuthState.Authed(data) else AuthState.Anon
+        return true
+    }
+
+    /** A restored session [restore] didn't adopt, whose sign-out failed: dropped on this phone
+     *  only (the caller clears the cookie too), and nobody is signed in. */
+    fun dropUnadopted() {
+        refresher.clear()
+        signedIn = null
+        _state.value = AuthState.Anon
     }
 
     suspend fun login(email: String, password: String): SessionData {

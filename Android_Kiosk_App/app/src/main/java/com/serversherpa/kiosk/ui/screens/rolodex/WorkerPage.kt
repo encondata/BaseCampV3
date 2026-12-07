@@ -81,6 +81,7 @@ import com.serversherpa.kiosk.ui.components.PageHeader
 import com.serversherpa.kiosk.ui.components.Segmented
 import com.serversherpa.kiosk.ui.components.SolidButton
 import com.serversherpa.kiosk.ui.components.lineIcon
+import com.serversherpa.kiosk.ui.guards.LocalStationActivity
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcChevronIcon
 import com.serversherpa.kiosk.ui.theme.ChipTone
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
@@ -439,6 +440,7 @@ private fun EditForm(ui: RolodexUi, detail: RolodexDetail, start: RolodexEdit, v
     var form by remember(detail.person_id) { mutableStateOf(start) }
     var picker by remember { mutableStateOf<String?>(null) }
     val saving = ui.saving
+    val activity = LocalStationActivity.current
     fun change(next: RolodexEdit) { form = next; vm.updateEdit(next) }
     val pair = Modifier.fillMaxWidth().padding(top = 8.dp)
 
@@ -472,7 +474,7 @@ private fun EditForm(ui: RolodexUi, detail: RolodexDetail, start: RolodexEdit, v
     }
     TextBox("Travel region", form.travelRegion, saving, "edit-travel-region", pair, words = true) { change(form.copy(travelRegion = it)) }
     OutlinedTextField(
-        form.travelRestrictions, { change(form.copy(travelRestrictions = it)) }, label = { Text("Travel restrictions") },
+        form.travelRestrictions, { change(form.copy(travelRestrictions = it)); activity() }, label = { Text("Travel restrictions") },
         enabled = !saving, minLines = 2,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = pair.testTag("edit-travel-restrictions"),
@@ -487,7 +489,7 @@ private fun EditForm(ui: RolodexUi, detail: RolodexDetail, start: RolodexEdit, v
     }
     if (form.status == BLACKLIST_STATUS) {
         OutlinedTextField(
-            form.statusNote, { change(form.copy(statusNote = it)) }, label = { Text("Blacklist note *") },
+            form.statusNote, { change(form.copy(statusNote = it)); activity() }, label = { Text("Blacklist note *") },
             placeholder = { Text("Why is this worker blocked?") }, enabled = !saving && detail.can_change_status, minLines = 2,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = pair.testTag("edit-status-note"),
@@ -514,8 +516,9 @@ internal fun TextBox(
     label: String, value: String, saving: Boolean, tag: String, modifier: Modifier,
     words: Boolean = false, keyboard: KeyboardType = KeyboardType.Text, onChange: (String) -> Unit,
 ) {
+    val activity = LocalStationActivity.current
     OutlinedTextField(
-        value, onChange, label = { Text(label) }, singleLine = true, enabled = !saving,
+        value, { onChange(it); activity() }, label = { Text(label) }, singleLine = true, enabled = !saving,
         keyboardOptions = KeyboardOptions(
             capitalization = if (words) KeyboardCapitalization.Words else KeyboardCapitalization.None,
             autoCorrectEnabled = false, keyboardType = keyboard,
@@ -547,6 +550,7 @@ internal fun PickBox(label: String, value: String, saving: Boolean, tag: String,
 @Composable
 internal fun PickerDialog(title: String, choices: List<Pair<String?, String>>, selected: String?, onPick: (String?) -> Unit, onDismiss: () -> Unit) {
     val c = LocalKioskColors.current
+    val activity = LocalStationActivity.current
     var query by remember { mutableStateOf("") }
     val terms = queryTerms(query)
     val shown = if (terms.isEmpty()) choices else choices.filter { (_, name) -> matchesTerms(fold(name).split(' '), terms) }
@@ -557,7 +561,7 @@ internal fun PickerDialog(title: String, choices: List<Pair<String?, String>>, s
             Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = c.textMute)
             if (choices.size > 8) {
                 OutlinedTextField(
-                    query, { query = it }, singleLine = true, placeholder = { Text("Search…") },
+                    query, { query = it; activity() }, singleLine = true, placeholder = { Text("Search…") },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("picker-search"),
                 )
             }

@@ -45,14 +45,16 @@ val ROLODEX_FEATURE = KioskFeature(FeatureId.ROLODEX, "rolodex", "Rolodex", "Loo
  *  Hide. Native apps only, so not in [FEATURES]; no move or setup step, and no unread count. */
 val NOTIFICATIONS_FEATURE = KioskFeature(FeatureId.NOTIFICATIONS, "notifications", "Notifications", "Read, snooze, and hide your notifications.", alwaysAvailable = true)
 
-/** What Home shows (kiosk/src/lib/features.ts STATION_TILES; Jimmy owns these lists): a Time
- *  Clock station only Time Clock, Kiosk Setup, Troubleshooting and Settings; any other kiosk
- *  every feature, plus the Rolodex and Notifications before Troubleshooting when [isAdmin]
- *  (rank 60+). Station Homes never get either. Troubleshooting always sits right before Settings. */
-fun homeFeatures(stationType: String?, isAdmin: Boolean = false): List<KioskFeature> = when {
-    stationType == "timeclock" -> listOf(TIMECLOCK_STATION_FEATURE, feature(FeatureId.SETUP), feature(FeatureId.TROUBLESHOOTING), feature(FeatureId.SETTINGS))
-    isAdmin -> FEATURES.flatMap { if (it.id == FeatureId.TROUBLESHOOTING) listOf(ROLODEX_FEATURE, NOTIFICATIONS_FEATURE, it) else listOf(it) }
-    else -> FEATURES
+/** What Home shows (Jimmy owns these lists): every feature, plus the Rolodex and Notifications
+ *  before Troubleshooting when [isAdmin] (rank 60+), so Troubleshooting always sits right before
+ *  Settings. A Time Clock station shows its Time Clock tile first, then that same list without
+ *  the regular Timeclock tile, which would clock in on the signed-in person's own account
+ *  (Jimmy's "Full Home, 3 tiles explained", 2026-12-06; the web kiosk's STATION_TILES are
+ *  unchanged). */
+fun homeFeatures(stationType: String?, isAdmin: Boolean = false): List<KioskFeature> {
+    val regular = if (!isAdmin) FEATURES
+        else FEATURES.flatMap { if (it.id == FeatureId.TROUBLESHOOTING) listOf(ROLODEX_FEATURE, NOTIFICATIONS_FEATURE, it) else listOf(it) }
+    return if (stationType == "timeclock") listOf(TIMECLOCK_STATION_FEATURE) + regular.filter { it.id != FeatureId.TIMECLOCK } else regular
 }
 
 /** The feature whose route the nav destination is (route may carry `?tab=`). */
@@ -61,6 +63,15 @@ fun featureForRoute(route: String?): KioskFeature? {
     return FEATURES.firstOrNull { it.route == base }
 }
 
-/** Always for alwaysAvailable features or in dev mode; otherwise only once setup is complete. */
-fun featureAvailable(feature: KioskFeature, setupState: SetupState, devMode: Boolean = false): Boolean =
-    devMode || feature.alwaysAvailable || setupState.isComplete
+/** The line on a tile [stationBlocks] grays. */
+const val STATION_SCAN_LINE = "This phone is a Time Clock station. Set it up as a regular kiosk to scan."
+
+/** Scanning, RFID Enroll and Label Printing can't work at a Time Clock station: it never has a
+ *  scan type and never runs the move sync. */
+fun stationBlocks(feature: KioskFeature, stationType: String?): Boolean =
+    stationType == "timeclock" && feature.id in setOf(FeatureId.SCAN, FeatureId.ENROLL, FeatureId.LABELS)
+
+/** Always in dev mode (all features are available, at a station too). Otherwise never what
+ *  [stationBlocks] grays; always for alwaysAvailable features; the rest once setup is complete. */
+fun featureAvailable(feature: KioskFeature, setupState: SetupState, devMode: Boolean = false, stationType: String? = null): Boolean =
+    devMode || (!stationBlocks(feature, stationType) && (feature.alwaysAvailable || setupState.isComplete))

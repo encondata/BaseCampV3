@@ -17,6 +17,7 @@ import com.serversherpa.kiosk.data.auth.KioskAuth
 import com.serversherpa.kiosk.data.auth.NotAllowedReason
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +37,9 @@ data class LoginUi(
     val cardPending: Boolean = false,
     /** A biometric sign-in is running (the prompt is up, or the server is answering). */
     val bioBusy: Boolean = false,
+    /** The prompt matched a fingerprint and the sign-in's outcome isn't handled yet (the server is
+     *  checking it): a Time Clock station's return to Welcome waits for it. */
+    val bioChecking: Boolean = false,
     /** The card's line after a sign-in that left the person on it (lockout, network, …). */
     val bioError: String? = null,
     /** The line above the password form after the card sent the person there (expired, password change, …). */
@@ -82,6 +86,7 @@ class LoginViewModel(
     // Once per screen (this ViewModel outlives a rotation; a new visit to the sign-in page makes a new one).
     private var cardLoaded = false
     private var autoPrompted = false
+    private var bioJob: Job? = null
     // The person chose the form while the card was on its way: it never replaces that form.
     @Volatile private var cardDeclined = false
 
@@ -207,19 +212,24 @@ class LoginViewModel(
         val s = _state.value
         if (s.bioBusy || s.view != LoginView.BIOMETRIC) return
         _state.update { it.copy(bioBusy = true, bioError = null) }
-        scope.launch {
+        bioJob = scope.launch {
             var problem: PromptProblem? = null
+            val aware = problemAware(prompter) { problem = it }
+            // A matched print is the server's to check next: bioChecking until its outcome is handled below.
+            val matched = BiometricPrompter { signature ->
+                aware.authenticate(signature).also { signed -> if (signed != null) _state.update { it.copy(bioChecking = true) } }
+            }
             val outcome = try {
-                bio.signIn(problemAware(prompter) { problem = it })
+                bio.signIn(matched)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 BiometricOutcome.Failed(BIOMETRIC_TRY_AGAIN_MESSAGE)
             }
             when (outcome) {
-                BiometricOutcome.SignedIn -> { _state.update { it.copy(bioBusy = false) }; onDone() }
-                BiometricOutcome.Canceled -> _state.update { it.copy(bioBusy = false, bioError = cardLine(problem)) }
-                is BiometricOutcome.Failed -> _state.update { it.copy(bioBusy = false, bioError = outcome.message) }
+                BiometricOutcome.SignedIn -> { _state.update { it.copy(bioBusy = false, bioChecking = false) }; onDone() }
+                BiometricOutcome.Canceled -> _state.update { it.copy(bioBusy = false, bioChecking = false, bioError = cardLine(problem)) }
+                is BiometricOutcome.Failed -> _state.update { it.copy(bioBusy = false, bioChecking = false, bioError = outcome.message) }
                 BiometricOutcome.Expired -> toPassword(BIOMETRIC_EXPIRED_MESSAGE, error = false, keepEmail = true)
                 BiometricOutcome.PasswordChange -> toPassword(BIOMETRIC_PASSWORD_CHANGE_MESSAGE, error = true, keepEmail = true)
                 // A phone that is no longer this person's (reassigned, revoked) keeps none of their email.
@@ -227,6 +237,16 @@ class LoginViewModel(
                 BiometricOutcome.Invalidated -> toPassword(null, error = false, keepEmail = false)
             }
         }
+    }
+
+    /** Closes an open fingerprint prompt (cancelling its job cancels the system prompt), as the
+     *  station's idle return leaves the page. Never while a matched print is being checked. */
+    fun cancelBiometric() {
+        val s = _state.value
+        if (s.bioChecking) return
+        bioJob?.cancel()
+        bioJob = null
+        if (s.bioBusy) _state.update { it.copy(bioBusy = false) }
     }
 
     /** The card's Use password: this person's password form, with the email from the validated
@@ -255,7 +275,7 @@ class LoginViewModel(
 
     private fun toPassword(notice: String?, error: Boolean, keepEmail: Boolean) = _state.update {
         it.copy(
-            view = LoginView.PASSWORD, bioBusy = false, bioError = null, notice = notice, noticeError = error,
+            view = LoginView.PASSWORD, bioBusy = false, bioChecking = false, bioError = null, notice = notice, noticeError = error,
             email = if (keepEmail) it.card?.email.orEmpty() else "", password = "", card = if (keepEmail) it.card else null,
         )
     }

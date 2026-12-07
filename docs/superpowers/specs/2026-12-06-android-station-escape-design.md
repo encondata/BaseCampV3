@@ -1,0 +1,177 @@
+# Android: leaving a Time Clock station signs in like anywhere else and opens the full Home
+
+Date: 2026-12-06. Platform: the Android kiosk app (play and direct flavors) and the API's
+biometric checks. iOS follows in its own round with the same design. The web kiosk is not touched.
+
+## Why
+
+On the NFC hardware check Jimmy set his Pixel up as a Time Clock station. To get back out he had
+to type his username and password (his fingerprint wasn't offered), and once signed in, Home
+showed only Time Clock, Kiosk Setup, Troubleshooting and Settings: no Rolodex. His words:
+
+> "that is a severe bug as I had to enter a UN/PW to escape the timeclock screen and couldn't use
+> my fingerprint. escaping from the timeclock screen should use the same full login methods
+> available at initial login and should show full options. a user never would have figured this
+> out and it would have caused downtime"
+
+What the code does today:
+
+- Signed out, a station rests on Welcome; Welcome's gear opens the ordinary sign-in screen
+  (`StationWelcomeHost.kt:60`). That screen already offers every method the first sign-in has
+  (password, Link with phone, Move password by QR or sled), plus "Back to the time clock" and a
+  60 s return to Welcome. Fingerprint is the one missing.
+- Fingerprint is blocked twice. The app: `BiometricSignIn.sharedStation()` is true for any saved
+  station type or a stored station key, and stops the card, the sign-in, the enroll offer and
+  Turn on (`BiometricSignIn.kt:133, 173-177, 238, 279-283, 348-356`). The server:
+  `biometric.shared_station()` (`api/src/serversherpa/services/biometric.py:310-314`) refuses
+  the card (404 `no_biometric`), the sign-in (403 `not_personal_device`) and enroll. The rule is
+  from the fingerprint build's own review notes ("never personal, on any layer",
+  `docs/superpowers/specs/2026-10-23-kiosk-biometric-sign-in-design.md:133, 178`), not from
+  Jimmy, who decided only "personal devices only, set by an admin in the portal".
+- Home on a station is `homeFeatures("timeclock")`, four fixed tiles for everyone
+  (`core/features/Features.kt:52-53`). That list was the Time Clock station spec author's call,
+  flagged for Jimmy (`2026-10-20-kiosk-timeclock-station-design.md:254-255`), never chosen by him.
+- A Time Clock station never has a scan type and never runs the move sync; its setup may or may
+  not name a move.
+- Nothing returns a signed-in station to Welcome (`StationIdleReturn` runs only signed out), so a
+  person who signs in and walks away leaves workers unable to clock in.
+- A trap that exists today: Reset app, the portal's Clear Setup or a move-password sign-in clears
+  the phone's station setup but not the server's station mark. At the next sign-in page the
+  phone asks for its fingerprint card, the server answers `no_biometric`, and the phone deletes
+  its fingerprint key for good (`BiometricSignIn.kt:245-252, 404-407`).
+
+## What it does
+
+### 1. Fingerprint on a Time Clock station's sign-in page
+
+- The sign-in page reached from Welcome's gear shows the same fingerprint card as a first sign-in
+  ("Sign in as <name>" with the photo), and the fingerprint prompt opens by itself, exactly as on
+  a personal phone (Jimmy: "Same as first sign-in"). It is offered only for the person the phone
+  is assigned to in the portal, as today; anyone who taps the gear sees that person's card.
+- Server: a Time Clock station no longer counts as shared for the card challenge and the
+  fingerprint sign-in. A new check next to `shared_station()`, true only for a shared device that
+  is not a Time Clock station, guards `/challenge` and `/sign-in`. A Time Clock station always
+  also holds a station key, so the check must allow `station_type == "timeclock"` with a
+  `station_key_hash` present. Label, RFID and Dock stations, and a station key with no type, stay
+  refused. `shared_station()` itself is unchanged, so everything else that uses it keeps its rule.
+- App: the card and the sign-in are allowed on a Time Clock station; Label/RFID/Dock station
+  types and a bare station key stay blocked.
+- The 60 s return to Welcome keeps running while the fingerprint prompt is open, so a prompt that
+  opened for someone who tapped the gear and walked away closes after 60 s and the station is back
+  on Welcome, as today (leaving the page cancels the prompt). It pauses only while the server is
+  answering a fingerprint that already matched, so a sign-in under way is never cut off.
+- An older server can't delete the key: on a Time Clock station, a `no_biometric` or
+  `not_personal_device` answer means "no card" or "not allowed here", and never deletes the
+  phone's fingerprint key. This also closes today's key-loss trap for Time Clock stations once
+  the server change is live.
+
+### 2. The full Home after signing in on a Time Clock station
+
+Jimmy chose "Full Home, 3 tiles explained":
+
+- Home shows the Time Clock tile first, then every tile a regular kiosk shows, in the regular
+  order: the Rolodex and Notifications for admins (before Troubleshooting, as today), then
+  Troubleshooting and Settings. The regular "Timeclock" tile is left off: it would clock in on the
+  signed-in person's own account, not the station's.
+- Scanning, RFID Enroll and Label Printing show grayed out, with the line
+  "This phone is a Time Clock station. Set it up as a regular kiosk to scan." A station never has
+  a scan type and never runs the move sync (even when its setup names a move), so they can't work
+  there. Their routes bounce the same way (SetupGate uses the same availability rule as Home).
+  Printer Setup is the one exception: it shares Label Printing's route but stays open at a
+  station when opened from Settings › Troubleshooting, as before this round, since a setup
+  choice hides nothing in Settings and it needs no scan type (ruling R11, 2026-12-07).
+- Asset Lookup, Containers and Trucks behave as on a regular kiosk. Containers and Trucks are
+  placeholders today. Asset Lookup stays live: online it asks the server, which answers an admin
+  with no move; a non-admin finds what any kiosk without that move would.
+- The Time Clock tile works as today: it issues the station key if needed, signs the person out
+  and returns the station to Welcome.
+
+### 3. A signed-in station goes back to the time clock by itself
+
+Jimmy: "Yes, after 5 minutes". While someone is signed in on a Time Clock station, 5 minutes with
+no touch and no scan signs them out and returns the station to Welcome, the same as the Time Clock
+tile does. Any touch or scan restarts the 5 minutes. Nothing is shown before it happens. If the
+station key is missing and can't be issued at that moment (offline, or the portal refuses), the
+person is signed out anyway: Welcome then shows its existing missing-key state and keeps trying,
+rather than leaving someone's session open on the station.
+
+The count outlives the screen (amended 2026-12-07, final review): it is kept by the app, not by
+the screen, so a station whose screen is closed and opened again while someone is signed in
+counts on from the last touch, key or scan, and signs the person out at once if the 5 minutes
+have passed. When the app itself starts again (after a restart or the phone killing it), a Time
+Clock station never resumes the session it finds: the person is signed out before anything is
+shown, and if the server can't be reached the session is dropped on the phone. So a crash or a
+restart during use at a station signs the person out, the safe way round; keeping it would mean
+storing the count across restarts on the wall clock.
+
+### 4. The portal's device page tells the truth
+
+Today the portal's kiosk device page treats every station as "Shared station" that can't be a
+personal device, and hides the fingerprint status and "Forget fingerprint". Once a Time Clock
+station signs its assigned person in by fingerprint, that page must show the assignment and the
+fingerprint status and offer "Forget fingerprint", as it does for a personal phone, so an admin
+can cut fingerprint sign-in without clearing the phone. A new assignment on a phone that is
+already a station is still refused (see My calls). The API's device detail gets a field for this;
+`shared_station` keeps its meaning for push and assignment.
+
+## Approaches considered
+
+1. **Allow fingerprint sign-in on Time Clock stations only, server and app (chosen).** Meets
+   Jimmy's words with the smallest change to the security rule: the phone must still be assigned
+   in the portal to the person, enroll stays as it is, and the other station types keep the rule.
+2. **Leave stations blocked; sign in by password, then offer fingerprint after leaving the
+   station.** Doesn't meet "the same full login methods available at initial login".
+3. **Drop the station rule for every station type.** Label, RFID and Dock stations are laptops
+   with no fingerprint sign-in, so it changes nothing useful and widens the rule for nothing.
+
+## My calls (Jimmy can overrule any)
+
+- **Enroll stays off at stations.** "Turn on" after a password sign-in and the enroll offer stay
+  blocked on any station; only signing in with a key made before is allowed. If Android drops the
+  key (a new fingerprint added), fingerprint comes back after the phone is a regular kiosk again.
+- **The portal still refuses to assign a phone that is already a station** as someone's personal
+  phone. A phone assigned first and then set up as a station (Jimmy's Pixel) works.
+- **Push alerts stay off on stations** (delivery and registration unchanged).
+- **Non-admins signed in at a station** get the same full Home, without the admin tiles.
+- **Scans count as activity** for the 5 minutes, so a person using Asset Lookup with a sled isn't
+  signed out mid-use.
+- **The server change ships first.** The dev API runs from the main checkout, so it goes live on
+  dev only when this branch is merged into main (Jimmy's OK). Until then the app's guard keeps the
+  key safe and the card simply doesn't show at the station.
+
+- **The portal change is part of this round** (the device page above), though the round is
+  otherwise Android: without it an admin couldn't see or forget a fingerprint that now works.
+- **A prompt nobody answers closes with the 60 s return**, as today, rather than pausing it.
+
+## Testing
+
+- API (pytest): the card challenge and the sign-in work on a Time Clock station that holds a
+  station key and is assigned to the person; enroll there is still refused; Label/RFID stations
+  and a bare station key are still refused; `test_kiosk_biometric_api.py:521-541` changes for the
+  Time Clock case only. Push and the portal assignment tests are unchanged.
+- Android (Robolectric): the card and the auto prompt on a Time Clock station's sign-in page; no
+  card on a Label/RFID station or with a bare key; a `no_biometric` answer on a Time Clock
+  station keeps the key; the 60 s return keeps running while the prompt is open and waits while
+  a matched fingerprint is checked; Home's list and the three grayed tiles with their line; the
+  routes bounce; the 5-minute signed-in return, reset by a touch and by a scan. Tests that pin
+  today's behavior change: `FeaturesTest`, `StationModeTest.stationHomeShowsFourTiles`,
+  `BiometricSignInTest`, `BiometricLoginTest`.
+- Portal (vitest): a Time Clock station with an assignment and a key shows the fingerprint status
+  and "Forget fingerprint"; Label/RFID stations still show "Shared station".
+- Hardware, on the Pixel (assigned to Jimmy, with his fingerprint key): set up as a Time Clock
+  station; tap the gear; the fingerprint prompt opens and signs him in; Home shows the full list
+  with the three grayed tiles and the line; leave it for 5 minutes and it returns to Welcome.
+
+## Spec lines this changes
+
+- `2026-10-23-kiosk-biometric-sign-in-design.md:133, 178`: Time Clock stations may show the card
+  and sign in; enroll and the other station types unchanged.
+- `2026-10-20-kiosk-timeclock-station-design.md:249-255, 558-562`: Home after signing in at a
+  station, and the signed-in return.
+- `2026-10-22-kiosk-rolodex-design.md:26`: station Homes now include the Rolodex for admins.
+
+## Not in this
+
+iOS (the same design in its own round, including its `.timeclock` tile-id clash), the web kiosk's
+station tiles, enroll at stations, push alerts on stations, and hiding "Forget this device" at a
+signed-out station.

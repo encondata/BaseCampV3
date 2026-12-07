@@ -5600,6 +5600,10 @@ export interface DeviceDetail extends DeviceItem {
   /** A Label, RFID, Dock or Time Clock station, or a kiosk holding a station key:
    *  never anyone's personal phone. Optional so older fixtures stay valid. */
   shared_station?: boolean;
+  /** A Time Clock station: the only station that signs in with a fingerprint
+   *  key, so its assigned person's key shows and can be forgotten. Optional so
+   *  older fixtures stay valid. */
+  fingerprint_station?: boolean;
 }
 
 export interface PersonalPerson { id: string; display_name: string }
