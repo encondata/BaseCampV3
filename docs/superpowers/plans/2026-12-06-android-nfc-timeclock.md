@@ -250,3 +250,111 @@ Added 2026-12-06 after the hardware check began: spec section "Revision: no Kios
 - [ ] **Step 5: Update** `docs/android-nfc-hardware-script.md`: "Before you start" says Block 1 runs signed in as an admin on a phone with no Kiosk Setup (it proves Write NFC card needs none), and Kiosk Setup on the test move plus "Sync now" happens between Block 1 and Block 2; Block 1 step 1 notes the button may stay disabled, with no reason line, for a moment while the badge is read from the server. Block 4 then runs on the set-up phone, so the people-table path is covered too.
 - [ ] **Step 6: Run the full suite** `./gradlew :app:testPlayDebugUnitTest` in the foreground — expect 0 failures (known load flakes: rerun the failing class alone before treating it as real), and `./gradlew :app:assemblePlayDebug`.
 - [ ] **Step 7: Commit** `feat(android): Write NFC card needs no Kiosk Setup`.
+
+---
+
+## Tasks 7-9: last-minute workers
+
+Added 2026-12-06 from the hardware check: spec section "Revision: last-minute workers". Jimmy chose three fixes: the kiosk list has every worker (Task 7, API), the Rolodex keeps the badge (Task 8), the Time Clock refreshes (Task 9). Task 7 changes the API, which the Global Constraints above otherwise rule out; Tasks 8 and 9 stay Android only and work on today's dev server.
+
+API tests: `cd api && PYTHONPATH=$PWD/src SS_TEST_DB=serversherpa_test_nfc .venv/bin/pytest <files> -q` (`api/.venv` and `.env` are symlinks to the main checkout; without `PYTHONPATH` the run tests the main checkout's code).
+
+### Task 7: The kiosks' people list has every worker
+
+**Files:**
+- Modify: `api/src/serversherpa/api/routes/kiosk.py` (`_people_body`, ~1141-1161, and the docstrings of the two routes that use it if they describe who is listed)
+- Test: `api/tests/test_kiosk_sync_api.py`, `api/tests/test_kiosk_station_timeclock.py`
+
+**Interfaces:**
+- Consumes: `PersonRole` (`db/models.py:263`: `person_id`, `role`, `revoked_at`), `worker_edits.visible_workers_query` (`api/worker_edits.py:74`) as the Rolodex's definition of a worker.
+- Produces: `GET /kiosk/sync/people` and `GET /kiosk/station/sync/people` list, besides today's people, every non-archived person who is not a move's kiosk identity and holds at least one worker `PersonRole` with `revoked_at IS NULL`, once each, with `is_worker = true`. `is_worker` = has a `WorkerProfile` **or** an active worker role. No schema change.
+
+- [ ] **Step 1: Write the failing tests**
+
+In `test_kiosk_sync_api.py`, `test_people_sync_lists_every_active_worker_role`: seed (with `PersonRole(person_id=…, role="worker")`):
+- `role_only`: worker role only, `rfid_tag="R-RFID-5"`, no profile, no account → listed once; `is_worker is True`, `has_account is False`, `badge_uid == str(role_only.badge_uid)`, `rfid_tag == "R-RFID-5"`.
+- `two_roles`: two active worker roles (one with a `partner_id`, one without, or two plain grants), plus a `WorkerProfile` and a `UserAccount` → exactly one entry; `is_worker is True`, `has_account is True`.
+- `revoked`: worker role with `revoked_at=datetime.now(UTC)`, no profile, no account → not listed.
+- `archived_role`: worker role, `archived_at` set → not listed.
+- `move_identity`: worker role, `source=move_password_service.KIOSK_MOVE_SOURCE` → not listed.
+- Assert `len([p for p in body["people"] if p["id"] == str(two_roles.id)]) == 1`.
+
+In `test_kiosk_station_timeclock.py`, `test_station_sync_people_lists_a_worker_role_only_person`: a person with only an active worker role appears in `/kiosk/station/sync/people` on a Time Clock station key with `is_worker` true.
+
+The existing `test_people_sync_lists_workers_and_account_holders` stays as is (its contact has no worker role and stays out).
+
+- [ ] **Step 2: Run them and see them fail** (the role-only person is missing).
+
+- [ ] **Step 3: Implement in `_people_body`**
+
+An `exists()` subquery on `PersonRole` (`person_id == Person.id`, `role == "worker"`, `revoked_at IS NULL`), used in the `where` (`profile | account | worker_role`) and in the `is_worker` column (`profile | worker_role`). Not a join on `person_roles`: a person with several grants must appear once.
+
+- [ ] **Step 4: Run** `test_kiosk_sync_api.py test_kiosk_station_timeclock.py test_kiosk_station_scans.py test_kiosk_timeclock_api.py test_kiosk_rolodex_api.py test_move_password_api.py test_move_password_lock.py test_kiosk_client_assets.py` — all pass.
+
+- [ ] **Step 5: Commit** `feat(api): the kiosks' people list has everyone with an active worker role`.
+
+### Task 8: A worker saved in the Rolodex keeps their badge on the phone
+
+**Files:**
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/RolodexViewModel.kt` (`upsertWorker` ~163, `save` ~407, `openCreated` ~463, `readBadge` ~311)
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/data/db/Daos.kt` (people DAO)
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/ui/screens/rolodex/RolodexViewModelTest.kt`
+
+**Interfaces:**
+- Consumes: the Rolodex's server people list from Task 6 (`lastPeople`, `serverPeople`, `KioskPersonRow.badge_uid`, `.rfid_tag`).
+- Produces:
+  - `internal suspend fun KioskDatabase.upsertWorker(d: RolodexDetail, server: KioskPersonRow? = null)`: `rfidTag = old?.rfidTag ?: server?.rfid_tag`, `badgeUid = old?.badgeUid ?: server?.badge_uid` (blank counts as missing). `save()` passes the worker's row from the last good server list when there is one (no new read).
+  - People DAO: `suspend fun fillBadge(id: String, badgeUid: String?, rfidTag: String?)` = `UPDATE people SET badge_uid = COALESCE(badge_uid, :badgeUid), rfid_tag = COALESCE(rfid_tag, :rfidTag) WHERE id = :id`. Updates an existing row only; never inserts.
+  - `readBadge`: when the phone's row has no badge and the server's list gives this worker a badge, it calls `fillBadge` for that worker (failures ignored, as `upsertWorker`'s are). This is how a worker made with + New gets their badge on the phone: `openCreated` writes the row, then `readBadge` reads the server and fills it.
+
+- [ ] **Step 1: Write the failing tests** in `RolodexViewModelTest`:
+  - `aNewWorkerGetsTheServersBadgeOnThePhone`: + New creates `p-new`; the fake server list has `p-new` with badge `b-new` and RFID tag `R-NEW` → after idle, `db.people().get("p-new")` has `badgeUid == "b-new"` and `rfidTag == "R-NEW"`.
+  - `anEditedWorkerNotOnThePhoneGetsTheServersBadge`: the phone's table lacks `p1`; the server list has `p1` with a badge; select `p1`, edit, save → the row has that badge.
+  - `anEditNeverReplacesABadgeThePhoneHas`: the phone row has badge `phone-b`, the server says `server-b` → after save, `phone-b`.
+  - `openingAWorkerNeverAddsThemToThePhone`: select `p2`, not on the phone, server has `p2` with a badge → `db.people().get("p2") == null`.
+  - `aNewWorkerOfflineIsSavedWithNoBadgeAsBefore`: the server list read fails → the row exists, `badgeUid == null`, no error shown.
+
+- [ ] **Step 2: Run them and see them fail.**
+
+- [ ] **Step 3: Implement** the interfaces above; update `upsertWorker`'s and `readBadge`'s KDoc.
+
+- [ ] **Step 4: Run** `RolodexViewModelTest`, `WorkerPageTest`, `NfcWriteDialogTest`, `NewWorkerFlowTest`, `RolodexScreenTest` — all pass.
+
+- [ ] **Step 5: Commit** `fix(android): a worker saved in the Rolodex keeps their badge on the phone`.
+
+### Task 9: The Time Clock tile reads the server's people list
+
+**Files:**
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/timeclock/flow/TimeclockFlowViewModel.kt` (`TcBackend`, `SessionTcBackend`, `loadPeople` ~202)
+- Modify: `docs/android-nfc-hardware-script.md` (new block)
+- Test: `.../timeclock/flow/SessionTcBackendTest.kt`, `.../timeclock/flow/TimeclockFlowViewModelTest.kt`
+
+**Interfaces:**
+- Consumes: `KioskApi.syncPeople(): KioskPeopleSync`; `toEntity()` (as `StationTcBackend` uses it).
+- Produces:
+  - `TcBackend.savedPeople(): List<KioskPersonRow>?` with a default body returning `null` ("no list to show while `people()` is on its way"). `SessionTcBackend` returns the people table. `StationTcBackend` keeps the default (unchanged).
+  - `SessionTcBackend.people()`: `api.syncPeople()`, then the people table is replaced in one transaction (`deleteAll` + `insertAll`), returning the fresh list. Any failure other than cancellation (offline, 401/403, 5xx) returns the people table as it is and changes nothing.
+  - `loadPeople()`: when no list is loaded yet and `savedPeople()` gives a non-empty list, that list is used at once (index, `rosterSize`); then `people()` replaces it. A fresh read that fails or times out after a saved list was shown leaves the state as the saved list set it (`peopleFailed` stays false). The existing `peopleRead` guard keeps an older read from landing over a newer one.
+
+- [ ] **Step 1: Write the failing tests**
+  - `SessionTcBackendTest.peopleReadTheServerAndReplaceThePhonesList`: table `[old]`, server `[a, b]` → returns `[a, b]`; table holds exactly `a, b`.
+  - `SessionTcBackendTest.offlineOrRefusedKeepsThePhonesList`: server throws a network `ApiError`, then `ApiError(403, …)` → each returns `[old]`; table unchanged.
+  - `SessionTcBackendTest.savedPeopleIsThePhonesListWithNoServerCall`: `"syncPeople"` not in the fake's `calls`.
+  - Update `peopleComeFromTheLocalCopyAndTzRidesOnEveryStatusReadAndPunch` for the new rule (keep its `tz` assertions).
+  - `TimeclockFlowViewModelTest.theSavedListIsSearchableWhileTheServerReadWaits`: saved `[Ann]`, `people()` suspended → typing "Ann" finds Ann; complete `people()` with `[Ann, Ben]` → typing "Ben" finds Ben.
+  - `TimeclockFlowViewModelTest.aFailedServerReadAfterTheSavedListShowsNoError`: saved `[Ann]`, `people()` throws → `peopleFailed == false`, `rosterSize == 1`.
+  - `TimeclockFlowViewModelTest.aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToWelcome`: saved `[Ann]`; `people()` gives `[Ann, Ben]` with Ben's badge; after the return to Welcome, `onCard(benBadge)` finds Ben.
+
+- [ ] **Step 2: Run them and see them fail.**
+
+- [ ] **Step 3: Implement** the interfaces above; update the `TcBackend`/`SessionTcBackend` KDoc ("people from its local copy" no longer holds).
+
+- [ ] **Step 4: Run** `SessionTcBackendTest`, `StationTcBackendTest`, `TimeclockFlowViewModelTest`, `TimeclockFlowTest`, then the full suite `./gradlew :app:testPlayDebugUnitTest` and `./gradlew :app:assembleDebug` — all pass.
+
+- [ ] **Step 5: Add "Block 7. Last-minute workers" to the hardware script**, before "If at hand":
+  1. Rolodex › + New: a test worker; Write NFC card for them; open the Timeclock tile; tap the card → their name (Task 8; works on today's dev).
+  2. With the Timeclock tile on Welcome, add a worker in the portal and write their card from the Rolodex; back on the Timeclock tile, finish any step so it returns to Welcome; tap the card → their name; type their name → found (Task 9).
+  3. After the branch is merged into main (the dev API runs from main): in the portal, Add person with only the worker role (no login); open the phone's Timeclock tile; scan their badge QR or tap their card → their name (Task 7).
+  Never Reset app, Clear Setup or a move-password sign-in on a phone that is a Time Clock station (it deletes the fingerprint key).
+
+- [ ] **Step 6: Commit** `fix(android): the Time Clock tile reads the server's people list each time it returns to Welcome`.

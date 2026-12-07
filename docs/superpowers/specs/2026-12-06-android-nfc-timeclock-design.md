@@ -77,6 +77,37 @@ where I can write a tag so lets make sure that that doesn't require a setup kios
   to "Connect to the internet, then try again." (my wording; Jimmy can change it).
 - The Time Clock still needs Kiosk Setup: it clocks people in and out of a move.
 
+## Revision: last-minute workers (2026-12-06)
+
+During the hardware check Jimmy found: "if we get a last minute addition to a move worker list
+but the worker isn't added to the move then we can't scan a card but I can type in the name".
+Three things cause it. A person given only the worker role in the portal (no worker profile, no
+login) is in the Rolodex but never in the kiosks' people list. A worker added or edited in the
+phone's Rolodex goes into the phone's people table with no badge. And a signed-in kiosk's Time
+Clock reads only the people list Kiosk Setup last synced. Typing a name can still find someone
+whose card can't. Jimmy chose three fixes:
+
+- **Kiosk list has every worker.** The kiosks' people list (`GET /kiosk/sync/people`, and the
+  station's `GET /kiosk/station/sync/people`, which share one query) also lists everyone with an
+  active worker role, as the Rolodex does, not only people with a worker profile or a login. Such
+  a person comes with `is_worker: true`. Archived people and a move's hidden kiosk identity stay
+  out, and each person appears once. This is a server change: it reaches the dev portal when the
+  branch is merged into main.
+- **Rolodex keeps the badge.** A worker added with + New or edited in the phone's Rolodex goes
+  into the phone's people table with their badge and RFID tag, taken from the server's people
+  list the Rolodex already reads, so their card works on the Time Clock at once, offline too.
+  The Rolodex fills only that one worker's row, and never replaces a badge or tag the row already
+  has. This amends the revision above: the server list is still never copied into the table as a
+  whole.
+- **Time Clock refreshes.** On a signed-in kiosk the Time Clock tile reads the server's people
+  list when it opens and each time it goes back to Welcome, and replaces the phone's people table
+  with it, as a Time Clock station already does. The list the phone already has is used at once
+  while the read is on its way. Offline, or when the read fails, the phone keeps its list and
+  shows nothing new.
+
+Not chosen: making the portal's Add person create a worker profile. iOS has the same Rolodex gap
+and gets its own round.
+
 ## Approaches considered
 
 1. **The person's existing `badge_uid` on the card, as an NDEF Text record (chosen).** The same
