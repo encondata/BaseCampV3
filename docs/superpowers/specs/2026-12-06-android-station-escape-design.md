@@ -126,9 +126,9 @@ already a station is still refused (see My calls). The API's device detail gets 
 
 ## My calls (Jimmy can overrule any)
 
-- **Enroll stays off at stations.** "Turn on" after a password sign-in and the enroll offer stay
-  blocked on any station; only signing in with a key made before is allowed. If Android drops the
-  key (a new fingerprint added), fingerprint comes back after the phone is a regular kiosk again.
+- ~~**Enroll stays off at stations.**~~ Overruled by Jimmy on 2026-12-07: a Time Clock station
+  offers "Turn on" to its assigned person after a password sign-in (see "Revision: Turn on at a
+  Time Clock station" below). Label, RFID and Dock stations and a bare station key stay off.
 - **The portal still refuses to assign a phone that is already a station** as someone's personal
   phone. A phone assigned first and then set up as a station (Jimmy's Pixel) works.
 - **Push alerts stay off on stations** (delivery and registration unchanged).
@@ -173,5 +173,63 @@ already a station is still refused (see My calls). The API's device detail gets 
 ## Not in this
 
 iOS (the same design in its own round, including its `.timeclock` tile-id clash), the web kiosk's
-station tiles, enroll at stations, push alerts on stations, and hiding "Forget this device" at a
-signed-out station.
+station tiles, enroll at stations other than a Time Clock one (see the revision below), push alerts
+on stations, and hiding "Forget this device" at a signed-out station.
+
+## Revision: Turn on at a Time Clock station (2026-12-07)
+
+### Why
+
+A Time Clock station's fingerprint key goes away whenever the person's password is changed or
+reset (every password-setting path revokes their keys), and when a fingerprint is added in
+Android's settings. With enroll off at stations, the only way back was to set the phone up as a
+regular kiosk, sign in by password, accept the offer, and set Time Clock up again: the kind of
+dead end Jimmy's "a user never would have figured this out" was about. Password sign-in from the
+gear keeps working meanwhile.
+
+Jimmy's choice (2026-12-07): "Offer Turn on at the station". After the assigned person signs in by
+password at the station, they get the same fingerprint offer as on a regular phone. Other station
+types and other people still can't.
+
+### What it does
+
+- **Server.** `/kiosk/biometric/enroll-challenge` and `/kiosk/biometric/enroll` accept a Time Clock
+  station by the same rule as the card and the sign-in (`biometric.refuses_sign_in`): a Label, RFID
+  or Dock station, or a station key with no type, is still refused with `not_personal_device`.
+  Everything else enroll already requires stays: a kiosk password sign-in inside the 10-minute
+  enroll window on this serial, not locked to a move, the phone assigned to this person in the
+  portal, not a move identity, and the phone's platform. Push and the portal's assignment keep
+  `shared_station()` unchanged.
+- **App.** The offer after a password sign-in ("Use fingerprint or face…" with Turn on) and Turn on
+  itself use the card's station rule: allowed on a Time Clock station, still blocked on any other
+  station type and on a bare station key, and "not now" when the setup can't be read. Nothing else
+  about the offer changes: it shows once after the password sign-in, only when the server's
+  enroll-challenge answers (so only for the assigned person), and a live key already on the phone
+  for that person is renewed by the sign-in rather than offered again.
+- **At the station.** The person taps the gear, signs in by password, gets the offer, and turns it
+  on. From then on the gear's sign-in page shows their card and opens the prompt by itself. The
+  5-minute return and the Time Clock tile still sign them out; signing out closes an open offer, as
+  it does anywhere.
+- **No new copy.** The offer, its messages and the README's steps reuse what a regular phone shows.
+
+### Risk
+
+The residual risk recorded as ruling R6 applies to enrolling here too: any fingerprint already
+enrolled in the phone's Android settings when the key is made can unlock it, as on a personal
+phone; a fingerprint added later drops the key. The portal's Forget fingerprint cuts it off.
+
+### Testing
+
+- API: on a Time Clock station set up through POST /kiosk/setup and given its station key,
+  enroll-challenge and enroll work for the assigned person, and the new key then signs in; a Label,
+  RFID or Dock station and a bare key are still refused; a Time Clock station assigned to someone
+  else, or to nobody, refuses enroll.
+- Android: the offer and Turn on on a Time Clock station; neither on a Label station or with a bare
+  key; the offer sheet after a password sign-in at a station.
+- Hardware, on the Pixel as a Time Clock station: gear › password sign-in › the offer › Turn on ›
+  the Time Clock tile › gear › the card and the prompt sign him in.
+
+### Not in this
+
+iOS (its station round), and any change to push, the portal's assignment rule, or other station
+types.
