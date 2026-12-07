@@ -36,6 +36,9 @@ data class LoginUi(
     val cardPending: Boolean = false,
     /** A biometric sign-in is running (the prompt is up, or the server is answering). */
     val bioBusy: Boolean = false,
+    /** The prompt matched a fingerprint and the sign-in's outcome isn't handled yet (the server is
+     *  checking it): a Time Clock station's return to Welcome waits for it. */
+    val bioChecking: Boolean = false,
     /** The card's line after a sign-in that left the person on it (lockout, network, …). */
     val bioError: String? = null,
     /** The line above the password form after the card sent the person there (expired, password change, …). */
@@ -209,17 +212,22 @@ class LoginViewModel(
         _state.update { it.copy(bioBusy = true, bioError = null) }
         scope.launch {
             var problem: PromptProblem? = null
+            val aware = problemAware(prompter) { problem = it }
+            // A matched print is the server's to check next: bioChecking until its outcome is handled below.
+            val matched = BiometricPrompter { signature ->
+                aware.authenticate(signature).also { signed -> if (signed != null) _state.update { it.copy(bioChecking = true) } }
+            }
             val outcome = try {
-                bio.signIn(problemAware(prompter) { problem = it })
+                bio.signIn(matched)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 BiometricOutcome.Failed(BIOMETRIC_TRY_AGAIN_MESSAGE)
             }
             when (outcome) {
-                BiometricOutcome.SignedIn -> { _state.update { it.copy(bioBusy = false) }; onDone() }
-                BiometricOutcome.Canceled -> _state.update { it.copy(bioBusy = false, bioError = cardLine(problem)) }
-                is BiometricOutcome.Failed -> _state.update { it.copy(bioBusy = false, bioError = outcome.message) }
+                BiometricOutcome.SignedIn -> { _state.update { it.copy(bioBusy = false, bioChecking = false) }; onDone() }
+                BiometricOutcome.Canceled -> _state.update { it.copy(bioBusy = false, bioChecking = false, bioError = cardLine(problem)) }
+                is BiometricOutcome.Failed -> _state.update { it.copy(bioBusy = false, bioChecking = false, bioError = outcome.message) }
                 BiometricOutcome.Expired -> toPassword(BIOMETRIC_EXPIRED_MESSAGE, error = false, keepEmail = true)
                 BiometricOutcome.PasswordChange -> toPassword(BIOMETRIC_PASSWORD_CHANGE_MESSAGE, error = true, keepEmail = true)
                 // A phone that is no longer this person's (reassigned, revoked) keeps none of their email.
@@ -255,7 +263,7 @@ class LoginViewModel(
 
     private fun toPassword(notice: String?, error: Boolean, keepEmail: Boolean) = _state.update {
         it.copy(
-            view = LoginView.PASSWORD, bioBusy = false, bioError = null, notice = notice, noticeError = error,
+            view = LoginView.PASSWORD, bioBusy = false, bioChecking = false, bioError = null, notice = notice, noticeError = error,
             email = if (keepEmail) it.card?.email.orEmpty() else "", password = "", card = if (keepEmail) it.card else null,
         )
     }

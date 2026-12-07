@@ -3,6 +3,9 @@ package com.serversherpa.kiosk.ui.guards
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -14,8 +17,10 @@ import androidx.navigation.compose.rememberNavController
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.features.FeatureId
 import com.serversherpa.kiosk.core.features.feature
+import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.fakeSession
+import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.theme.KioskTheme
@@ -117,6 +122,40 @@ class GuardsTest {
         assertEquals(Routes.SETUP, nav.currentDestination?.route)
         assertEquals(Routes.HOME, nav.previousBackStackEntry?.destination?.route)   // Scan popped: Back goes Home
         compose.onNodeWithText("scanning").assertDoesNotExist()
+    }
+
+    // ── StationIdleReturn (a signed-out Time Clock station) ──
+
+    @Test fun stationIdleReturnHoldsWhilePausedAndRestartsAfter() {
+        val c = testContainer()
+        runBlocking {
+            c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            c.auth.restore()
+        }
+        var paused by mutableStateOf(true)
+        lateinit var nav: NavHostController
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme {
+                    nav = rememberNavController()
+                    NavHost(nav, startDestination = Routes.LOGIN) {
+                        composable(Routes.HOME) { Text("home page") }
+                        composable(Routes.LOGIN) { StationIdleReturn(nav, paused = paused) { Text("sign-in page") } }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("sign-in page").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(120_000)
+        compose.onNodeWithText("sign-in page").assertIsDisplayed()
+        assertEquals(Routes.LOGIN, nav.currentDestination?.route)
+        paused = false
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS - 1_000)
+        assertEquals(Routes.LOGIN, nav.currentDestination?.route)          // counted from the end of the pause
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("home page").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
     }
 
     // ── AdminGate (the Rolodex route) ──

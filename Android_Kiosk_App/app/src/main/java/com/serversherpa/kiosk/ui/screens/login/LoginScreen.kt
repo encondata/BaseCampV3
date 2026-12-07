@@ -90,11 +90,13 @@ fun LoginScreen(nav: NavHostController) {
     var scanning by rememberSaveable { mutableStateOf(false) }
     // A Time Clock station (Login.tsx): the way back to its Welcome, which Home shows while
     // nobody is signed in, also taken on its own after a quiet minute (StationIdleReturn) so a
-    // worker who tapped the gear by mistake can't strand the station here.
+    // worker who tapped the gear by mistake can't strand the station here. An open fingerprint
+    // prompt doesn't hold it (leaving the page closes the prompt); a matched print the server is
+    // checking does.
     val station by remember(container) { container.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
         .collectAsStateWithLifecycle(initialValue = false)
 
-    StationIdleReturn(nav, restartKey = listOf(ui.email, ui.password, ui.movePassword, ui.view)) { LoginContent(
+    StationIdleReturn(nav, restartKey = listOf(ui.email, ui.password, ui.movePassword, ui.view), paused = ui.bioChecking) { LoginContent(
         ui = ui,
         backToTimeclock = if (station) goHome else null,
         kioskName = identity.name,

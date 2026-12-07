@@ -35,10 +35,11 @@ val LocalStationActivity = staticCompositionLocalOf<() -> Unit> { {} }
  * from sign-in's gear) go back to Welcome after [TIMECLOCK_RETURN_MS] with no touch, so a
  * worker who wandered in can't strand the station there (Login.tsx's idle return). Any touch,
  * a change of [restartKey] (typed text), or a call to [LocalStationActivity] starts the count again. Signed in, or on any other
- * kiosk, it does nothing.
+ * kiosk, it does nothing. While [paused] (a matched fingerprint the server is checking) it waits,
+ * then counts again from the start, so a sign-in under way is never cut off.
  */
 @Composable
-fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, content: @Composable () -> Unit) {
+fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: Boolean = false, content: @Composable () -> Unit) {
     val container = LocalAppContainer.current
     val auth by container.auth.state.collectAsStateWithLifecycle()
     val station by remember(container) { container.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
@@ -46,8 +47,8 @@ fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, content: 
     val active = station && auth == AuthState.Anon
     var touched by remember { mutableIntStateOf(0) }
     val bump: () -> Unit = remember { { touched++ } }
-    LaunchedEffect(active, touched, restartKey) {
-        if (active) { delay(TIMECLOCK_RETURN_MS); nav.navigate(Routes.HOME) { popUpTo(0) } }
+    LaunchedEffect(active, paused, touched, restartKey) {
+        if (active && !paused) { delay(TIMECLOCK_RETURN_MS); nav.navigate(Routes.HOME) { popUpTo(0) } }
     }
     Box(
         Modifier.fillMaxSize().pointerInput(Unit) {

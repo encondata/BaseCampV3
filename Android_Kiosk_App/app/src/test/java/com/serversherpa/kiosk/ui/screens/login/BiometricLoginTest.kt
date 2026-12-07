@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -31,6 +32,7 @@ import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.BiometricChallengeOut
 import com.serversherpa.kiosk.core.model.KioskMove
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
+import com.serversherpa.kiosk.core.model.SessionData
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.auth.AuthState
 import com.serversherpa.kiosk.NativeFontsSettled
@@ -44,8 +46,10 @@ import com.serversherpa.kiosk.data.auth.BiometricReadiness
 import com.serversherpa.kiosk.data.auth.FakeBiometricKeys
 import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.data.prefs.BiometricEnrollment
+import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.Routes
+import com.serversherpa.kiosk.ui.guards.TIMECLOCK_RETURN_MS
 import com.serversherpa.kiosk.ui.screens.settings.FINGERPRINT_NOT_YOURS_TEXT
 import com.serversherpa.kiosk.ui.screens.settings.FINGERPRINT_OFF_TEXT
 import com.serversherpa.kiosk.ui.screens.settings.ThisKioskPanel
@@ -54,6 +58,7 @@ import com.serversherpa.kiosk.waitUntilIdlingMain
 import java.security.Signature
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -104,11 +109,26 @@ class BiometricLoginTest {
         return Phone(c, api, keys)
     }
 
+    /** [enrolledPhone] set up as a Time Clock station, with its key, and nobody signed in:
+     *  the sign-in page Welcome's gear opens. */
+    private fun timeClockStation(): Phone {
+        val p = enrolledPhone()
+        runBlocking {
+            p.c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            p.c.stationKeys.put("k1", "http://127.0.0.1:1")                // the test container's API
+            p.c.auth.restore()
+        }
+        return p
+    }
+
+    /** The nav controller of the last [showLogin]. */
+    private lateinit var nav: NavHostController
+
     private fun showLogin(p: Phone, prompter: BiometricPrompter) {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides p.c, LocalBiometricPrompter provides prompter) {
                 KioskTheme {
-                    val nav = rememberNavController()
+                    nav = rememberNavController()
                     NavHost(nav, startDestination = Routes.LOGIN) {
                         composable(Routes.LOGIN) { LoginScreen(nav) }
                         composable(Routes.HOME) { Text("HOME SCREEN") }
@@ -407,6 +427,64 @@ class BiometricLoginTest {
         compose.waitForIdle()
         compose.onNodeWithText("Sign in as Tina T").assertDoesNotExist()
         assertEquals(0, prompter.calls)
+    }
+
+    // ── a Time Clock station's sign-in page (Welcome's gear) ────────
+
+    @Test fun aTimeClockStationShowsTheCardAndPromptsByItself() {
+        val p = timeClockStation()
+        val finger = CompletableDeferred<Unit>()                           // held until the test touches the sensor
+        val prompter = FakePrompter { finger.await(); it }
+        showLogin(p, prompter)
+        waitForText("Sign in as Tina T")
+        compose.waitUntilIdlingMain { prompter.calls == 1 }                // no tap: the prompt opened by itself
+        compose.onNodeWithText("Sign in as Tina T").assertIsDisplayed()
+        finger.complete(Unit)
+        waitForText("HOME SCREEN")
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+        assertTrue(p.c.auth.state.value is AuthState.Authed)
+        assertTrue("bioSignIn" in p.api.calls)
+    }
+
+    @Test fun theReturnWaitsWhileAMatchedFingerprintIsChecked() {
+        val p = timeClockStation()
+        val held = Held<SessionData>()
+        p.api.bioSignInResult = { _, _, _ -> held.await() }
+        showLogin(p, FakePrompter { it })                                  // the print matches at once
+        compose.waitUntilIdlingMain { "bioSignIn" in p.api.calls }         // the server is checking it
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 5_000)
+        assertEquals(Routes.LOGIN, nav.currentDestination?.route)          // not cut off
+        compose.onNodeWithText("HOME SCREEN").assertDoesNotExist()
+        held.answer.complete(fakeSession())
+        waitForText("HOME SCREEN")
+        assertTrue(p.c.auth.state.value is AuthState.Authed)
+    }
+
+    @Test fun anUnansweredPromptReturnsToWelcomeAndClosesThePrompt() {
+        val p = timeClockStation()
+        val closed = CompletableDeferred<Unit>()
+        val prompter = FakePrompter { try { awaitCancellation() } finally { closed.complete(Unit) } }
+        showLogin(p, prompter)
+        compose.waitUntilIdlingMain { prompter.calls == 1 }                // up, and nobody answers it
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 1_000)
+        waitForText("HOME SCREEN")
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+        compose.waitUntilIdlingMain { closed.isCompleted }                 // never left up over Welcome
+        assertFalse(p.c.auth.state.value is AuthState.Authed)
+        assertFalse("bioSignIn" in p.api.calls)
+    }
+
+    /** A check that ends without signing in (here the network) leaves the person on the card, and
+     *  the return counts again: a failed answer never holds the station on the sign-in page. */
+    @Test fun theReturnRunsAgainAfterACheckThatFailed() {
+        val p = timeClockStation()
+        p.api.bioSignInResult = { _, _, _ -> throw ApiError(0, "network") }
+        showLogin(p, FakePrompter { it })
+        waitForText("Can't reach the server", substring = true)
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 1_000)
+        waitForText("HOME SCREEN")
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
     }
 
     // ── never for shared stations or move sessions ──────────────────
