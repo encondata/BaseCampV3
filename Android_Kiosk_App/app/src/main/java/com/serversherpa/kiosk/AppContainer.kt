@@ -574,14 +574,16 @@ class AppContainer(
     }
 
     /**
-     * A Time Clock station's Home tile (the web's Start Time Clock): makes sure the station has
-     * its key, then signs the person out, which leaves the station on Welcome. A key that can't
-     * be had throws ApiError and keeps the person signed in. One at a time with the idle return:
-     * when that signed the person out first, this finds nobody signed in and does nothing.
+     * A Time Clock station's Home tile (the web's Start Time Clock): closes the fingerprint offer,
+     * makes sure the station has its key, then signs the person out, which leaves the station on
+     * Welcome. A key that can't be had throws ApiError and keeps the person signed in. One at a
+     * time with the idle return: when that signed the person out first, this finds nobody signed
+     * in and does nothing.
      */
     suspend fun startTimeclock() {
         stationSignOut.withLock {
             if (auth.state.value !is AuthState.Authed) return
+            enrollOffer.close()      // no offer or Turn on while the sign-out runs
             if (station.credentials() == null) issueStationKey()
             logout()
         }
@@ -625,10 +627,11 @@ class AppContainer(
         }
     }
 
-    /** A Time Clock station's sign-out with nobody left to decide: its key fetched first when
-     *  missing (one that can't be had keeps nobody signed in: Welcome waits for its key), then
-     *  [logout], which throws when it fails. Run under [stationSignOut]. */
+    /** A Time Clock station's sign-out with nobody left to decide: the fingerprint offer closed,
+     *  its key fetched first when missing (one that can't be had keeps nobody signed in: Welcome
+     *  waits for its key), then [logout], which throws when it fails. Run under [stationSignOut]. */
     private suspend fun signOutAtStation() {
+        enrollOffer.close()          // no offer or Turn on while the sign-out runs
         try {
             if (station.credentials() == null) issueStationKey()
         } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Welcome waits for its key */ }

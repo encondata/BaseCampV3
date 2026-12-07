@@ -30,6 +30,7 @@ import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.KioskMove
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.data.FakeKioskApi
+import com.serversherpa.kiosk.data.auth.AuthState
 import com.serversherpa.kiosk.data.auth.BIOMETRIC_ENROLL_FAILED_MESSAGE
 import com.serversherpa.kiosk.data.auth.BIOMETRIC_UNSUPPORTED_MESSAGE
 import com.serversherpa.kiosk.data.auth.BiometricPrompter
@@ -93,9 +94,18 @@ class EnrollOfferSheetTest {
 
     private class Phone(val c: AppContainer, val api: FakeKioskApi, val keys: FakeBiometricKeys, val store: FlakyStore)
 
+    /** Holds the sign-out call open until [release] completes, so a test can act while it runs. */
+    private class HeldSignOutApi : FakeKioskApi() {
+        val release = CompletableDeferred<Unit>()
+        override suspend fun signOut(serial: String) { super.signOut(serial); release.await() }
+    }
+
     /** Tina's own phone, signed out, with a fingerprint set up in Android: the server will let her enroll. */
-    private fun personalPhone(readiness: BiometricReadiness = BiometricReadiness.READY): Phone {
-        val api = FakeKioskApi().apply {
+    private fun personalPhone(
+        readiness: BiometricReadiness = BiometricReadiness.READY,
+        fakeApi: FakeKioskApi = FakeKioskApi(),
+    ): Phone {
+        val api = fakeApi.apply {
             loginResult = { fakeSession() }
             moveLoginResult = { fakeSession(kioskMove = KioskMove("m1", "Dallas Move")) }
         }
@@ -279,6 +289,97 @@ class EnrollOfferSheetTest {
         assertEquals(1, prompter.calls)
         assertTrue(p.keys.hasKey)
         waitGone(ENROLL_OFFER_TEXT)
+    }
+
+    /** A Time Clock station with its key, its assigned person signed in by password from the gear. */
+    private fun stationSignedIn(api: FakeKioskApi): Phone {
+        val p = personalPhone(fakeApi = api)
+        runBlocking {
+            p.c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            p.c.stationKeys.put("k1", "http://127.0.0.1:1")                // the test container's API
+            p.c.auth.login("tina@example.com", "pw")
+        }
+        return p
+    }
+
+    /** A station's two sign-outs: the Time Clock tile and the 5-minute return. */
+    private val stationSignOuts: List<Pair<String, suspend (AppContainer) -> Unit>> = listOf(
+        "the Time Clock tile" to { c -> c.startTimeclock() },
+        "the 5-minute return" to { c -> c.returnStationToTimeclock() },
+    )
+
+    @Test fun aStationSignOutClosesAnOpenOfferAsItStarts() {
+        for ((name, signOut) in stationSignOuts) {
+            val api = HeldSignOutApi()
+            val p = stationSignedIn(api)
+            val prompter = FakePrompter()
+            p.c.enrollOffer.afterPasswordSignIn()
+            compose.waitUntilIdlingMain { p.c.enrollOffer.state.value != null }
+            val out = p.c.scope.async { signOut(p.c) }
+            compose.waitUntilIdlingMain { "signOut" in api.calls }          // under way, still signed in
+            assertTrue(name, p.c.auth.state.value is AuthState.Authed)
+            assertNull(name, p.c.enrollOffer.state.value)
+            p.c.enrollOffer.turnOn(prompter)                               // a Turn on tap that lands now
+            api.release.complete(Unit)
+            compose.waitUntilIdlingMain { out.isCompleted }
+            runBlocking { out.await() }
+            assertEquals(name, AuthState.Anon, p.c.auth.state.value)
+            assertNull(name, p.c.enrollOffer.state.value)
+            assertEquals(name, 0, prompter.calls)
+            assertFalse(name, "bioEnroll" in api.calls)
+            assertFalse(name, p.keys.hasKey)
+            assertNull(name, runBlocking { p.c.prefs.biometric.first() })
+        }
+    }
+
+    @Test fun noLateOfferWhileAStationSignsOut() {
+        for ((name, signOut) in stationSignOuts) {
+            val api = HeldSignOutApi()
+            val answer = CompletableDeferred<String>()
+            api.bioEnrollChallengeResult = { answer.await() }
+            val p = stationSignedIn(api)
+            p.c.enrollOffer.afterPasswordSignIn()
+            compose.waitUntilIdlingMain { "bioEnrollChallenge" in api.calls }
+            val deciding = p.c.enrollOffer.decidingJob!!                     // captured before the sign-out forgets it
+            val out = p.c.scope.async { signOut(p.c) }
+            compose.waitUntilIdlingMain { "signOut" in api.calls }          // under way, still signed in
+            answer.complete("nonce-1")                                     // the server's yes lands now
+            compose.waitUntilIdlingMain { deciding.isCompleted }
+            assertTrue(name, p.c.auth.state.value is AuthState.Authed)
+            assertNull(name, p.c.enrollOffer.state.value)
+            api.release.complete(Unit)
+            compose.waitUntilIdlingMain { out.isCompleted }
+            runBlocking { out.await() }
+            assertEquals(name, AuthState.Anon, p.c.auth.state.value)
+            assertNull(name, p.c.enrollOffer.state.value)
+        }
+    }
+
+    @Test fun aStationSignOutStopsATurnOnUnderWay() {
+        for ((name, signOut) in stationSignOuts) {
+            val api = HeldSignOutApi()
+            val p = stationSignedIn(api)
+            val held = CompletableDeferred<Unit>()
+            val prompter = FakePrompter { held.await(); it }                // the prompt stays up
+            p.c.enrollOffer.afterPasswordSignIn()
+            compose.waitUntilIdlingMain { p.c.enrollOffer.state.value != null }
+            p.c.enrollOffer.turnOn(prompter)
+            compose.waitUntilIdlingMain { prompter.calls == 1 }
+            assertTrue(name, p.keys.hasKey)                                // made, not yet proven or sent
+            val out = p.c.scope.async { signOut(p.c) }
+            api.release.complete(Unit)
+            compose.waitUntilIdlingMain { out.isCompleted }
+            runBlocking { out.await() }
+            compose.waitUntilIdlingMain { !p.keys.hasKey }                 // Turn on stopped, its key dropped
+            held.complete(Unit)
+            // A barrier: Forget waits for any enroll still holding BiometricSignIn's lock to end.
+            val barrier = p.c.scope.async(Dispatchers.IO) { p.c.biometric.forget(signedIn = false) }
+            compose.waitUntilIdlingMain { barrier.isCompleted }
+            assertEquals(name, AuthState.Anon, p.c.auth.state.value)
+            assertNull(name, p.c.enrollOffer.state.value)
+            assertFalse(name, "bioEnroll" in api.calls)                    // nothing half-made on the server
+            assertNull(name, runBlocking { p.c.prefs.biometric.first() })
+        }
     }
 
     @Test fun aLabelStationNeverOffers() {
