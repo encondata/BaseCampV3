@@ -25,7 +25,8 @@ const val STATION_RETRY_MS = 60_000L
 /**
  * A Time Clock station with nobody signed in (StationRoot.tsx): the guided flow in STATION mode
  * on the station key, resting on Welcome. The people list is read through the station route into
- * the local copy when it starts and on every return to Welcome (the flow's own start-step reload).
+ * the local copy when it starts, on every return to Welcome (the flow's own start-step reload) and
+ * after a card, code or name that finds nobody.
  * The gear on Welcome goes to sign-in.
  *
  * Welcome takes nobody while the station is paused (403 `kiosk_not_registered`: the key is kept)

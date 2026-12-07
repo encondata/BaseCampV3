@@ -848,8 +848,8 @@ class RolodexViewModelTest {
         assertEquals(owners, vm.state.value.badgeOwners)
     }
 
-    /** The server's list is never copied: opening workers it has leaves the people table (the move sync's) and the list cache as they were. */
-    @Test fun theServerListNeverFillsThePeopleTable() = runTest {
+    /** The server's list is never copied into the people table (the move sync's): opening a worker the phone has no row for adds no row and leaves the table and the list cache as they were. (A row the phone has gets only its missing badge: [openingAWorkerOnThePhoneFillsOnlyWhatItLacks].) */
+    @Test fun theServerListIsNeverCopiedIntoThePeopleTable() = runTest {
         val db = newDb()
         db.people().insertAll(listOf(person("p-carter", "Ben Carter", "c-9")))
         val api = onlineApi().apply { people = { serverPeople } }

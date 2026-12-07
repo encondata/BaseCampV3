@@ -18,6 +18,8 @@ import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.model.KioskPeopleSync
 import com.serversherpa.kiosk.core.model.KioskPersonRow
+import com.serversherpa.kiosk.core.model.KioskTimeclockPerson
+import com.serversherpa.kiosk.core.model.KioskTimeclockStatus
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.db.PersonEntity
 import com.serversherpa.kiosk.input.nfc.CardContent
@@ -57,11 +59,17 @@ class TimeclockScreenTest {
     }
 
     /** The tile has no Welcome: Home › Timeclock opens on Enter Your Name, a card is taken there,
-     *  No, search again comes back there, and Back there goes Home. */
+     *  No, search again comes back there, and Back there goes Home. The tile reads the server's
+     *  people list: a worker only the server has (added since the last sync) is found by card. */
     @Test fun theTileOpensOnEnterYourNameTakesACardThereAndBackGoesHome() {
         val nfc = FakeNfcCards(NfcState.ON)
         val ann = KioskPersonRow("p-abbott", "Ann Abbott", is_worker = true, badge_uid = "b-1")
-        c = testContainer(api = FakeKioskApi().apply { people = { KioskPeopleSync("now", listOf(ann)) } }, nfc = nfc)
+        val ben = KioskPersonRow("p-brown", "Ben Brown", is_worker = true, badge_uid = "b-2")
+        val api = FakeKioskApi().apply {
+            people = { KioskPeopleSync("now", listOf(ann, ben)) }
+            statusResult = { id -> KioskTimeclockStatus(KioskTimeclockPerson(id, if (id == "p-brown") "Ben Brown" else "Ann Abbott"), false) }
+        }
+        c = testContainer(api = api, nfc = nfc)
         runBlocking {
             c.db.people().insertAll(listOf(
                 PersonEntity("p-abbott", "Ann Abbott", null, null, null, rfidTag = null, isWorker = true, hasAccount = false, badgeUid = "b-1"),
@@ -85,7 +93,21 @@ class TimeclockScreenTest {
         assertEquals(0, count("Scan Your QR Code"))
         assertTrue("reader mode is on while the tile shows", nfc.reading)
 
-        // The people are read (the phone's list, then the server's): typing lists worker A.
+        // The phone's list (Ann) is searchable at once; the server's list, read as the tile opens,
+        // replaces it and brings Ben, whom the phone's table lacked.
+        compose.onNodeWithTag("tc-search-text").performTextInput("Ben")
+        compose.waitUntil(5_000) { count("Ben Brown") > 0 }
+        nfc.tap(FakeNfcCard(content = CardContent.Text("b-2")))
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitUntil(5_000) { count("Is this you?") > 0 }
+        assertTrue("Is this you? names Ben", count("Ben Brown") > 0)
+        assertTrue("the tile read the server's list", "syncPeople" in api.calls)
+        assertEquals("b-2", runBlocking { c.db.people().get("p-brown") }?.badgeUid)
+        compose.onNodeWithText("No, search again").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Enter Your Name").assertIsDisplayed()
+
+        // Typing lists worker A, who was on the phone all along.
         compose.onNodeWithTag("tc-search-text").performTextInput("Ann")
         compose.waitUntil(5_000) { count("Ann Abbott") > 0 }
 

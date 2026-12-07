@@ -126,7 +126,7 @@ class TimeclockFlowViewModelTest {
         assertEquals(TcStep.NAME, r.step)
         assertEquals(notFound, r.ui.shownMessage)
         assertEquals(hslToArgb(DEFAULT_APPEARANCE.notFoundScan), r.flash.state.value?.argb)
-        assertEquals(listOf("people"), r.backend.calls)      // no status read for a code nobody owns
+        assertTrue(r.backend.calls.none { it.startsWith("status:") })    // no status read for a code nobody owns
         advanceTimeBy(MESSAGE_MS - 1); runCurrent()
         assertEquals(notFound, r.ui.shownMessage)
         advanceTimeBy(2); runCurrent()
@@ -186,10 +186,13 @@ class TimeclockFlowViewModelTest {
         assertEquals("Can't load the people list. Try again shortly.", r.ui.shownMessage)
     }
 
-    @Test fun aKioskReloadsThePeopleWhenASyncFinishes() = runTest {
+    /** A station's reloads (a paused retry, a key that arrives) read the server, even when the
+     *  backend has a saved list it could show instead. */
+    @Test fun aStationReloadReadsTheServerEvenWithASavedList() = runTest {
         val reloads = MutableSharedFlow<Unit>()
-        val backend = FakeTcBackend()
-        val r = rig(backend = backend, reloads = reloads)
+        val backend = FakeTcBackend().apply { savedResult = { listOf(ANN, BEN) } }
+        val r = rig(mode = TcMode.STATION, backend = backend, reloads = reloads)
+        assertEquals(1, backend.calls.count { it == "people" })
         backend.peopleResult = { listOf(JIMMY) }
         reloads.emit(Unit); runCurrent()
         assertEquals(2, backend.calls.count { it == "people" })
@@ -238,7 +241,8 @@ class TimeclockFlowViewModelTest {
         assertEquals(1, idleBackend.calls.count { it == "people" })
     }
 
-    /** Two overlapping reads: the first is cancelled, and the second's list is the one in use. */
+    /** Two overlapping reads (a station's first read still waiting when its key arrives): the first
+     *  is cancelled, and the second's list is the one in use. */
     @Test fun aNewReadCancelsTheOneBeforeIt() = runTest {
         val reloads = MutableSharedFlow<Unit>()
         val first = CompletableDeferred<List<KioskPersonRow>>()
@@ -246,7 +250,7 @@ class TimeclockFlowViewModelTest {
         val backend = FakeTcBackend().apply {
             peopleResult = { try { first.await() } catch (e: CancellationException) { cancelled = true; throw e } }
         }
-        val r = rig(backend = backend, reloads = reloads)
+        val r = rig(mode = TcMode.STATION, backend = backend, reloads = reloads)
         backend.peopleResult = { listOf(ANN, BEN) }
         reloads.emit(Unit)
         runCurrent()
@@ -284,6 +288,29 @@ class TimeclockFlowViewModelTest {
         assertEquals(listOf("p-ann"), slow.ui.results.map { it.id })
     }
 
+    /** An empty saved list (a fresh setup, Clear local data) isn't shown while the server read
+     *  waits: no "No people" notice flashes up before the server answers. */
+    @Test fun anEmptySavedListIsNotShownWhileTheServerReadWaits() = runTest {
+        val server = CompletableDeferred<List<KioskPersonRow>>()
+        val r = rig(backend = FakeTcBackend().apply { savedResult = { emptyList() }; peopleResult = { server.await() } })
+        assertNull(r.ui.rosterSize)
+        assertNull(r.ui.shownMessage)
+        server.complete(listOf(ANN)); runCurrent()
+        assertEquals(1, r.ui.rosterSize)
+        assertNull(r.ui.shownMessage)
+    }
+
+    /** A first read that times out on a kiosk whose saved list is empty shows that list, "No
+     *  people", as a read that fails at once does: not "Can't load the people list". */
+    @Test fun aFirstReadThatTimesOutShowsAnEmptySavedListAsNoPeople() = runTest {
+        val r = rig(backend = FakeTcBackend().apply { savedResult = { emptyList() }; peopleResult = { awaitCancellation() } })
+        assertNull(r.ui.rosterSize)
+        advanceTimeBy(READ_TIMEOUT_MS + 1); runCurrent()
+        assertEquals(0, r.ui.rosterSize)
+        assertFalse(r.ui.peopleFailed)
+        assertEquals("No people on this kiosk. Sync from Kiosk Setup.", r.ui.shownMessage)
+    }
+
     /** A worker added on the server while the tile is open (its start is Enter Your Name): their
      *  card is found once the flow is back at the start. */
     @Test fun aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToEnterYourName() = runTest {
@@ -299,6 +326,64 @@ class TimeclockFlowViewModelTest {
         r.vm.onCard("B-BEN"); runCurrent()
         assertEquals(TcStep.CONFIRM, r.step)
         assertEquals("p-ben", r.ui.flow.status?.person?.id)
+    }
+
+    /** A tile resting on Enter Your Name: a card nobody has is not found, and the people are read
+     *  again, so a worker added in the portal since the last read is found on the next tap. */
+    @Test fun aMissOnTheTileReadsThePeopleSoTheNextTapFindsAWorkerAddedSince() = runTest {
+        val backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { listOf(ANN) } }
+        val r = rig(backend = backend)
+        assertEquals(1, backend.calls.count { it == "people" })
+        backend.peopleResult = { listOf(ANN, BEN) }           // added in the portal
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(notFound, r.ui.message)                  // this tap still misses
+        assertEquals(TcStep.NAME, r.step)
+        assertEquals(2, backend.calls.count { it == "people" })
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        assertEquals("p-ben", r.ui.flow.status?.person?.id)
+    }
+
+    /** A station resting on Welcome: the same for a card, and for a name that finds nobody on
+     *  Enter Your Name (not the station's start, so no return reads there). */
+    @Test fun aMissOnAStationReadsThePeopleSoTheNextTryFindsAWorkerAddedSince() = runTest {
+        val backend = FakeTcBackend()
+        val r = rig(mode = TcMode.STATION, backend = backend)
+        backend.peopleResult = { listOf(JIMMY, TINA, BEN) }
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(notFound, r.ui.message)
+        assertEquals(TcStep.WELCOME, r.step)
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        assertEquals("p-ben", r.ui.flow.status?.person?.id)
+
+        val names = FakeTcBackend()
+        val s = rig(mode = TcMode.STATION, backend = names)
+        s.vm.enterName(); runCurrent()
+        names.peopleResult = { listOf(JIMMY, TINA, BEN) }
+        s.vm.onType("Ben"); s.vm.onSearch(); runCurrent()
+        assertEquals("No one matches that name.", s.ui.shownMessage)
+        assertEquals(TcStep.NAME, s.step)
+        assertEquals(2, names.calls.count { it == "people" })
+        assertEquals(listOf("p-ben"), s.ui.results.map { it.id })     // the box's text now lists them
+    }
+
+    /** A miss while a read is on its way doesn't start another one. */
+    @Test fun aMissWhileAReadIsOnItsWayLeavesThatRead() = runTest {
+        val server = CompletableDeferred<List<KioskPersonRow>>()
+        var cancelled = false
+        val backend = FakeTcBackend().apply {
+            savedResult = { listOf(ANN) }
+            peopleResult = { try { server.await() } catch (e: CancellationException) { cancelled = true; throw e } }
+        }
+        val r = rig(backend = backend)
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(notFound, r.ui.message)
+        assertEquals(1, backend.calls.count { it == "people" })
+        assertFalse(cancelled)
+        server.complete(listOf(ANN, BEN)); runCurrent()
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
     }
 
     // ---- NFC card taps ----
@@ -323,7 +408,7 @@ class TimeclockFlowViewModelTest {
         r.vm.onCard("nobody"); runCurrent()
         assertEquals(TcStep.NAME, r.step)
         assertEquals(notFound, r.ui.message)
-        assertEquals(listOf("people"), r.backend.calls)       // no status read for a card nobody owns
+        assertTrue(r.backend.calls.none { it.startsWith("status:") })    // no status read for a card nobody owns
     }
 
     @Test fun aCardWithNoBadgeIsNotFound() = runTest {

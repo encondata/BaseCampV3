@@ -53,8 +53,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 interface TcBackend {
     suspend fun people(): List<KioskPersonRow>
-    /** The list already on the phone, to search while [people] is on its way; null when there
-     *  is none to show. */
+    /** The list already on the phone, to search while [people] is on its way (an empty one only
+     *  once that read fails); null when there is none to show. */
     suspend fun savedPeople(): List<KioskPersonRow>? = null
     suspend fun status(personId: String): KioskTimeclockStatus
     suspend fun clockIn(personId: String): KioskTimeclockStatus
@@ -159,8 +159,9 @@ class TimeclockFlowViewModel(
     private val flash: FlashController,
     private val sound: SoundPlayer?,
     appearance: Flow<Appearance>,
-    /** Emits when the people list should be read again: KIOSK when a sync finishes, STATION
-     *  while paused (a retry) or when a missing key arrives. */
+    /** Emits when the people list should be read again. KIOSK: a sync finished or its data was
+     *  cleared, so the saved table is re-read. STATION: paused (a retry) or a missing key
+     *  arrived, so the server is read. */
     peopleReloads: Flow<Unit> = emptyFlow(),
     scopeOverride: CoroutineScope? = null,
 ) : ViewModel() {
@@ -185,7 +186,9 @@ class TimeclockFlowViewModel(
     init {
         scope.launch { appearance.collect { look = it } }
         loadPeople()
-        scope.launch { peopleReloads.collect { loadPeople(fromServer = false) } }
+        // A station's reloads are server reads by their nature (a retry, a key that arrives); a
+        // kiosk's follow a sync, whose table is the one to show.
+        scope.launch { peopleReloads.collect { loadPeople(fromServer = mode == TcMode.STATION) } }
     }
 
     // ---- the reducer ----
@@ -208,8 +211,9 @@ class TimeclockFlowViewModel(
             else -> {}
         }
         val start = startStep(mode)
-        // Back at the start: read the people again, so a station running all day, or a kiosk's
-        // tile left open, picks up new hires.
+        // Back at the start: read the people again, so a station running all day, and a tile that
+        // comes back to Enter Your Name, pick up new hires. One resting there reads them again when
+        // a card, code or name finds nobody ([notFound]).
         if (next == start && prev != start && !exiting) loadPeople()
         val idle = next != start && next != TcStep.DONE
         if (!idle) { idleJob?.cancel(); idleJob = null } else if (idleJob == null) startIdle()
@@ -229,17 +233,19 @@ class TimeclockFlowViewModel(
         val mine = ++peopleRead
         peopleJob?.cancel()
         peopleJob = scope.launch {
+            var saved: List<KioskPersonRow>? = null
             var savedShown = false
             try {
                 if (!fromServer) {
-                    val saved = backend.savedPeople()
+                    val table = backend.savedPeople()
                     if (mine != peopleRead) return@launch
-                    if (saved != null) { usePeople(saved); return@launch }
+                    if (table != null) { usePeople(table); return@launch }
                 }
                 // Nothing to search yet: the list already on the phone goes in at once, and the
-                // read below replaces it. If that read then fails, the saved list stays, with no error.
+                // read below replaces it. If that read then fails, the saved list stays, with no
+                // error. An empty one waits for the read, so no "No people" flashes up first.
                 if (index == null) {
-                    val saved = backend.savedPeople()
+                    saved = backend.savedPeople()
                     if (mine != peopleRead) return@launch
                     if (!saved.isNullOrEmpty()) { usePeople(saved); savedShown = true }
                 }
@@ -248,7 +254,12 @@ class TimeclockFlowViewModel(
                 usePeople(people)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                if (mine == peopleRead && !savedShown) _state.update { it.copy(peopleFailed = true) }
+                if (mine != peopleRead || savedShown) return@launch
+                // A saved list not shown yet (an empty one) is shown now, as a read that fails at
+                // once shows it. Only a backend with none (a station), or a saved table that
+                // couldn't be read, says the list didn't load.
+                val table = saved
+                if (table != null) usePeople(table) else _state.update { it.copy(peopleFailed = true) }
             }
         }
     }
@@ -345,10 +356,13 @@ class TimeclockFlowViewModel(
         identify(person)
     }
 
+    /** Nobody matched: the not-found flash, sound and [text]. The people are read again too (unless
+     *  a read is on its way), so the next try finds a worker added since the last read. */
     private fun notFound(text: String, clear: Boolean) {
         bad()
         if (clear) setQuery("")
         showMessage(text)
+        if (peopleJob?.isActive != true) loadPeople()
     }
 
     private fun identify(person: PersonEntity) {
