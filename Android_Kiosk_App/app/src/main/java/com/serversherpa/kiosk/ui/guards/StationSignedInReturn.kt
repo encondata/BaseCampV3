@@ -33,11 +33,11 @@ const val STATION_SIGNED_IN_RETURN_MS = 300_000L
 /**
  * While someone is signed in on a Time Clock station, [STATION_SIGNED_IN_RETURN_MS] with no
  * touch ([lastTouch]), no key or typed text (the container's `lastInput`: MainActivity notes every
- * key, focused or not; text fields note each change through [LocalStationActivity]), no scan and
- * no RFID burst signs them out and leaves the station on Welcome, as the Time Clock tile does.
- * Nothing is shown first. Touches inside a pop-up window aren't seen, as with the display's idle
- * timer. Signed out, or on any other kiosk, it does nothing ([StationIdleReturn] covers a
- * signed-out station's pages).
+ * key, focused or not; text fields note each change through [LocalStationActivity], and the Write
+ * NFC card dialog each card, button press and Back), no scan and no RFID burst signs them out and leaves
+ * the station on Welcome, as the Time Clock tile does. Nothing is shown first. Other touches
+ * inside a pop-up window aren't seen, as with the display's idle timer. Signed out, or on any
+ * other kiosk, it does nothing ([StationIdleReturn] covers a signed-out station's pages).
  *
  * The 5 minutes are real time, the screen off included: a station's screen goes off at the
  * system's timeout and the phone sleeps, and a `delay` stands still while it does. So the count
@@ -137,8 +137,9 @@ class StationSignedInCount {
     /** The session counted, by identity: each sign-in is a new [AuthState.Authed]. */
     private var session: AuthState.Authed? = null
     private val _stamp = MutableStateFlow(Long.MIN_VALUE)
-    /** The last sign-in, touch, scan or RFID burst. Keys and typed text are the container's own
-     *  stamp (`lastInput`), read beside it by [lastActivity]. */
+    /** The last sign-in, touch, scan or RFID burst. Keys and [LocalStationActivity]'s calls (typed
+     *  text, the Write NFC card dialog) are the container's own stamp (`lastInput`), read beside it
+     *  by [lastActivity]. */
     val stamp: StateFlow<Long> = _stamp.asStateFlow()
     /** The latest activity a return has left from: one return per stretch of quiet. */
     private var returnedFrom = Long.MIN_VALUE
@@ -162,7 +163,8 @@ class StationSignedInCount {
     /** Whether [state] is the session being counted. */
     fun counts(state: AuthState): Boolean = state is AuthState.Authed && state === session
 
-    /** The last activity of any kind: [stamp], or [input] (a key or typed text) when later. */
+    /** The last activity of any kind: [stamp], or [input] (a key or a [LocalStationActivity] call)
+     *  when later. */
     fun lastActivity(input: Long): Long = maxOf(_stamp.value, input)
 
     /** Claims the return for the quiet that started at [from]; false when one already left from

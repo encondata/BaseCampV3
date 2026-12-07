@@ -104,6 +104,11 @@ shown, and if the server can't be reached the session is dropped on the phone. S
 restart during use at a station signs the person out, the safe way round; keeping it would mean
 storing the count across restarts on the wall clock.
 
+NFC cards count too (amended 2026-12-07): in the Rolodex's Write NFC card dialog, a card held to
+the phone, a press of the dialog's buttons and Back restart the 5 minutes. The dialog is its own window,
+so the station never sees a touch on it, and its cards go straight to the card writer rather than
+through the scan path: the dialog notes both itself.
+
 ### 4. The portal's device page tells the truth
 
 Today the portal's kiosk device page treats every station as "Shared station" that can't be a

@@ -3,6 +3,7 @@ package com.serversherpa.kiosk.ui.guards
 import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,7 +11,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -26,8 +31,10 @@ import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.STATION_RETURN_LOG_TAG
 import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskPeopleSync
 import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
+import com.serversherpa.kiosk.core.model.RolodexList
 import com.serversherpa.kiosk.core.rfid.TriggerEvent
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
@@ -39,9 +46,16 @@ import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.input.ScanEvent
 import com.serversherpa.kiosk.input.ScanSource
+import com.serversherpa.kiosk.input.nfc.FakeNfcCard
+import com.serversherpa.kiosk.input.nfc.FakeNfcCards
+import com.serversherpa.kiosk.input.nfc.NfcCards
+import com.serversherpa.kiosk.input.nfc.NfcState
 import com.serversherpa.kiosk.input.rfid.FakeRfidReader
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.KioskApp
+import com.serversherpa.kiosk.ui.screens.rolodex.ROLODEX_OPTIONS
+import com.serversherpa.kiosk.ui.screens.rolodex.rolodexDetail
+import com.serversherpa.kiosk.ui.screens.rolodex.rolodexRow
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.KEY_MISSING_TEXT
 import com.serversherpa.kiosk.useApi
 import com.serversherpa.kiosk.waitUntilIdlingMain
@@ -64,20 +78,22 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.IOException
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
- * A signed-in Time Clock station through [KioskApp]: 5 minutes with no touch, key, typing, scan or
- * RFID burst signs the person out and lands on Welcome, from any screen, even when the station key
- * can't be had, and the minutes with the screen off count. The return runs one at a time with the
- * Time Clock tile, holds touches while it signs out, and tries again when signing out fails. The
- * count outlives the app's composition, and a launch after the process ended never adopts a
- * station's session. A regular kiosk, and a signed-out station, are left alone.
+ * A signed-in Time Clock station through [KioskApp]: 5 minutes with no touch, key, typing, scan,
+ * RFID burst or NFC card signs the person out and lands on Welcome, from any screen, even when the
+ * station key can't be had, and the minutes with the screen off count. The return runs one at a
+ * time with the Time Clock tile, holds touches while it signs out, and tries again when signing out
+ * fails. The count outlives the app's composition, and a launch after the process ended never
+ * adopts a station's session. A regular kiosk, and a signed-out station, are left alone.
  *
  * Two clocks: the effects' `delay` runs on [compose]'s mainClock, and the 5 minutes are counted on
  * `SystemClock.elapsedRealtime`, which Robolectric moves only when told. [awake] moves both, as
@@ -128,14 +144,15 @@ class StationSignedInReturnTest {
     private var shown by mutableStateOf(true)
 
     /** A kiosk with its setup complete (a Time Clock station unless [stationType] says otherwise),
-     *  its key [key] stored, and an admin signed in unless [signedIn] is false. */
+     *  its key [key] stored, and an admin signed in unless [signedIn] is false. The phone's NFC is
+     *  [nfc] (none unless told otherwise). */
     private fun kiosk(
         stationType: String? = TIMECLOCK_STATION, key: String? = "k1", signedIn: Boolean = true,
-        api: FakeKioskApi = FakeKioskApi(),
+        api: FakeKioskApi = FakeKioskApi(), nfc: NfcCards = FakeNfcCards(),
     ) {
         this.api = api
         val st = FakeStationApi().apply { peopleResult = { listOf(tina) } }
-        c = testContainer(api = api, stationApi = st)
+        c = testContainer(api = api, stationApi = st, nfc = nfc)
         runBlocking {
             c.identity.get()
             c.prefs.setSetupSelection(KioskSetupSelection(siteId = "s1", siteName = "Dock 4", siteRole = "other", stationType = stationType))
@@ -194,6 +211,9 @@ class StationSignedInReturnTest {
     private fun waitForText(text: String) =
         compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
+    private fun waitForGone(tag: String) =
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty() }
+
     /** Signed in at the station, on Home. */
     private fun waitForHome() { waitForTag("tile-SETTINGS"); compose.waitForIdle() }
 
@@ -243,6 +263,24 @@ class StationSignedInReturnTest {
                 compose.activity.dispatchKeyEvent(key)
             }
         }
+        compose.waitForIdle()
+    }
+
+    /** From Home: Tina's Rolodex page, then its Write NFC card dialog, with reader mode on. Her
+     *  badge comes from the server's people list. */
+    private fun openWriteNfcCard(nfc: FakeNfcCards) {
+        val row = rolodexRow(tina.id, "Tina", "Turner")
+        api.rolodexWorkersResult = { RolodexList("now", listOf(row)) }
+        api.rolodexOptionsResult = { ROLODEX_OPTIONS }
+        api.rolodexWorkerResult = { rolodexDetail(row) }
+        api.people = { KioskPeopleSync("now", listOf(tina)) }
+        compose.onNodeWithTag("tile-ROLODEX").performClick()
+        waitForTag("rolodex-row-${tina.id}")
+        compose.onNodeWithTag("rolodex-row-${tina.id}").performClick()
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithTag("worker-nfc").assertIsEnabled() }.isSuccess }
+        compose.onNodeWithTag("worker-nfc").performClick()
+        waitForTag("nfc-write-dialog")
+        compose.waitUntilIdlingMain { nfc.reading }
         compose.waitForIdle()
     }
 
@@ -333,6 +371,45 @@ class StationSignedInReturnTest {
         restartsTheCount {
             compose.onNodeWithTag("rolodex-search").performTextInput("Tina")
             compose.waitForIdle()
+        }
+    }
+
+    /** The Write NFC card dialog takes cards straight from the NFC thread, never through the scan
+     *  bus: a card held to the phone there counts. */
+    @Test fun aCardInTheWriteNfcCardDialogRestartsTheCount() {
+        val nfc = FakeNfcCards(NfcState.ON)
+        kiosk(nfc = nfc)
+        waitForHome()
+        openWriteNfcCard(nfc)
+        restartsTheCount {
+            val card = FakeNfcCard()
+            thread { nfc.tap(card) }.join()                                    // off the main thread, as the NFC thread hands it in
+            compose.waitForIdle()
+            assertEquals(1, card.written.size)
+        }
+    }
+
+    /** The dialog is its own window, so the root never sees a touch on its buttons: they count. */
+    @Test fun aButtonInTheWriteNfcCardDialogRestartsTheCount() {
+        val nfc = FakeNfcCards(NfcState.ON)
+        kiosk(nfc = nfc)
+        waitForHome()
+        openWriteNfcCard(nfc)
+        restartsTheCount {
+            compose.onNode(hasText("Cancel") and hasAnyAncestor(hasTestTag("nfc-write-dialog"))).performClick()
+            waitForGone("nfc-write-dialog")
+        }
+    }
+
+    /** Back closes the dialog from its own window, which MainActivity never sees: it counts. */
+    @Test fun backInTheWriteNfcCardDialogRestartsTheCount() {
+        val nfc = FakeNfcCards(NfcState.ON)
+        kiosk(nfc = nfc)
+        waitForHome()
+        openWriteNfcCard(nfc)
+        restartsTheCount {
+            compose.runOnUiThread { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+            waitForGone("nfc-write-dialog")
         }
     }
 

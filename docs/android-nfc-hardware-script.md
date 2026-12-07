@@ -1,6 +1,6 @@
 # Android kiosk: NFC badge cards hardware script
 
-Run with Jimmy on his Pixel, on branch `android-nfc-timeclock`. One row per step: mark Pass or Fail, and write what was seen in Notes.
+Run with Jimmy on his Pixel, on `main` (`android-nfc-timeclock` and `android-station-escape` are both merged). One row per step: mark Pass or Fail, and write what was seen in Notes.
 
 Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-timeclock-design.md`, and its "Revision: last-minute workers" (Block 7). Text in "quotes" is screen text copied exactly from the app. `<A>` and `<B>` are the display names of the two test workers.
 
@@ -54,7 +54,7 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 17 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the app's not-found sound and "We couldn't find that code.". No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. |  | |
 | 18 | On Welcome, tap "Enter Your Name", then tap card 1. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the station a card is taken on Welcome and on Enter Your Name only. |
 
-If the Pixel was the station: on Welcome tap the gear and sign in with the admin and developer login (Before you start), then Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, and sync the people list ("Sync now" or "Sync again"). Stay signed in with it. A station's Home has no Rolodex, Timeclock tile or Scanning, which blocks 4 to 7 need.
+If the Pixel was the station: on Welcome tap the gear and sign in with the admin and developer login (Before you start), then Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, and sync the people list ("Sync now" or "Sync again"). Stay signed in with it. A station's Home has no Timeclock tile and its Scanning is grayed, which blocks 4 to 7 need (the Rolodex is there for admins).
 
 ## Block 4. Overwriting a card
 

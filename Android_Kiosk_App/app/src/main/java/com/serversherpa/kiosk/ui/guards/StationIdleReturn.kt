@@ -26,9 +26,11 @@ import kotlinx.coroutines.delay
 const val TIMECLOCK_RETURN_MS = 60_000L
 
 /** Counts as activity for a Time Clock station's returns: text fields call it on every change,
- *  since typing on the system keyboard sends no touch or key the app's window sees. KioskApp
- *  points it at the signed-in return's count (AppContainer.noteTyping); on [StationIdleReturn]'s
- *  pages it restarts that page's count, then passes it on. A no-op outside KioskApp. */
+ *  since typing on the system keyboard sends no touch or key the app's window sees, and the Write
+ *  NFC card dialog on each card, button press and Back (its own window, and its cards skip the
+ *  scan bus). Called on the main thread: it may write Compose state. KioskApp points it at the
+ *  signed-in return's count (AppContainer.noteTyping); on [StationIdleReturn]'s pages it restarts
+ *  that page's count, then passes it on. A no-op outside KioskApp. */
 val LocalStationActivity = staticCompositionLocalOf<() -> Unit> { {} }
 
 /**

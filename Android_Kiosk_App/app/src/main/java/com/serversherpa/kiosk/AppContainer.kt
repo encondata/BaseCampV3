@@ -282,7 +282,8 @@ class AppContainer(
      *  on elapsedRealtime: a signed-in Time Clock station's return counts both. MainActivity notes
      *  every key ([noteKey]) before passing it on, whether or not anything has focus; the text
      *  fields note each change ([noteTyping], through LocalStationActivity), since the system
-     *  keyboard sends no key the window sees. */
+     *  keyboard sends no key the window sees, and the Write NFC card dialog notes each card, button
+     *  and Back the same way. */
     val lastInput: StateFlow<Long> = _lastInput.asStateFlow()
 
     /** A key down counts for [lastInput]. Reads the key only: never consumes or changes it. */
@@ -290,7 +291,8 @@ class AppContainer(
         if (event.action == KeyEvent.ACTION_DOWN) _lastInput.value = SystemClock.elapsedRealtime()
     }
 
-    /** A change typed into a text field counts for [lastInput]. */
+    /** A call to LocalStationActivity counts for [lastInput]: a change typed into a text field,
+     *  a card, button or Back in the Write NFC card dialog, and the other places that call it. */
     fun noteTyping() { _lastInput.value = SystemClock.elapsedRealtime() }
 
     /** A signed-in Time Clock station's 5-minute count (StationSignedInReturn), here so it
