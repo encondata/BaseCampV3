@@ -250,7 +250,7 @@ class EnrollOfferSheetTest {
         assertFalse("bioEnrollChallenge" in p.api.calls)
     }
 
-    @Test fun noOfferAfterAMovePasswordOrOnATimeClockStation() {
+    @Test fun noOfferAfterAMovePassword() {
         val p = personalPhone()
         showApp(p, FakePrompter())
         compose.onNodeWithText("Move password").performScrollTo().performClick()
@@ -260,11 +260,34 @@ class EnrollOfferSheetTest {
         compose.waitForIdle()
         compose.onNodeWithText(ENROLL_OFFER_TEXT).assertDoesNotExist()
         assertFalse("bioEnrollChallenge" in p.api.calls)
+    }
 
-        // A Time Clock station: a person's password sign-in there (Settings, Start Time Clock) is never offered it.
-        signOutToLogin(p)
-        runBlocking { p.c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION)) }
+    @Test fun aTimeClockStationOffersTurnOnAfterAPasswordSignIn() {
+        // Its assigned person signs in by password from the gear: the same offer as on a personal phone.
+        val p = personalPhone()
+        runBlocking {
+            p.c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            p.c.stationKeys.put("k1", "http://127.0.0.1:1")                // the test container's API
+        }
+        val prompter = FakePrompter()
+        showApp(p, prompter)
         signInWithPassword()
+        waitForText(ENROLL_OFFER_TEXT)
+        compose.onNodeWithText("Turn on").performClick()
+        compose.waitUntilIdlingMain { runBlocking { p.c.prefs.biometric.first() } != null }
+        assertEquals(BiometricEnrollment("key-1", "p1", "tina@example.com"), runBlocking { p.c.prefs.biometric.first() })
+        assertEquals(1, prompter.calls)
+        assertTrue(p.keys.hasKey)
+        waitGone(ENROLL_OFFER_TEXT)
+    }
+
+    @Test fun aLabelStationNeverOffers() {
+        val p = personalPhone()
+        runBlocking { p.c.prefs.setSetupSelection(KioskSetupSelection(stationType = "label")) }
+        showApp(p, FakePrompter())
+        signInWithPassword()
+        val deciding = p.c.enrollOffer.decidingJob!!
+        compose.waitUntilIdlingMain { deciding.isCompleted }
         compose.waitForIdle()
         compose.onNodeWithText(ENROLL_OFFER_TEXT).assertDoesNotExist()
         assertFalse("bioEnrollChallenge" in p.api.calls)

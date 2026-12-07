@@ -49,8 +49,8 @@ data class EnrollOfferUi(val busy: Boolean = false, val message: String? = null)
  * screen: the screen is gone by the time the server answers, and the sign-in never waits for it.
  * [state] is non-null while the sheet should show. The offer only lands while the same person is
  * still signed in; signing out (or the session ending) closes it and stops a running Turn on.
- * BiometricSignIn decides who is offered: never a move password, a shared station or a restored
- * session.
+ * BiometricSignIn decides who is offered: never a move password, a station other than a Time
+ * Clock one, or a restored session.
  *
  * The work runs on the app's background scope. A sign-out's close and an answer's write hold
  * [lock], so they never interleave; a write also re-checks who is signed in after it lands, since
