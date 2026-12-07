@@ -475,11 +475,12 @@ async def test_learning_off_adds_create_no_assignments(learning_off, client, db,
         assert await db.scalar(select(func.count()).select_from(model)) == 0, model.__name__
 
 
-async def test_learning_off_remove_and_expiry_leave_codes_alone(
+async def test_learning_off_remove_and_expiry_still_keep_codes_in_step(
         apps_env, client, db, seeded_user):
-    """A code made while Learning was on is left as it was once Learning is
-    off: moving the end day keeps its expiry, removing the person keeps it
-    unrevoked."""
+    """A code made while Learning was on stays in step once Learning is off,
+    so it can't outlive its initiative if Learning comes back: moving the end
+    day sooner re-stamps its expiry, removing the person revokes it and
+    cancels their open assignment."""
     apps_env("")
     hdrs = await _manager(db, client)
     await _packet(db, [await _doc(db, "Site safety")])
@@ -490,22 +491,24 @@ async def test_learning_off_remove_and_expiry_leave_codes_alone(
                              json={"person_id": str(worker.id)})
     assert resp.status_code == 201, resp.text
     assoc_id = resp.json()[0]["id"]
+    assert [a.status for a in await _assignments(db, worker.id)] == ["assigned"]
     code, _, _ = await codes.issue(db, worker.id, move.id, actor_id=None)
     await db.commit()
-    expires_at = code.expires_at
-    assert expires_at is not None
+    assert code.expires_at == datetime.combine(end, codes.EXPIRES_AT, tzinfo=UTC)
 
     apps_env(LEARNING_OFF_APPS)
+    sooner = end - timedelta(days=5)
     resp = await client.patch(f"/initiatives/{move.id}", headers=hdrs,
-                              json={"scheduled_end": _midnight(end + timedelta(days=10)).isoformat()})
+                              json={"scheduled_end": _midnight(sooner).isoformat()})
     assert resp.status_code == 200, resp.text
     await db.refresh(code)
-    assert code.expires_at == expires_at
+    assert code.expires_at == datetime.combine(sooner, codes.EXPIRES_AT, tzinfo=UTC)
 
     resp = await client.delete(f"/initiatives/people/{assoc_id}", headers=hdrs)
     assert resp.status_code == 204, resp.text
     await db.refresh(code)
-    assert code.revoked_at is None
+    assert code.revoked_at is not None
+    assert [a.status for a in await _assignments(db, worker.id)] == ["cancelled"]
 
 
 # ── dry run ──────────────────────────────────────────────────────────

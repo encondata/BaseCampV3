@@ -352,10 +352,8 @@ async def assign_on_add(db: AsyncSession, initiative_id: uuid.UUID, person_id: u
 async def cancel_for_removed(db: AsyncSession, initiative_id: uuid.UUID,
                              person_id: uuid.UUID) -> None:
     """The person left the initiative: cancel their open assignments for it
-    (signed ones stay as the record) and revoke its learning code. Nothing
-    with Learning off."""
-    if not learning_on():
-        return
+    (signed ones stay as the record) and revoke its learning code. Runs
+    whatever the Learning switch says: it only keeps existing codes in step."""
     await db.execute(
         update(LearningAssignment)
         .where(LearningAssignment.person_id == person_id,
