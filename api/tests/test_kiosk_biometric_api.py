@@ -555,6 +555,29 @@ async def test_a_timeclock_station_signs_its_person_in_by_fingerprint(client, db
     assert r.status_code == 200
 
 
+async def test_a_phone_set_up_as_a_timeclock_station_keeps_its_fingerprint(client, db, seeded_user, attest):
+    """The path a phone takes in use (the tests around this one set the station by hand): enrolled
+    as its person's phone, then set up as a Time Clock station through POST /kiosk/setup and given
+    its station key. Neither step touches the assignment or the fingerprint key, so the card and
+    the sign-in still work."""
+    hdrs, person, key_id, key = await _enrolled(db, client, attest)
+    r = await client.post("/kiosk/setup", headers=hdrs, json={
+        "serial": SERIAL, "station_type": "timeclock", "initiative_id": None, "site_id": None,
+        "scan_status": None})
+    assert r.status_code == 200, r.text
+    r = await client.post("/kiosk/station-key", headers=hdrs, json={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    device = await db.scalar(select(Device).where(Device.serial == SERIAL))
+    assert device.station_type == "timeclock" and device.station_key_hash is not None
+    assert device.personal_person_id == person.id
+    assert (await _key(db, key_id)).revoked_at is None
+    card = await _challenge(client)
+    assert card.status_code == 200, card.text
+    r = await _sign_in(client, key_id, card.json()["challenge"], _sign(key, card.json()["challenge"]))
+    assert r.status_code == 200, r.text
+
+
 async def _timeclock_with_card(db, client, attest):
     """An enrolled phone made a Time Clock station, with its card showing."""
     _, _, key_id, key = await _enrolled(db, client, attest)
