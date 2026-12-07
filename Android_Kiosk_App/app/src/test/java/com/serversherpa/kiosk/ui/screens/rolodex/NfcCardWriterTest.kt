@@ -286,15 +286,17 @@ class NfcCardWriterTest {
         assertTrue(sounds.isEmpty())
     }
 
-    /** A blank card whose write() runs [onWrite] first and then answers true. */
-    private fun cardWriting(onWrite: () -> Unit) = object : NfcCard {
+    /** A blank card whose write() runs [onWrite] first and then answers [ok]. Every write is recorded. */
+    private fun cardWriting(ok: Boolean = true, onWrite: () -> Unit) = object : NfcCard {
         override val id = "04A1"
         override val content: CardContent = CardContent.Empty
         override val writable = true
         override val capacity = 137
+        val written = mutableListOf<NdefMessage>()
         override fun write(message: NdefMessage): Boolean {
+            written += message
             onWrite()
-            return true
+            return ok
         }
     }
 
@@ -348,5 +350,80 @@ class NfcCardWriterTest {
         t.join(10000)
         assertTrue("onNfc blocked on the write", returned)
         assertEquals(WriteStep.DONE, w.ui().step)
+    }
+
+    // ── the dialog closed ──
+
+    /** Cancel, Done, Back or another worker while a write runs on the NFC thread: the write ends, but its result changes nothing and plays nothing. */
+    @Test fun closeDuringAWriteKeepsItsResultOut() {
+        for (ok in listOf(true, false)) {
+            sounds.clear()
+            val w = writer()
+            val inWrite = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val t = Thread { w.onCard(cardWriting(ok) { inWrite.countDown(); release.await(10, TimeUnit.SECONDS) }) }
+            t.start()
+            assertTrue(inWrite.await(10, TimeUnit.SECONDS))
+            val writing = w.ui()
+            assertEquals(WriteStep.WRITING, writing.step)
+            w.close()
+            release.countDown()
+            t.join(10000)
+            assertTrue("the write never returned", !t.isAlive)
+            assertEquals("ok=$ok", writing, w.ui())
+            assertTrue("ok=$ok played $sounds", sounds.isEmpty())
+        }
+    }
+
+    /** A card already on its way from the NFC thread when the dialog closed is not written. */
+    @Test fun aCardAfterCloseIsNotWritten() {
+        val w = writer()
+        w.close()
+        val blank = FakeNfcCard()
+        w.onCard(blank)
+        assertTrue(blank.written.isEmpty())
+        assertTrue(sounds.isEmpty())
+        assertEquals(WriteUi(WriteStep.WAITING, waitingText), w.ui())
+
+        // Closed after Overwrite: the same card held again is not written either.
+        val armed = writer()
+        val card = FakeNfcCard(content = CardContent.Other)
+        armed.onCard(card)
+        armed.confirm()
+        armed.close()
+        armed.onCard(card)
+        assertTrue(card.written.isEmpty())
+        assertTrue(sounds.isEmpty())
+    }
+
+    // ── NFC turned off during a write ──
+
+    /** NFC went off while the card was being written and the write failed: the dialog says NFC is off (no write error), and comes back to waiting when it is on. */
+    @Test fun nfcOffDuringAFailedWriteEndsOnNfcOff() {
+        val w = writer()
+        w.onCard(cardWriting(ok = false) { w.onNfc(NfcState.OFF) })
+        assertEquals(WriteUi(WriteStep.NFC_OFF, "NFC is turned off on this phone."), w.ui())
+        assertEquals(listOf(ScanSoundKind.NOT_FOUND), sounds)
+        w.onNfc(NfcState.ON)
+        assertEquals(WriteUi(WriteStep.WAITING, waitingText), w.ui())
+    }
+
+    /** Off and on again during the write: a failed write is the usual failure. */
+    @Test fun nfcOffAndOnDuringAFailedWriteIsTheUsualFailure() {
+        val w = writer()
+        w.onCard(cardWriting(ok = false) { w.onNfc(NfcState.OFF); w.onNfc(NfcState.ON) })
+        assertEquals(
+            WriteUi(WriteStep.WAITING, waitingText, "Couldn't write the card. Hold it still against the phone and try again."),
+            w.ui(),
+        )
+        assertEquals(listOf(ScanSoundKind.NOT_FOUND), sounds)
+    }
+
+    /** NFC went off as a write still succeeded: the card holds the badge, so the dialog is done. */
+    @Test fun nfcOffDuringASuccessfulWriteIsStillDone() {
+        val w = writer()
+        w.onCard(cardWriting { w.onNfc(NfcState.OFF) })
+        assertEquals(WriteUi(WriteStep.DONE, "Card written. Tapping it on the Time Clock now finds Ann Lee."), w.ui())
+        assertEquals(listOf(ScanSoundKind.GOOD), sounds)
     }
 }

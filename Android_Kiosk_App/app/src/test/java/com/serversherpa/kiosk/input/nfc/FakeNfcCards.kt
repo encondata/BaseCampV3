@@ -13,7 +13,9 @@ class FakeNfcCards(initial: NfcState = NfcState.ABSENT) : NfcCards {
     private val current = MutableStateFlow(initial)
     override val state: StateFlow<NfcState> = current.asStateFlow()
 
-    @Volatile private var onCard: ((NfcCard) -> Unit)? = null
+    /** The callback reader mode was started with; null while it is off. A test may keep it to hand a card in late, as the NFC thread can. */
+    @Volatile var onCard: ((NfcCard) -> Unit)? = null
+        private set
     @Volatile var starts = 0
         private set
     @Volatile var stops = 0

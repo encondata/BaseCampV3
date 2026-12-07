@@ -474,12 +474,49 @@ class RolodexViewModelTest {
         val db = newDb()
         db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
         val vm = build(onlineApi(), db)
-        vm.select("p-abbott"); settle { vm.state.value.badgeUid != null }
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
         assertEquals("b-1", vm.state.value.badgeUid)
         // Another worker, not on this phone yet: no badge, not the last one's.
-        vm.select("p-nunez"); settle { !vm.state.value.detailLoading }
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" && !vm.state.value.detailLoading }
         assertEquals("p-nunez", vm.state.value.selectedId)
+        assertEquals("p-nunez", vm.state.value.badgeFor)
         assertNull(vm.state.value.badgeUid)
+    }
+
+    /** While the next worker's badge is still being read, the page has no badge: not the last worker's, and not yet "none". */
+    @Test fun aBadgeStillBeingReadIsNotTheLastWorkersBadge() = runTest {
+        val gate = QueryGate()
+        val db = gate.database()
+        db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1"), person("p-nunez", "José Núñez", "b-2")))
+        val vm = build(onlineApi(), db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
+        assertEquals("b-1", vm.state.value.badgeUid)
+
+        gate.hold()
+        vm.select("p-nunez"); settle { !vm.state.value.detailLoading }
+        assertEquals("p-nunez", vm.state.value.detail?.person_id)       // the page is open, its badge still on its way
+        assertNull(vm.state.value.badgeUid)
+        assertNull(vm.state.value.badgeFor)
+
+        gate.release(); settle { vm.state.value.badgeFor == "p-nunez" }
+        assertEquals("b-2", vm.state.value.badgeUid)
+    }
+
+    /** Refused (no longer an admin): the page closes, and its badge goes with it. */
+    @Test fun aRefusedRefreshForgetsTheBadge() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
+        val api = onlineApi()
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals("b-1", vm.state.value.badgeUid)
+        api.rolodexWorkersResult = { throw ApiError(403, "forbidden") }
+        vm.refresh(); settle { !vm.state.value.loading }
+        settle()
+        assertEquals("Your account can't use the Rolodex.", vm.state.value.listError)
+        assertNull(vm.state.value.selectedId)
+        assertNull(vm.state.value.badgeUid)
+        assertNull(vm.state.value.badgeFor)
     }
 
     @Test fun aNewWorkerHasNoBadgeYet() = runTest {
@@ -488,7 +525,7 @@ class RolodexViewModelTest {
         val reed = rolodexRow("p-reed", "Marcus", "Reed")
         val api = onlineApi().apply { rolodexCreateResult = { rolodexDetail(reed) } }
         val vm = build(api, db)
-        vm.select("p-abbott"); settle { vm.state.value.badgeUid != null }
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" }
         assertEquals("b-1", vm.state.value.badgeUid)                // the page open before + New has a badge
 
         vm.startNewWorker()
@@ -497,8 +534,9 @@ class RolodexViewModelTest {
         vm.newWorker.continueWithoutPhoto()
         vm.newWorker.createWithoutPhoto(); settle { vm.newWorker.state.value == null }
         settle { runBlocking { db.people().get("p-reed") } != null }
-        settle()
+        settle { vm.state.value.badgeFor == "p-reed" }
         assertEquals("p-reed", vm.state.value.selectedId)
+        assertEquals("p-reed", vm.state.value.badgeFor)
         assertNull(vm.state.value.badgeUid)
     }
 
@@ -506,10 +544,11 @@ class RolodexViewModelTest {
     @Test fun refreshReadsTheBadgeAgain() = runTest {
         val db = newDb()
         val vm = build(onlineApi(), db)
-        vm.select("p-abbott"); settle { !vm.state.value.detailLoading }
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
         assertNull(vm.state.value.badgeUid)
         db.people().insertAll(listOf(person("p-abbott", "Ann Abbott", "b-1")))
         vm.refresh(); settle { vm.state.value.badgeUid != null }
+        assertEquals("p-abbott", vm.state.value.badgeFor)
         assertEquals("b-1", vm.state.value.badgeUid)
     }
 

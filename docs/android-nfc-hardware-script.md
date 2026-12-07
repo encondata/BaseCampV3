@@ -12,6 +12,7 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 - For block 3, a second phone with NFC set up as a Time Clock station for the same move, or the Pixel itself set up that way after block 2.
 - Launch the app only with the launcher's own intent: `adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.serversherpa.kiosk/.MainActivity`. Never run `adb shell monkey`: it turns the phone's auto-rotate on.
 - NFC is turned off and on by hand only, from the quick settings shade or Android's NFC settings page. Nothing on the phone is changed through adb. Never change rotation or any other system setting.
+- In the "Write NFC card" dialog, take the card away from the phone before tapping "Done" or "Cancel". Once the dialog closes, a card still on the phone is Android's own to handle (see step 4).
 
 ## Block 1. Write a card (Rolodex)
 
@@ -20,9 +21,9 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 | 1 | Home › Rolodex. Open worker A's page. | "Write NFC card" sits just left of "Edit" in the page header, on one line, and is enabled. No line about the badge below the header. |  | |
 | 2 | Tap "Write NFC card". | A dialog with rounded corners: "WRITE NFC CARD", then `<A>`, then "Hold a blank NFC card to the back of the phone." and "Cancel". |  | |
 | 3 | Hold card 1 to the back of the phone and keep it there. | "Writing… hold the card still." for a moment, then "Card written. Tapping it on the Time Clock now finds `<A>`." with "Done" (no "Cancel"). The app's good sound plays. No Android NFC sound, and no other app or Wallet opens. |  | |
-| 4 | Tap "Done". | The dialog closes; worker A's page is as it was. |  | |
+| 4 | Take card 1 away from the phone, then tap "Done". | The dialog closes; worker A's page is as it was. A card left on the phone after the dialog closes is handled by Android itself (its own sound or note, or nothing): that is expected, not a fail. |  | |
 | 5 | Tap "Write NFC card" again and hold card 1. | "This card is already `<A>`'s badge." with "Done". |  | Nothing is written: the card already holds the badge. |
-| 6 | Tap "Done", then "Write NFC card" again, and hold the bank card. | "This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card." under "Hold a blank NFC card to the back of the phone.", with the not-found sound. Wallet does not open. Tap "Cancel". |  | |
+| 6 | Take card 1 away and tap "Done", then "Write NFC card" again, and hold the bank card. | "This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card." under "Hold a blank NFC card to the back of the phone.", with the not-found sound. Wallet does not open. Take the bank card away, then tap "Cancel". A card left on the phone after the dialog closes is Android's own, as in step 4: expected, not a fail. |  | |
 
 ## Block 2. The Timeclock tile
 
@@ -54,7 +55,7 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 |---|---|---|---|---|
 | 19 | On the Pixel: Rolodex › worker B's page › "Write NFC card". Hold card 1 (worker A's). | "This card is `<A>`'s badge. Write `<B>`'s badge over it?" with "Cancel" and "Overwrite". Nothing is written yet. |  | |
 | 20 | Take the card away. Tap "Overwrite". | "Hold the same card to the phone again." |  | |
-| 21 | Hold card 1 again. | "Card written. Tapping it on the Time Clock now finds `<B>`." with "Done". Tap "Done". |  | |
+| 21 | Hold card 1 again. | "Card written. Tapping it on the Time Clock now finds `<B>`." with "Done". Take the card away, then tap "Done". A card left on the phone after the dialog closes is Android's own, as in step 4: expected, not a fail. |  | |
 | 22 | Home › Timeclock, then tap card 1 on Enter Your Name. | "Is this you?" for worker B, with B's photo. Tap "No, search again". |  | |
 
 ## Block 5. NFC turned off and on
@@ -64,7 +65,7 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 23 | Turn NFC off from the quick settings shade. Rolodex › worker A's page. | "Write NFC card" still shows, enabled. |  | |
 | 24 | Tap "Write NFC card". | "NFC is turned off on this phone." with "Cancel" and "Open NFC settings". |  | |
 | 25 | Tap "Open NFC settings". | Android's own NFC settings page opens. The app has changed nothing. |  | |
-| 26 | Turn NFC on there by hand, then press Back. | The dialog now reads "Hold a blank NFC card to the back of the phone.". Hold card 3 (blank): "Card written. Tapping it on the Time Clock now finds `<A>`.". Tap "Done". |  | |
+| 26 | Turn NFC on there by hand, then press Back. | The dialog now reads "Hold a blank NFC card to the back of the phone.". Hold card 3 (blank): "Card written. Tapping it on the Time Clock now finds `<A>`.". Take the card away, then tap "Done". A card left on the phone after the dialog closes is Android's own, as in step 4: expected, not a fail. |  | |
 | 27 | Home › Timeclock (Enter Your Name). Pull down the shade, turn NFC off, close the shade, and tap card 3. Then type the first letters of `<A>` in the box, tap the camera button at the right end of the box, tap "Close", and clear the box. | The card does nothing: no "Is this you?", no flash, no sound. The typed letters list worker A, and the camera opens and closes as before. |  | On the tile the QR way in is the camera button in the name box; there is no "Scan Your QR Code" card. |
 | 28 | Pull down the shade, turn NFC on, close the shade, and tap card 3. | "Is this you?" for worker A. Tap "No, search again". |  | |
 

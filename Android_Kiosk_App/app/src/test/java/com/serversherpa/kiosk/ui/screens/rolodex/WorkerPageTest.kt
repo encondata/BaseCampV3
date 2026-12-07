@@ -49,6 +49,7 @@ import com.serversherpa.kiosk.core.model.RolodexList
 import com.serversherpa.kiosk.core.model.RolodexRow
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.api.KioskJson
+import com.serversherpa.kiosk.data.db.KioskDatabase
 import com.serversherpa.kiosk.data.db.MetaEntity
 import com.serversherpa.kiosk.data.db.PersonEntity
 import com.serversherpa.kiosk.data.db.ROLODEX_META_KEY
@@ -135,9 +136,11 @@ class WorkerPageTest {
         return api
     }
 
-    /** A signed-in admin's container over [api], with the phone's NFC [nfc] and [people] in its people table. */
-    private fun admin(api: FakeKioskApi, nfc: NfcCards = FakeNfcCards(), people: List<PersonEntity> = emptyList()): AppContainer {
-        val c = testContainer(api = api, nfc = nfc).also { it.auth.completePair(fakeSession(roles = listOf("admin"), maxRank = 60)) }
+    /** A signed-in admin's container over [api], with the phone's NFC [nfc] and [people] in its people table ([db] if given). */
+    private fun admin(
+        api: FakeKioskApi, nfc: NfcCards = FakeNfcCards(), people: List<PersonEntity> = emptyList(), db: KioskDatabase? = null,
+    ): AppContainer {
+        val c = testContainer(api = api, nfc = nfc, db = db).also { it.auth.completePair(fakeSession(roles = listOf("admin"), maxRank = 60)) }
         runBlocking { c.db.people().insertAll(people) }
         return c
     }
@@ -610,13 +613,49 @@ class WorkerPageTest {
         waitForNfcEnabled()
     }
 
-    /** A worker just made with + New: the phone has no badge for them until the next people sync. */
+    /**
+     * Ann Abbott's page with [person] in the people table, opened while the phone's database is
+     * held: the page is on screen and the badge read still on its way. Returns the gate to release it.
+     */
+    private fun showPageWhileTheBadgeIsRead(person: PersonEntity): QueryGate {
+        val gate = QueryGate()
+        val api = FakeKioskApi().apply {
+            rolodexWorkersResult = { RolodexList("now", listOf(abbott)) }
+            rolodexOptionsResult = { ROLODEX_OPTIONS }
+            rolodexWorkerResult = { rolodexDetail(abbott) }
+        }
+        showRoute(admin(api, FakeNfcCards(NfcState.ON), listOf(person), db = gate.database()))
+        waitFor("rolodex-row-p-abbott")
+        gate.hold()
+        compose.onNodeWithTag("rolodex-row-p-abbott").performClick()
+        waitForText(rolodexDetail(abbott).email!!)
+        compose.waitForIdle()
+        return gate
+    }
+
+    /** A worker just made with + New: the phone has no badge for them until the next people sync. Said once the read has found none. */
     @Config(qualifiers = "w360dp-h800dp")
     @Test fun noBadgeDisablesTheButtonAndSaysWhy() {
-        showPage(abbott, rolodexDetail(abbott), nfc = FakeNfcCards(NfcState.ON), people = listOf(abbottPerson(badge = null)))
-        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertIsNotEnabled()
+        val gate = showPageWhileTheBadgeIsRead(abbottPerson(badge = null))
+        compose.onNodeWithText(noBadge).assertDoesNotExist()                   // not before the read
+        gate.release()
+        waitForText(noBadge)
         compose.onNodeWithText(noBadge).assertIsDisplayed()
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertIsNotEnabled()
         compose.onNodeWithTag("worker-edit").assertIsEnabled()
+    }
+
+    /** While the badge is being read, Write NFC card shows, off, with no word about the badge; then it turns on. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun whileTheBadgeIsReadTheButtonWaitsWithoutAReason() {
+        val gate = showPageWhileTheBadgeIsRead(abbottPerson())
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+        assertBesideEdit()                                                       // the header doesn't move when it lands
+        gate.release()
+        waitForNfcEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+        assertBesideEdit()
     }
 
     /** Offline the page has what the list row knows, and the badge is the phone's own: writing still works. */

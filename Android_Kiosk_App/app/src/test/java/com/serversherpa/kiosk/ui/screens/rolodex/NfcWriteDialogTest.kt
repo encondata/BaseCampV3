@@ -116,7 +116,7 @@ class NfcWriteDialogTest {
         compose.onNodeWithTag("nfc-write-settings").assertTextEquals("Open NFC settings").performClick()
         compose.waitForIdle()
         assertEquals(Settings.ACTION_NFC_SETTINGS, shadowOf(compose.activity).nextStartedActivity?.action)
-        assertFalse(fake.reading)
+        // No reader mode while NFC is off: NfcReaderEffectTest.neverStartsWhenAbsentOrOff.
 
         fake.set(NfcState.ON)
         compose.waitUntilIdlingMain { fake.reading }
@@ -135,6 +135,19 @@ class NfcWriteDialogTest {
         assertText(waiting)
         compose.onNodeWithTag("nfc-write-error").assertTextEquals("Couldn't write the card. Hold it still against the phone and try again.")
         compose.onNodeWithTag("nfc-write-done").assertDoesNotExist()
+    }
+
+    /** A card the NFC thread hands in just as Cancel closes the dialog is not written. */
+    @Test fun aCardHandedInAfterCancelIsNotWritten() {
+        val fake = FakeNfcCards(NfcState.ON)
+        show(fake)
+        compose.waitUntilIdlingMain { fake.reading }
+        val late = checkNotNull(fake.onCard)
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(10_000) { dialogGone() }
+        val card = FakeNfcCard()
+        late(card)
+        assertTrue(card.written.isEmpty())
     }
 
     @Test fun cancelStopsReaderMode() {

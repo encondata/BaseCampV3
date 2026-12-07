@@ -45,7 +45,8 @@ import kotlinx.coroutines.runBlocking
  *  touches Firebase. [updates] is [NoAppUpdates] unless a test passes its own. [secrets] is a fresh
  *  [MemorySecretStore] unless a test passes its own (to look at, or seed, what the secure store holds).
  *  [nfc] is a [FakeNfcCards] with no NFC (ABSENT) unless a test passes its own, so no test touches
- *  Android's NFC adapter and every other test sees a phone without NFC. */
+ *  Android's NFC adapter and every other test sees a phone without NFC. [db] is a fresh in-memory
+ *  database unless a test passes its own (one whose queries it can hold). */
 fun testContainer(
     rfidReader: RfidReader = FakeRfidReader(),
     api: KioskApi? = null,
@@ -57,6 +58,7 @@ fun testContainer(
     updates: AppUpdates = NoAppUpdates,
     secrets: SecretStore = MemorySecretStore(),
     nfc: NfcCards = FakeNfcCards(),
+    db: KioskDatabase? = null,
 ): AppContainer {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -65,7 +67,7 @@ fun testContainer(
     val c = AppContainer(
         app,
         secrets = secrets,
-        db = KioskDatabase.inMemory(app),
+        db = db ?: KioskDatabase.inMemory(app),
         dataStore = store,
         rfidReaderOverride = rfidReader,
         apiOverride = api,

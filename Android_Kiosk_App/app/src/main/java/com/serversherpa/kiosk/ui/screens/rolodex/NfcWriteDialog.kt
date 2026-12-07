@@ -1,7 +1,5 @@
 package com.serversherpa.kiosk.ui.screens.rolodex
 
-import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.background
@@ -15,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -35,6 +34,7 @@ import com.serversherpa.kiosk.input.nfc.NfcReaderEffect
 import com.serversherpa.kiosk.ui.components.KioskToast
 import com.serversherpa.kiosk.ui.components.MiniButton
 import com.serversherpa.kiosk.ui.components.SolidButton
+import com.serversherpa.kiosk.ui.screens.labels.open
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
 import kotlinx.coroutines.CancellationException
 
@@ -44,7 +44,9 @@ import kotlinx.coroutines.CancellationException
  * long as the dialog is open (the writer ignores taps it isn't waiting for): dropping it mid-dialog
  * would let Android hand a card still on the phone to another app. The phone's people list is read
  * first, so a card holding another worker's badge is named; until then no card is read. NFC turned
- * off offers Android's own NFC settings: the app never turns NFC on itself.
+ * off offers Android's own NFC settings: the app never turns NFC on itself. Each writer is closed
+ * when it leaves (the dialog closed, or the people list replaced it), so a card the NFC thread
+ * hands in late, or a write still under way, changes nothing and plays nothing.
  */
 @Composable
 internal fun NfcWriteDialog(workerName: String, badgeUid: String, onDismiss: () -> Unit) {
@@ -56,6 +58,7 @@ internal fun NfcWriteDialog(workerName: String, badgeUid: String, onDismiss: () 
     val writer = remember(owners) {
         NfcCardWriter(workerName, badgeUid, owners.orEmpty(), container.nfc.state.value, container.sound::play)
     }
+    DisposableEffect(writer) { onDispose { writer.close() } }
     if (owners != null) {
         // Cards come on the NFC thread, straight to the writer: it is thread-safe and does the blocking write itself.
         NfcReaderEffect(container.nfc) { writer.onCard(it) }
@@ -82,7 +85,7 @@ internal fun NfcWriteDialog(workerName: String, badgeUid: String, onDismiss: () 
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 if (ui.step != WriteStep.DONE) MiniButton("Cancel", onClick = onDismiss)
                 when (ui.step) {
-                    WriteStep.NFC_OFF -> MiniButton("Open NFC settings", onClick = { openNfcSettings(context) }, modifier = Modifier.testTag("nfc-write-settings"))
+                    WriteStep.NFC_OFF -> MiniButton("Open NFC settings", onClick = { open(context, Intent(Settings.ACTION_NFC_SETTINGS)) }, modifier = Modifier.testTag("nfc-write-settings"))
                     WriteStep.CONFIRM -> SolidButton("Overwrite", onClick = writer::confirm, modifier = Modifier.testTag("nfc-write-overwrite"))
                     WriteStep.DONE -> SolidButton("Done", onClick = onDismiss, modifier = Modifier.testTag("nfc-write-done"))
                     WriteStep.WAITING, WriteStep.HOLD_AGAIN, WriteStep.WRITING -> Unit
@@ -96,12 +99,3 @@ internal fun NfcWriteDialog(workerName: String, badgeUid: String, onDismiss: () 
 private suspend fun badgeOwners(db: KioskDatabase): Map<String, String> = try {
     db.people().all().mapNotNull { p -> p.badgeUid?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { it to p.displayName } }.toMap()
 } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyMap() }
-
-/** Opens Android's NFC settings, else its main Settings (a phone without that screen). */
-private fun openNfcSettings(context: Context) {
-    try {
-        context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS))
-    } catch (e: ActivityNotFoundException) {
-        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-    }
-}

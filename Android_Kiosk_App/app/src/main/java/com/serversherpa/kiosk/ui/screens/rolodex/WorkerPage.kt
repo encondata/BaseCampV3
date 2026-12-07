@@ -147,7 +147,9 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
     // Write NFC card: shown on a phone with NFC (on or off), left of Edit.
     val nfc by LocalAppContainer.current.nfc.state.collectAsStateWithLifecycle()
     val hasNfc = nfc != NfcState.ABSENT
-    val badge = ui.badgeUid
+    // This worker's badge read has landed (the last worker's doesn't count). Until it has, the button is off with no reason line.
+    val badgeRead = ui.badgeFor == personId
+    val badge = ui.badgeUid?.takeIf { badgeRead }
     // The badge the open Write NFC card dialog writes; null while it is closed. Closed when another worker is chosen.
     var writing by remember(personId) { mutableStateOf<String?>(null) }
     val nfcButton = @Composable {
@@ -214,7 +216,7 @@ private fun ColumnScope.WorkerView(ui: RolodexUi, vm: RolodexViewModel, wide: Bo
         else -> null
     }
     reason?.let { reasonLine(it) }
-    if (hasNfc && badge == null) reasonLine(NFC_NO_BADGE)
+    if (hasNfc && badgeRead && badge == null) reasonLine(NFC_NO_BADGE)
     writing?.let { NfcWriteDialog(workerName = name, badgeUid = it, onDismiss = { writing = null }) }
     if (ui.error != null) {
         KioskToast(ui.error, error = true)

@@ -19,7 +19,7 @@ data class WriteUi(val step: WriteStep, val text: String, val error: String? = n
 /**
  * Writes a worker's badge onto an NFC card. Cards arrive through [onCard] on the NFC binder
  * thread, which may block on the write. Replacing anything already on a card takes a
- * [confirm] and then the same card held again.
+ * [confirm] and then the same card held again. Once the dialog has gone, [close] stops it for good.
  *
  * [owners] maps a lowercased badge to the name of the worker who has it.
  */
@@ -42,6 +42,12 @@ class NfcCardWriter(
     /** Counts writes; a finished write only applies if it is still the current one. */
     private var writeToken = 0
 
+    /** NFC as [onNfc] last heard it, even while a write runs: a write that fails with NFC off ends on NFC_OFF. */
+    private var nfcState = nfc
+
+    /** The dialog has gone ([close]): no card is taken, and a write still running changes nothing. */
+    private var closed = false
+
     private fun waiting(error: String? = null) = WriteUi(WriteStep.WAITING, WAITING_TEXT, error)
 
     private fun nfcOff() = WriteUi(WriteStep.NFC_OFF, "NFC is turned off on this phone.")
@@ -59,6 +65,8 @@ class NfcCardWriter(
     /** NFC changed in Android's settings. Turning it off disarms; turning it on resumes waiting. */
     @Synchronized
     fun onNfc(state: NfcState) {
+        nfcState = state
+        if (closed) return
         val step = ui.value.step
         if (state == NfcState.ON) {
             if (step == WriteStep.NFC_OFF) ui.value = waiting()
@@ -68,10 +76,21 @@ class NfcCardWriter(
         }
     }
 
+    /**
+     * The dialog closed (Cancel, Done, Back, another worker). A card the NFC thread hands in after
+     * this is not written; a write already under way ends on the card, but its result changes
+     * nothing and plays no sound.
+     */
+    @Synchronized
+    fun close() {
+        closed = true
+        armedId = null
+    }
+
     /** The user said yes to replacing what is on the card. */
     @Synchronized
     fun confirm() {
-        if (ui.value.step != WriteStep.CONFIRM) return
+        if (closed || ui.value.step != WriteStep.CONFIRM) return
         ui.value = WriteUi(WriteStep.HOLD_AGAIN, "Hold the same card to the phone again.")
     }
 
@@ -80,17 +99,22 @@ class NfcCardWriter(
         val token = synchronized(this) { decide(card) } ?: return
         val ok = card.write(badgeMessage(badge))
         synchronized(this) {
-            if (ui.value.step != WriteStep.WRITING || writeToken != token) return
-            if (ok) {
-                done("Card written. Tapping it on the Time Clock now finds $workerName.")
-            } else {
-                fail("Couldn't write the card. Hold it still against the phone and try again.")
+            if (closed || ui.value.step != WriteStep.WRITING || writeToken != token) return
+            when {
+                ok -> done("Card written. Tapping it on the Time Clock now finds $workerName.")
+                // NFC went off during the write (onNfc leaves WRITING alone): say so, not why the write failed.
+                nfcState != NfcState.ON -> {
+                    ui.value = nfcOff()
+                    sound(ScanSoundKind.NOT_FOUND)
+                }
+                else -> fail("Couldn't write the card. Hold it still against the phone and try again.")
             }
         }
     }
 
     /** Under the lock: moves the dialog on. Returns a write token when the card is to be written now. */
     private fun decide(card: NfcCard): Int? {
+        if (closed) return null
         val step = ui.value.step
         if (step != WriteStep.WAITING && step != WriteStep.HOLD_AGAIN) return null
         if (step == WriteStep.HOLD_AGAIN) {
