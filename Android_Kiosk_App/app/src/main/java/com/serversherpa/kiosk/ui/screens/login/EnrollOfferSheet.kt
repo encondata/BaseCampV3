@@ -48,9 +48,10 @@ data class EnrollOfferUi(val busy: Boolean = false, val message: String? = null)
  * The Turn on offer after a password sign-in. It lives in the app (AppContainer), not the sign-in
  * screen: the screen is gone by the time the server answers, and the sign-in never waits for it.
  * [state] is non-null while the sheet should show. The offer only lands while the same person is
- * still signed in; signing out (or the session ending) closes it and stops a running Turn on.
- * BiometricSignIn decides who is offered: never a move password, a shared station or a restored
- * session.
+ * still signed in; signing out (or the session ending) closes it and stops a running Turn on, and
+ * a Time Clock station's sign-out (its tile or the 5-minute return) does so as it starts.
+ * BiometricSignIn decides who is offered: never a move password, a station other than a Time
+ * Clock one, or a restored session.
  *
  * The work runs on the app's background scope. A sign-out's close and an answer's write hold
  * [lock], so they never interleave; a write also re-checks who is signed in after it lands, since
@@ -130,7 +131,10 @@ class EnrollOffer(
         if (signedIn() != person) close()
     }
 
-    private fun close() = synchronized(lock) {
+    /** Closes the sheet and stops a decision or a Turn on under way. Signing out does it; so does
+     *  a Time Clock station's sign-out as it starts (AppContainer), since the person stays signed
+     *  in while that runs. */
+    internal fun close() = synchronized(lock) {
         deciding?.cancel()
         deciding = null
         turningOn?.cancel()

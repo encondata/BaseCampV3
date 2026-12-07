@@ -89,9 +89,10 @@ const val BIOMETRIC_SOMETHING_WRONG_MESSAGE = "Something went wrong. Try again, 
 
 /**
  * Biometric sign-in on a personal phone: who is offered enrollment, Turn on, the card, sign-in
- * and Forget. A Time Clock station shows the card and signs in with a key made there before, but
- * never enrolls. The key is [keys]; the server's key id, the person and the email are in
- * [KioskPrefs.biometric]. Keystore work runs on [io]; the prompt runs on the caller's context.
+ * and Forget. A Time Clock station offers Turn on, enrolls, shows the card and signs in for its
+ * assigned person, as a personal phone does; any other station does none of these. The key is
+ * [keys]; the server's key id, the person and the email are in [KioskPrefs.biometric]. Keystore
+ * work runs on [io]; the prompt runs on the caller's context.
  *
  * A key this phone can no longer use (Android invalidated it, or the server no longer has it for
  * this phone) is forgotten on the phone only: the server row is useless without the private key.
@@ -118,10 +119,10 @@ class BiometricSignIn(
     /**
      * Whether to show the Turn on sheet now: right after a person's own password sign-in (never a
      * restored, link, biometric or move-password session, nor a move-locked one), never on a
-     * shared station (a station type or a station key), with a strong biometric ready, no live
-     * key of theirs here already, and the server agreeing this is their personal phone (the
-     * enroll-challenge answers, which it only does inside the 10-minute enroll window).
-     * Never throws: anything unexpected is "not now".
+     * station other than a Time Clock one (the card's rule, [signInBlocked]), with a strong
+     * biometric ready, no live key of theirs here already, and the server agreeing this is their
+     * personal phone (the enroll-challenge answers, which it only does inside the 10-minute enroll
+     * window). Never throws: anything unexpected is "not now".
      */
     suspend fun offerEnroll(): Boolean = try {
         decideOffer()
@@ -132,7 +133,7 @@ class BiometricSignIn(
     }
 
     private suspend fun decideOffer(): Boolean {
-        if (sharedStation() != false) return false
+        if (signInBlocked() != false) return false
         val me = eligibleSession() ?: return false
         if (withContext(io) { keys.canUse() } != BiometricReadiness.READY) return false
         val serial = serial()
@@ -142,16 +143,20 @@ class BiometricSignIn(
                 Probe.UNAVAILABLE -> return false
                 Probe.GONE -> dropLocal()
                 is Probe.Ready -> {
+                    var refused = false
                     val live = try {
                         api.biometricChallenge(serial).key_id == local.keyId
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (codeOf(e) != "no_biometric") return false   // offline, throttled: ask another time
+                        refused = true
                         false
                     }
                     if (live) return false            // this password sign-in renews it
-                    dropLocal()
+                    // Another key on the server: this one is dead. A no_biometric answer is too,
+                    // except on a Time Clock station, which keeps it (Turn on replaces it).
+                    if (!refused || !keepsKeyOnRefusal()) dropLocal()
                 }
             }
         }
@@ -172,7 +177,7 @@ class BiometricSignIn(
     }
 
     private suspend fun enrollLocked(prompt: BiometricPrompter): EnrollOutcome {
-        when (sharedStation()) {
+        when (signInBlocked()) {
             true -> return EnrollOutcome.Unsupported
             null -> return EnrollOutcome.Failed(BIOMETRIC_ENROLL_FAILED_MESSAGE)
             false -> Unit
@@ -340,7 +345,7 @@ class BiometricSignIn(
     // ── rules ───────────────────────────────────────────────────────
 
     /** The signed-in session when it may enroll: a person's own password sign-in on this launch,
-     *  not locked to a move. (The shared-station rule is checked by each caller.) */
+     *  not locked to a move. (The station rule, [signInBlocked], is checked by each caller.) */
     private fun eligibleSession(): AuthState.Authed? {
         val authed = auth.state.value as? AuthState.Authed ?: return null
         if (authed.kioskMove != null) return null
@@ -348,20 +353,10 @@ class BiometricSignIn(
         return authed
     }
 
-    /** A Time Clock (or any) station type, or a station key: never anyone's personal phone, so
-     *  never offered or enrolled. Gates enroll only; the card and sign-in use [signInBlocked].
-     *  Null when it can't be told this time (prefs or the secure store threw). */
-    private suspend fun sharedStation(): Boolean? = try {
-        prefs.setupSelection.first()?.stationType != null || stationKeyPresent()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        null
-    }
-
-    /** Whether the card and the sign-in are refused here: on every station but a Time Clock one
-     *  (any other station type, or a station key with no type). A Time Clock station is told by
-     *  its type alone, as it always holds a key. Null when it can't be told this time. */
+    /** Whether the offer, Turn on, the card and the sign-in are refused here: on every station but
+     *  a Time Clock one (any other station type, or a station key with no type). A Time Clock
+     *  station is told by its type alone, as it always holds a key. Null when it can't be told
+     *  this time (prefs or the secure store threw). */
     private suspend fun signInBlocked(): Boolean? = try {
         when (prefs.setupSelection.first()?.stationType) {
             TIMECLOCK_STATION -> false
@@ -375,8 +370,8 @@ class BiometricSignIn(
     }
 
     /** A Time Clock station never forgets its key over a no_biometric or not_personal_device
-     *  answer (an older server still gives one there). True when it can't be told: keeping a key
-     *  is the safe side. */
+     *  answer, at the card, the sign-in or the offer (an older server still gives one there);
+     *  Turn on replaces it. True when it can't be told: keeping a key is the safe side. */
     private suspend fun keepsKeyOnRefusal(): Boolean = try {
         prefs.setupSelection.first()?.stationType == TIMECLOCK_STATION
     } catch (e: CancellationException) {

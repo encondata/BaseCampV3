@@ -10,8 +10,10 @@ password sign-in there.
   screen shows and the signed answer to it. Never frozen, like /kiosk/pair*.
   /challenge has its own per-IP cap; sign-in failures count against
   move-login's per-IP failure cap. The new session is bound to the phone.
-- A shared station (Label, RFID or Time Clock station, or any kiosk with a
-  station key) is never personal: no enroll, no card, no sign-in.
+- A Label, RFID or Dock station, or a kiosk holding a station key with no
+  type, is never personal: no enroll, no card, no sign-in. A Time Clock
+  station enrolls, shows the card and signs in its assigned person
+  (biometric.refuses_sign_in).
 - Enroll takes `platform`: Android (the default) sends its key attestation
   chain; iOS sends its Secure Enclave key and the key's signature over the
   nonce, plus an App Attest statement when the app has App Attest on
@@ -93,17 +95,14 @@ async def _kiosk_device(db: AsyncSession, serial: str, *, lock: bool = False) ->
     return await db.scalar(stmt.with_for_update() if lock else stmt)
 
 
-def _shared_station(device: Device) -> bool:
-    """A shared station is never anyone's personal phone (biometric.shared_station)."""
-    return biometric.shared_station(device)
-
-
 async def _enrollable_device(db: AsyncSession, actor: AuthContext, serial: str, *,
                              lock: bool = False) -> Device:
     """The device `serial` when the caller may enroll a key on it now:
     a kiosk password session started in the last ENROLL_WINDOW, not locked
     to a move, on this serial (or not bound yet), on a device personal to
-    the caller. Refuses with enroll_window_closed or not_personal_device."""
+    the caller (a Time Clock station counts; Label, RFID and Dock stations, and
+    a station key with no type, do not).
+    Refuses with enroll_window_closed or not_personal_device."""
     session = actor.session
     started = session_started_at(session)
     if (session.client != "kiosk" or session.login_method != "password"
@@ -113,7 +112,8 @@ async def _enrollable_device(db: AsyncSession, actor: AuthContext, serial: str, 
         raise _err(403, "enroll_window_closed")
     device = await _kiosk_device(db, serial, lock=lock)
     if (device is None or device.personal_person_id != actor.person.id
-            or _shared_station(device) or actor.person.source == KIOSK_MOVE_SOURCE):
+            or biometric.refuses_sign_in(device)
+            or actor.person.source == KIOSK_MOVE_SOURCE):
         raise _err(403, "not_personal_device")
     return device
 

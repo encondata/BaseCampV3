@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.BiometricChallengeOut
+import com.serversherpa.kiosk.core.model.BiometricEnrollOut
 import com.serversherpa.kiosk.core.model.KioskMove
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.data.FakeKioskApi
@@ -192,9 +193,9 @@ class BiometricSignInTest {
         assertTrue(r.bio.offerEnroll())
     }
 
-    @Test fun stationsNeverOfferOrEnroll() = runTest {
+    @Test fun onlyATimeClockStationOffersAndEnrolls() = runTest {
         val r = rig()
-        for (setup in listOf(KioskSetupSelection(stationType = "timeclock"), KioskSetupSelection(stationType = "label"), null)) {
+        for (setup in listOf(KioskSetupSelection(stationType = "label"), null)) {
             r.prefs.setSetupSelection(setup)
             r.stationKey = setup == null                // a bare station key, no setup
             r.auth.login("tina@example.com", "pw")
@@ -203,9 +204,42 @@ class BiometricSignInTest {
             r.auth.logout()
         }
         assertFalse("bioEnrollChallenge" in r.api.calls)
-        r.stationKey = false
+        assertFalse(r.keys.hasKey)
+        // A Time Clock station, which always holds a station key: its person is offered and turns it on.
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKey = true
         r.auth.login("tina@example.com", "pw")
-        assertTrue(r.bio.offerEnroll())                 // the same phone as a regular kiosk
+        assertTrue(r.bio.offerEnroll())
+        assertEquals(EnrollOutcome.Enrolled, r.bio.enroll(ok))
+        assertTrue(r.keys.hasKey)
+        assertEquals(BiometricEnrollment("key-1", "p1", "tina@example.com"), r.prefs.biometric.first())
+    }
+
+    @Test fun anUnreadableSetupNeverOffers() = runTest {
+        val r = rig()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKey = true
+        r.auth.login("tina@example.com", "pw")
+        r.setupUnreadable = true
+        assertFalse(r.bio.offerEnroll())
+        assertEquals(EnrollOutcome.Failed(BIOMETRIC_ENROLL_FAILED_MESSAGE), r.bio.enroll(ok))
+        assertFalse("bioEnrollChallenge" in r.api.calls)
+        assertFalse(r.keys.hasKey)
+        r.setupUnreadable = false
+        assertTrue(r.bio.offerEnroll())                 // offered again once the setup reads
+    }
+
+    @Test fun anUnreadableStationKeyNeverOffers() = runTest {
+        // No setup, so the station key decides, and its lookup throws: not now, and Turn on fails.
+        val r = rig()
+        r.stationKeyError = SecurityException("secure store locked")
+        r.auth.login("tina@example.com", "pw")
+        assertFalse(r.bio.offerEnroll())
+        assertEquals(EnrollOutcome.Failed(BIOMETRIC_ENROLL_FAILED_MESSAGE), r.bio.enroll(ok))
+        assertFalse("bioEnrollChallenge" in r.api.calls)
+        assertFalse(r.keys.hasKey)
+        r.stationKeyError = null
+        assertTrue(r.bio.offerEnroll())                 // offered once the lookup reads
     }
 
     // ── a Time Clock station ────────────────────────────────────────
@@ -290,6 +324,45 @@ class BiometricSignInTest {
         }
         assertEquals(2, r.api.bioSignIns.size)          // both refusals came from the server
         assertNotNull(r.bio.card())                     // the card comes back once the server agrees
+    }
+
+    @Test fun aTimeClockStationKeepsItsKeyWhenAnOlderServerRefusesTheOffer() = runTest {
+        // An older server answers no_biometric and not_personal_device on any station.
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKey = true
+        r.api.bioChallengeResult = { throw ApiError(404, "no_biometric") }
+        r.api.bioEnrollChallengeResult = { throw ApiError(403, "not_personal_device") }
+        r.auth.login("tina@example.com", "pw")         // from the gear
+        assertFalse(r.bio.offerEnroll())
+        assertTrue("bioEnrollChallenge" in r.api.calls) // asked, and refused
+        assertTrue(r.keys.hasKey)
+        assertEquals(BiometricEnrollment("key-1", "p1", "tina@example.com"), r.prefs.biometric.first())
+        assertEquals(EnrollOutcome.Unsupported, r.bio.enroll(ok))
+        assertTrue(r.keys.hasKey)
+        assertEquals(BiometricEnrollment("key-1", "p1", "tina@example.com"), r.prefs.biometric.first())
+    }
+
+    @Test fun aTimeClockStationTurnsOnAgainAfterItsKeyIsRevoked() = runTest {
+        // A password reset revoked the station's key on the server: no card and the key kept; then
+        // a password sign-in from the gear, the offer, and Turn on replaces it with a new key.
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKey = true
+        r.api.bioChallengeResult = { throw ApiError(404, "no_biometric") }
+        assertNull(r.bio.card())
+        assertTrue(r.keys.hasKey)
+        r.auth.login("tina@example.com", "pw")
+        assertTrue(r.bio.offerEnroll())
+        assertTrue(r.keys.hasKey)                       // kept until Turn on replaces it
+        assertNotNull(r.prefs.biometric.first())
+        r.api.bioEnrollResult = { _, _, _ -> BiometricEnrollOut("key-2", "tee", "2026-12-07T00:00:00Z") }
+        assertEquals(EnrollOutcome.Enrolled, r.bio.enroll(ok))
+        assertEquals(2, r.keys.challenges.size)        // a new key, made for the new nonce
+        assertTrue(r.keys.hasKey)
+        assertEquals(BiometricEnrollment("key-2", "p1", "tina@example.com"), r.prefs.biometric.first())
     }
 
     @Test fun aRegularKioskStillDropsAKeyTheServerNoLongerHas() = runTest {
