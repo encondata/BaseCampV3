@@ -118,7 +118,8 @@ already a station is still refused (see My calls). The API's device detail gets 
 
 1. **Allow fingerprint sign-in on Time Clock stations only, server and app (chosen).** Meets
    Jimmy's words with the smallest change to the security rule: the phone must still be assigned
-   in the portal to the person, enroll stays as it is, and the other station types keep the rule.
+   in the portal to the person, enroll stays as it is (superseded 2026-12-07: see Revision), and
+   the other station types keep the rule.
 2. **Leave stations blocked; sign in by password, then offer fingerprint after leaving the
    station.** Doesn't meet "the same full login methods available at initial login".
 3. **Drop the station rule for every station type.** Label, RFID and Dock stations are laptops
@@ -142,13 +143,20 @@ already a station is still refused (see My calls). The API's device detail gets 
 - **The portal change is part of this round** (the device page above), though the round is
   otherwise Android: without it an admin couldn't see or forget a fingerprint that now works.
 - **A prompt nobody answers closes with the 60 s return**, as today, rather than pausing it.
+- **Ruling R6 (2026-12-06): fingerprint at a Time Clock station is Jimmy's explicit choice**
+  ("Same as first sign-in"). It still needs the portal's assignment to that person, a key made on
+  that phone by that person's password sign-in, and a fingerprint the phone accepts. Residual
+  risk: any fingerprint already enrolled in the phone's Android settings when the key is made can
+  unlock it (true of a personal phone too; a fingerprint added later drops the key); the portal's
+  Forget fingerprint cuts it off. Since 2026-12-07 it covers enroll there too (see Revision).
 
 ## Testing
 
 - API (pytest): the card challenge and the sign-in work on a Time Clock station that holds a
-  station key and is assigned to the person; enroll there is still refused; Label/RFID stations
-  and a bare station key are still refused; `test_kiosk_biometric_api.py:521-541` changes for the
-  Time Clock case only. Push and the portal assignment tests are unchanged.
+  station key and is assigned to the person; enroll there is still refused (superseded
+  2026-12-07: see Revision); Label/RFID stations and a bare station key are still refused;
+  `test_kiosk_biometric_api.py:521-541` changes for the Time Clock case only. Push and the portal
+  assignment tests are unchanged.
 - Android (Robolectric): the card and the auto prompt on a Time Clock station's sign-in page; no
   card on a Label/RFID station or with a bare key; a `no_biometric` answer on a Time Clock
   station keeps the key; the 60 s return keeps running while the prompt is open and waits while
@@ -165,7 +173,7 @@ already a station is still refused (see My calls). The API's device detail gets 
 ## Spec lines this changes
 
 - `2026-10-23-kiosk-biometric-sign-in-design.md:133, 178`: Time Clock stations may show the card
-  and sign in; enroll and the other station types unchanged.
+  and sign in; enroll (superseded 2026-12-07: see Revision) and the other station types unchanged.
 - `2026-10-20-kiosk-timeclock-station-design.md:249-255, 558-562`: Home after signing in at a
   station, and the signed-in return.
 - `2026-10-22-kiosk-rolodex-design.md:26`: station Homes now include the Rolodex for admins.
@@ -205,18 +213,21 @@ types and other people still can't.
   station type and on a bare station key, and "not now" when the setup can't be read. Nothing else
   about the offer changes: it shows once after the password sign-in, only when the server's
   enroll-challenge answers (so only for the assigned person), and a live key already on the phone
-  for that person is renewed by the sign-in rather than offered again.
+  for that person is renewed by the sign-in rather than offered again. A key the server no longer
+  has is offered again; on a Time Clock station it stays on the phone until Turn on replaces it,
+  since a refusal there never deletes it (section 1).
 - **At the station.** The person taps the gear, signs in by password, gets the offer, and turns it
   on. From then on the gear's sign-in page shows their card and opens the prompt by itself. The
-  5-minute return and the Time Clock tile still sign them out; signing out closes an open offer, as
-  it does anywhere.
+  5-minute return and the Time Clock tile still sign them out, and close an open offer as they
+  start; signing out closes it anywhere.
 - **No new copy.** The offer, its messages and the README's steps reuse what a regular phone shows.
 
 ### Risk
 
-The residual risk recorded as ruling R6 applies to enrolling here too: any fingerprint already
-enrolled in the phone's Android settings when the key is made can unlock it, as on a personal
-phone; a fingerprint added later drops the key. The portal's Forget fingerprint cuts it off.
+The residual risk recorded as ruling R6 (My calls) applies to enrolling here too: any fingerprint
+already enrolled in the phone's Android settings when the key is made can unlock it, as on a
+personal phone; a fingerprint added later drops the key. The portal's Forget fingerprint cuts it
+off.
 
 ### Testing
 
@@ -225,9 +236,15 @@ phone; a fingerprint added later drops the key. The portal's Forget fingerprint 
   RFID or Dock station and a bare key are still refused; a Time Clock station assigned to someone
   else, or to nobody, refuses enroll.
 - Android: the offer and Turn on on a Time Clock station; neither on a Label station or with a bare
-  key; the offer sheet after a password sign-in at a station.
-- Hardware, on the Pixel as a Time Clock station: gear › password sign-in › the offer › Turn on ›
-  the Time Clock tile › gear › the card and the prompt sign him in.
+  key; the offer sheet after a password sign-in at a station; a key the server refused stays at a
+  station until Turn on replaces it; the Time Clock tile and the 5-minute return close an open
+  offer as they start.
+- Hardware, on the Pixel as a Time Clock station, once this revision's server change is live on
+  the dev API (after Jimmy OKs its merge into main). Start with no live key: if Settings › This
+  Kiosk shows fingerprint sign-in On, use Forget this device there, or Forget fingerprint on the
+  portal's device page (a live key is renewed by the password sign-in, so no offer shows). Then:
+  gear › password sign-in › the offer › Turn on › the Time Clock tile › gear › the card and the
+  prompt sign him in.
 
 ### Not in this
 
