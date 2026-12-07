@@ -39,7 +39,8 @@ card" button beside Edit opens a dialog that writes that worker's badge to a car
 - Works offline: the badge comes from the phone's people list, not the server.
 - Disabled, with a line saying why, when the phone doesn't have the worker's badge yet (a worker
   just made with + New, before the next people sync): "This worker's badge isn't on this phone yet.
-  Sync people, then try again." Not gated on Edit's rules: writing a card changes nothing on the
+  Sync from Kiosk Setup, then try again." (the Time Clock's existing "Sync from Kiosk Setup"
+  wording). Not gated on Edit's rules: writing a card changes nothing on the
   worker's record.
 - The dialog walks through: hold a card to the phone; the card is checked; it is written and read
   back; "Card written" with Done. Cancel at any point.

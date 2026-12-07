@@ -1,0 +1,216 @@
+# Android NFC Time Clock tap and Write NFC card — Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Tapping an NFC badge card on the Android Time Clock acts as a badge QR scan, and admins can write a worker's badge to a card from the Rolodex worker page.
+
+**Architecture:** A pure card-format layer (`core/nfc`) encodes the badge UUID as one NDEF Text record and classifies what a card holds. A hardware seam (`input/nfc`: `NfcCards`, `NfcCard`, `AndroidNfcCards`, `NfcReaderEffect`) holds reader mode while a composable is on screen and the activity is resumed; tests swap in a fake through `AppContainer`. The Time Clock screen forwards a card's text to a new `TimeclockFlowViewModel.onCard`, which reuses `onScan`. A small state machine (`NfcCardWriter`) drives the Rolodex dialog.
+
+**Tech Stack:** Kotlin, Jetpack Compose, android.nfc (`NfcAdapter` reader mode, `Ndef`, `NdefFormatable`, `MifareUltralight`), Room, Robolectric + Compose UI tests.
+
+**Spec:** `docs/superpowers/specs/2026-12-06-android-nfc-timeclock-design.md`
+
+## Global Constraints
+
+- Android kiosk app only (`Android_Kiosk_App/`). No change to iOS, the web kiosk, the portal or the API.
+- Run Gradle from `Android_Kiosk_App/`. One test class: `./gradlew :app:testPlayDebugUnitTest --tests '<fqcn>'`. Build check: `./gradlew :app:assembleDebug`.
+- Card format: one NDEF Text record, language `"en"`, UTF-8, the badge UUID trimmed and lowercased. No Android Application Record.
+- Reader-mode flags: `FLAG_READER_NFC_A or FLAG_READER_NFC_B or FLAG_READER_NFC_F or FLAG_READER_NFC_V or FLAG_READER_NO_PLATFORM_SOUNDS`.
+- Never lock a card (`makeReadOnly` is never called). Format only a tag that is `NdefFormatable` **and** `MifareUltralight`.
+- The app never turns NFC on or changes any device setting; "Open NFC settings" only starts `Settings.ACTION_NFC_SETTINGS`.
+- NFC reads never go onto the shared `ScanBus`.
+- The Welcome copy ("Scan Your QR Code" / "Scan your code with the reader") is unchanged.
+- All new copy is the spec's or this plan's exact strings, American English. Dialogs have rounded corners (`RoundedCornerShape(16.dp)`, as `PickerDialog`).
+- Never edit or reflow a line ending in `// INTERNET-TEST`.
+- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Never stage `local.properties`, `.kotlin/`, `.superpowers/` or build outputs.
+- Phones without NFC (`NfcState.ABSENT`) look and behave exactly as today.
+
+## Review Focus
+
+1. **The station paused or the key missing:** a tap on a paused Welcome must do nothing (the scan bus already obeys `takesInput`; the NFC route must too). Test in Task 3.
+2. **NFC switched on from the quick-settings shade while the screen stays resumed:** reader mode must start without a pause/resume. Test in Task 2 (state flow flips to ON → `start` called).
+3. **A card tapped twice fast, or held while the lookup is in flight:** must not start a second lookup (`looking` guard). Test in Task 3.
+4. **The admin confirms Overwrite, then taps a different card:** that card is checked afresh, never written blind. Test in Task 4.
+5. **A card already holding this worker's badge, even a locked one:** reported as done, never "locked". Test in Task 4.
+
+---
+
+### Task 1: Card format and content
+
+**Files:**
+- Create: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/core/nfc/BadgeCard.kt`
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/core/nfc/BadgeCardTest.kt` (Robolectric runner, `@Config(sdk = [34])`: `NdefRecord` is a framework class)
+
+**Interfaces:**
+- Produces:
+  - `sealed interface CardContent { data object Empty; data class Text(val value: String); data object Other; data object Unsupported }` (each a `CardContent`)
+  - `fun badgeMessage(badgeUid: String): NdefMessage`
+  - `fun badgeText(message: NdefMessage?): String?` — the first well-known Text record's text, trimmed; null when none or malformed.
+  - `fun cardContent(message: NdefMessage?): CardContent` — null message or every record `TNF_EMPTY` → `Empty`; a Text record → `Text(badgeText)`; anything else → `Other`. (`Unsupported` is produced only by Task 2's adapter.)
+  - `const val BADGE_BYTES: Int` = `badgeMessage(<36-char uuid>).byteArrayLength` (the space a badge needs).
+
+- [ ] **Step 1: Write the failing tests** in `BadgeCardTest`:
+  - `badgeMessageIsOneEnglishTextRecordInLowercase`: `badgeMessage("  6F1C…-UPPER  ")` has 1 record, `tnf == TNF_WELL_KNOWN`, `type` equals `NdefRecord.RTD_TEXT`, and `badgeText(it) == "6f1c…-upper"`; the payload's status byte is `0x02` (UTF-8, language length 2) followed by `"en"`.
+  - `noApplicationRecord`: no record has `TNF_EXTERNAL_TYPE` with type `"android.com:pkg"`.
+  - `badgeTextReadsUtf16Text`: a hand-built Text payload with status bit 7 set and UTF-16 text decodes.
+  - `badgeTextIsNullForMalformedOrMissingText`: language length larger than the payload → null; a URI record only → null; null message → null.
+  - `cardContentClassifies`: null → `Empty`; one `TNF_EMPTY` record → `Empty`; badge message → `Text(uuid)`; `NdefRecord.createUri("https://example.com")` → `Other`; a URI record then a Text record → `Text`.
+  - `badgeBytesFitsAnNtag213`: `BADGE_BYTES` in `1..137` (NTAG213's 144-byte area less TLV overhead).
+- [ ] **Step 2: Run** `./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.core.nfc.BadgeCardTest'` — expect compilation failure.
+- [ ] **Step 3: Implement** `BadgeCard.kt`. Build the record with `NdefRecord.createTextRecord("en", uuid)`; decode by hand (status byte: bit 7 = UTF-16, bits 0–5 = language length).
+- [ ] **Step 4: Run the test class** — expect PASS.
+- [ ] **Step 5: Commit** `feat(android): NFC badge card format`.
+
+---
+
+### Task 2: The NFC seam, reader mode and the container
+
+**Files:**
+- Create: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/input/nfc/NfcCards.kt` (interface + types)
+- Create: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/input/nfc/AndroidNfcCards.kt` (the real adapter)
+- Create: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/input/nfc/NfcReaderEffect.kt`
+- Modify: `Android_Kiosk_App/app/src/main/AndroidManifest.xml` (after the camera feature lines)
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/AppContainer.kt` (constructor override + `val nfc`)
+- Modify: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/TestContainer.kt` (param `nfc: NfcCards = FakeNfcCards()`)
+- Create: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/input/nfc/FakeNfcCards.kt`
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/input/nfc/NfcReaderEffectTest.kt`
+
+**Interfaces:**
+- Consumes: Task 1's `CardContent`, `cardContent`, `badgeText`.
+- Produces:
+  - `enum class NfcState { ABSENT, OFF, ON }`
+  - `interface NfcCard { val id: String /* hardware UID, hex */; val content: CardContent; val writable: Boolean; val capacity: Int /* max NDEF bytes; -1 when unknown (a blank NTAG not yet formatted) */; fun write(message: NdefMessage): Boolean /* blocking; true only when written AND read back byte-equal */ }`
+  - `interface NfcCards { val state: StateFlow<NfcState>; fun refresh(); fun start(activity: Activity, onCard: (NfcCard) -> Unit); fun stop(activity: Activity) }` — `onCard` runs on the NFC binder thread.
+  - `@Composable fun NfcReaderEffect(cards: NfcCards, onCard: (NfcCard) -> Unit)` — while composed: on every `ON_RESUME` calls `cards.refresh()`; while the lifecycle is at least RESUMED and `state == ON`, reader mode is started; it is stopped on `ON_PAUSE`, when the state leaves `ON`, and on dispose. The activity comes from `LocalActivity.current`.
+  - `AppContainer(nfcOverride: NfcCards? = null)` and `val nfc: NfcCards = nfcOverride ?: AndroidNfcCards(app)`.
+  - Test fake `class FakeNfcCards(initial: NfcState = NfcState.ABSENT) : NfcCards` with `fun set(state: NfcState)`, `val starts: Int`, `val stops: Int`, `val reading: Boolean`, `fun tap(card: NfcCard)` (invokes the current callback on the calling thread; throws if not reading), `var refreshes: Int`; and `class FakeNfcCard(override val id: String = "04A1", override val content: CardContent = CardContent.Empty, override val writable: Boolean = true, override val capacity: Int = 137, var writeResult: Boolean = true) : NfcCard` recording `val written: MutableList<NdefMessage>`.
+
+- [ ] **Step 1: Write the failing tests** in `NfcReaderEffectTest` (Robolectric, `createAndroidComposeRule<ComponentActivity>()`):
+  - `startsWhenOnAndResumed`: fake ON, compose `NfcReaderEffect(fake) {}` → `fake.reading` true, `starts == 1`.
+  - `neverStartsWhenAbsentOrOff`: ABSENT → `starts == 0`; OFF → `starts == 0`.
+  - `startsWhenNfcIsSwitchedOnWhileResumed`: OFF, compose, then `fake.set(ON)` → `reading` true.
+  - `stopsWhenSwitchedOffAndOnDispose`: ON → `set(OFF)` → `reading` false; ON again, then remove the composable → `reading` false.
+  - `pauseStopsAndResumeRestartsAndRefreshes`: move the activity to STARTED (`compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)`) → `reading` false; back to RESUMED → `reading` true and `refreshes` grew.
+  - `aTapReachesTheCallback`: ON, `fake.tap(FakeNfcCard(content = CardContent.Text("x")))` → the callback received it.
+- [ ] **Step 2: Run** `./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.input.nfc.NfcReaderEffectTest'` — expect compilation failure.
+- [ ] **Step 3: Implement** `NfcCards.kt`, `NfcReaderEffect.kt`, `FakeNfcCards.kt`, the `AppContainer` and `TestContainer` changes, and the manifest lines:
+  ```xml
+  <uses-permission android:name="android.permission.NFC" />
+  <uses-feature android:name="android.hardware.nfc" android:required="false" />
+  ```
+- [ ] **Step 4: Implement `AndroidNfcCards(app: Application)`**, thin, no logic beyond mapping:
+  - `NfcAdapter.getDefaultAdapter(app)` null → state `ABSENT` forever. Otherwise `ON`/`OFF` from `isEnabled`, kept current by `refresh()` and by a receiver for `NfcAdapter.ACTION_ADAPTER_STATE_CHANGED` registered once with `ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)`.
+  - `start`: `enableReaderMode(activity, callback, <Global Constraints flags>, null)`; `stop`: `disableReaderMode(activity)`. Both on the main thread; catch and log `IllegalStateException` / `UnsupportedOperationException`.
+  - Tag → `NfcCard`: `id` = `tag.id` as uppercase hex. `Ndef.get(tag)` non-null → `content = cardContent(ndef.cachedNdefMessage)`, `writable = ndef.isWritable`, `capacity = ndef.maxSize`. Else `NdefFormatable.get(tag) != null && MifareUltralight.get(tag) != null` → `Empty`, writable, capacity −1. Else → `Unsupported`, not writable, capacity 0.
+  - `write`: Ndef path `connect` → `writeNdefMessage` → `ndefMessage` read-back → compare `toByteArray()`; formatable path `connect` → `format(message)` → close → `Ndef.get(tag)` connect → read back → compare. Any exception → false. Always close.
+- [ ] **Step 5: Run** the test class — expect PASS; then `./gradlew :app:assembleDebug` — expect BUILD SUCCESSFUL.
+- [ ] **Step 6: Commit** `feat(android): NFC reader mode seam`.
+
+---
+
+### Task 3: The Time Clock takes a card tap
+
+**Files:**
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/timeclock/flow/TimeclockFlowViewModel.kt` (beside `onScan`, ~line 256)
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/timeclock/TimeclockFlowScreen.kt` (beside the scan-bus `LaunchedEffect`, ~line 89)
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/ui/screens/timeclock/flow/TimeclockFlowViewModelTest.kt`
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/ui/screens/timeclock/TimeclockFlowScreenTest.kt`
+
+**Interfaces:**
+- Consumes: Task 2's `NfcReaderEffect`, `container.nfc`, `FakeNfcCards`, `FakeNfcCard`; Task 1's `CardContent`.
+- Produces: `fun TimeclockFlowViewModel.onCard(text: String?)` — same guards as `onScan` (ignored while `looking` or off Welcome / Enter Your Name); null or blank → `notFound(NOT_FOUND, clear = true)`; otherwise `onScan(text.trim())`.
+
+- [ ] **Step 1: Write the failing VM tests** (existing rig, `JIMMY.badge_uid == "B-UID-1"`):
+  - `aCardWithAKnownBadgeFindsThePerson`: `onCard("B-UID-1")` → step `CONFIRM`, person `p1`.
+  - `aCardNobodyOwnsIsNotFound`: `onCard("nobody")` → step unchanged, `message == "We couldn't find that code."`.
+  - `aCardWithNoBadgeIsNotFound`: `onCard(null)` → same message.
+  - `aCardOffTheTypingStepsIsIgnored`: at `CONFIRM`, `onCard("B-UID-1")` → still `CONFIRM`, no new `status:` call.
+  - `aSecondTapWhileLookingIsIgnored`: make `statusResult` suspend on a `CompletableDeferred`; `onCard("B-UID-1")`, `onCard("B-UID-1")` → `backend.calls.count { it.startsWith("status:") } == 1`.
+- [ ] **Step 2: Run** `./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.ui.screens.timeclock.flow.TimeclockFlowViewModelTest'` — expect the new tests to fail to compile.
+- [ ] **Step 3: Implement `onCard`.**
+- [ ] **Step 4: Write the failing screen tests** (extend `rig` to take `nfc: NfcCards` into `testContainer(nfc = …)` and a `paused: Boolean = false` passed to `TimeclockFlowScreen`):
+  - `aCardTapSelectsThePerson`: `FakeNfcCards(NfcState.ON)`; `fake.tap(FakeNfcCard(content = CardContent.Text("B-UID-1")))`; idle the main looper and compose → "Is this you?" shown, person `p1`.
+  - `aBlankCardIsNotFound`: tap `FakeNfcCard(content = CardContent.Empty)` → "We couldn't find that code." shown.
+  - `aPausedStationIgnoresTaps`: `mode = TcMode.STATION`, `paused = true`, tap a known badge → step stays `WELCOME`, no message.
+  - `readerModeIsHeldOnlyWhileTheTimeClockIsShown`: `fake.reading` true while composed; false after the content is removed.
+  - `noNfcChangesNothing`: `FakeNfcCards()` (ABSENT) → `starts == 0`.
+- [ ] **Step 5: Wire the screen**: `NfcReaderEffect(container.nfc) { card -> val text = (card.content as? CardContent.Text)?.value; mainExecutor.execute { if (takesInput) vm.onCard(text) } }`, where `mainExecutor = ContextCompat.getMainExecutor(LocalContext.current)` and `takesInput` is the screen's existing `rememberUpdatedState`. Read `card.content` on the binder thread; call the VM only on the main thread.
+- [ ] **Step 6: Run** both test classes — expect PASS.
+- [ ] **Step 7: Commit** `feat(android): a badge card tap on the Time Clock`.
+
+---
+
+### Task 4: The card writer
+
+**Files:**
+- Create: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/NfcCardWriter.kt`
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/ui/screens/rolodex/NfcCardWriterTest.kt` (Robolectric for `NdefMessage`)
+
+**Interfaces:**
+- Consumes: Task 1's `badgeMessage`, `BADGE_BYTES`, `CardContent`; Task 2's `NfcCard`, `NfcState`; `ScanSoundKind`.
+- Produces:
+  - `enum class WriteStep { NFC_OFF, WAITING, CONFIRM, HOLD_AGAIN, WRITING, DONE }`
+  - `data class WriteUi(val step: WriteStep, val text: String, val error: String? = null)`
+  - `class NfcCardWriter(workerName: String, badgeUid: String, owners: Map<String, String> /* lowercased badge → display name */, nfc: NfcState, sound: (ScanSoundKind) -> Unit = {})` with `val state: StateFlow<WriteUi>`, `fun onNfc(state: NfcState)`, `@Synchronized fun onCard(card: NfcCard)` (binder thread; may write), `fun confirm()`.
+
+**Exact copy** (`<W>` = worker's display name, `<O>` = the owner's):
+
+| Step / case | `text` | `error` |
+|---|---|---|
+| WAITING | `Hold a blank NFC card to the back of the phone.` | — |
+| NFC_OFF | `NFC is turned off on this phone.` | — |
+| CONFIRM, another worker's badge | `This card is <O>'s badge. Write <W>'s badge over it?` | — |
+| CONFIRM, anything else on it | `This card already has other data on it. Replace it with <W>'s badge?` | — |
+| HOLD_AGAIN | `Hold the same card to the phone again.` | — |
+| WRITING | `Writing… hold the card still.` | — |
+| DONE, written | `Card written. Tapping it on the Time Clock now finds <W>.` | — |
+| DONE, already | `This card is already <W>'s badge.` | — |
+| WAITING + unsupported | WAITING text | `This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card.` |
+| WAITING + locked | WAITING text | `This card is locked and can't be written.` |
+| WAITING + too small | WAITING text | `This card is too small for a badge.` |
+| WAITING + write failed | WAITING text | `Couldn't write the card. Hold it still against the phone and try again.` |
+
+**Decision order in `onCard`** (only in WAITING or HOLD_AGAIN; ignored otherwise):
+1. In HOLD_AGAIN with `card.id` equal to the armed id → write (step 7).
+2. Any other card in HOLD_AGAIN → disarm and evaluate it from step 3 as a fresh tap.
+3. `Unsupported` → error.
+4. `Text(v)` with `v.equals(badgeUid, ignoreCase = true)` → DONE "already", sound GOOD, no write.
+5. `!writable` → locked error. `capacity in 0 until BADGE_BYTES` → too small error.
+6. `Text(v)` owned by someone in `owners` → CONFIRM (other worker); `Text` not owned, or `Other` → CONFIRM (other data). Arm `card.id`. `Empty` → write.
+7. Write: step WRITING, `card.write(badgeMessage(badgeUid))`; true → DONE written, sound GOOD; false → WAITING + write-failed error, sound NOT_FOUND.
+Every error sets WAITING with the error and plays NOT_FOUND. `confirm()` in CONFIRM → HOLD_AGAIN. `onNfc(OFF)` → NFC_OFF from any step but DONE and WRITING; `onNfc(ON)` from NFC_OFF → WAITING.
+
+- [ ] **Step 1: Write the failing tests**, one per row of the decision order plus: `blankCardIsWritten` (one message written, equal to `badgeMessage(badge)`), `blankFormatableCardWithUnknownCapacityIsWritten` (capacity −1), `lockedCardWithThisBadgeIsAlreadyDone`, `anotherWorkersCardAsksWithTheirName`, `foreignDataAsks`, `confirmThenSameCardWrites`, `confirmThenDifferentBlankCardIsWrittenAfterAFreshCheck`, `confirmThenDifferentForeignCardAsksAgain`, `writeFailureStaysOpenWithTheError`, `tapsDuringConfirmAreIgnored`, `nfcOffAndBackOn`, `soundsPlayed` (GOOD on done, NOT_FOUND on each error).
+- [ ] **Step 2: Run** `./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.ui.screens.rolodex.NfcCardWriterTest'` — expect compilation failure.
+- [ ] **Step 3: Implement** `NfcCardWriter.kt`.
+- [ ] **Step 4: Run** — expect PASS.
+- [ ] **Step 5: Commit** `feat(android): NFC card writer`.
+
+---
+
+### Task 5: Write NFC card on the Rolodex worker page
+
+**Files:**
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/RolodexViewModel.kt` (`RolodexUi`, `select`, `openCreated`, `refresh`)
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/WorkerPage.kt` (`WorkerView` header and reason line)
+- Create: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/NfcWriteDialog.kt`
+- Create: `docs/android-nfc-hardware-script.md`
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/ui/screens/rolodex/RolodexViewModelTest.kt`, `WorkerPageTest.kt`, new `NfcWriteDialogTest.kt`
+
+**Interfaces:**
+- Consumes: Task 2's `container.nfc`, `NfcReaderEffect`, fakes; Task 4's `NfcCardWriter`, `WriteStep`, `WriteUi`.
+- Produces:
+  - `RolodexUi.badgeUid: String?` — the selected worker's badge from `db.people().get(id)?.badgeUid`, read on `select`, `openCreated` and `refresh`; null when unknown.
+  - `@Composable internal fun NfcWriteDialog(workerName: String, badgeUid: String, onDismiss: () -> Unit)` — reads `owners` from `LocalAppContainer.current.db.people().all()` (badge lowercased → displayName) before creating the writer.
+- Copy: button `Write NFC card` (testTag `worker-nfc`); disabled reason `This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again.`; dialog title `WRITE NFC CARD` (the PickerDialog label style), then the worker's name, then `WriteUi.text` and `error`; buttons `Cancel` (every step but DONE), `Overwrite` (CONFIRM, calls `confirm()`), `Open NFC settings` (NFC_OFF, starts `Settings.ACTION_NFC_SETTINGS`), `Done` (DONE, dismisses). Test tags `nfc-write-dialog`, `nfc-write-text`, `nfc-write-error`, `nfc-write-overwrite`, `nfc-write-settings`, `nfc-write-done`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - RolodexViewModelTest `selectReadsTheBadgeFromThePeopleTable` (insert a `PersonEntity` with `badgeUid = "b-1"`, select → `badgeUid == "b-1"`), `aNewWorkerHasNoBadgeYet` (created via `openCreated` path → null).
+  - WorkerPageTest `noNfcNoButton` (default fake ABSENT → no `worker-nfc`), `nfcShowsTheButtonBesideEdit` (ON + badge → enabled, both layouts), `nfcOffStillShowsTheButton` (OFF → shown, enabled), `noBadgeDisablesTheButtonAndSaysWhy` (the reason text shown), `offlineStillWrites` (offline page → enabled), `notGatedOnEdit` (`can_edit = false` → enabled).
+  - NfcWriteDialogTest: `waitingThenBlankCardWritten` (tap `FakeNfcCard(Empty)` → "Card written. Tapping it on the Time Clock now finds <W>." and `Done`), `overwriteFlow` (owner card → `Overwrite` shown → click → "Hold the same card to the phone again." → same-id tap → written), `nfcOffShowsSettingsButton` (OFF → `nfc-write-settings` shown; clicking starts an intent with action `Settings.ACTION_NFC_SETTINGS`, checked via `shadowOf(activity).nextStartedActivity`), `cancelStopsReaderMode` (Cancel → dialog gone, `fake.reading` false), and rounded corners (the dialog surface uses `RoundedCornerShape(16.dp)`, as `PickerDialog`).
+- [ ] **Step 2: Run** the three classes — expect failures.
+- [ ] **Step 3: Implement** `RolodexUi.badgeUid`, the button (MiniButton, left of Edit, 8 dp gap, shown when `container.nfc.state != ABSENT`, enabled when `badgeUid != null`), the reason line (same style as the Edit reason line, shown only when the button is shown and disabled), and `NfcWriteDialog` (a `Dialog` like `PickerDialog`; `NfcReaderEffect(container.nfc, writer::onCard)` for as long as the dialog is open (the writer ignores taps outside WAITING and HOLD_AGAIN; dropping reader mode mid-dialog would let the system hand a card still on the phone to another app); collects `container.nfc.state` into `writer.onNfc`; plays sounds through `container.sound::play`).
+- [ ] **Step 4: Run** the three classes — expect PASS.
+- [ ] **Step 5: Write** `docs/android-nfc-hardware-script.md`: numbered steps for the Pixel with blank NTAG21x cards, each with its expected result: write a card; Done; tap it on the Timeclock tile → Is this you? with photo → Clock In; same on a Time Clock station; overwrite with confirm; tap a card of another worker in the writer (asks with name); tap a bank card and a blank card on the Time Clock (red not found, no Wallet); NFC off → the dialog's message and settings button, back with NFC on → waiting; NFC toggled from the shade while the Time Clock is open; a tap on Home or Scanning behaves as before. Launch only with `adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.serversherpa.kiosk/.MainActivity`.
+- [ ] **Step 6: Run the full suite** `./gradlew :app:testPlayDebugUnitTest` in the foreground — expect 0 failures (known load flakes: rerun the failing class alone before treating it as real).
+- [ ] **Step 7: Commit** `feat(android): Write NFC card in the Rolodex`.
