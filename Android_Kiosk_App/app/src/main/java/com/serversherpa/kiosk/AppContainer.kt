@@ -341,10 +341,13 @@ class AppContainer(
     }
 
     fun start() {
-        // URLs typed before the environment picker become the saved environment (once). Until it
-        // lands, config already resolves them the same way. Nothing may escape the scope.
+        // URLs typed before the environment picker become the saved environment (once), then the
+        // build's default is saved when nothing is, so a later build with another default never
+        // moves this kiosk. Until they land, config already resolves the same way. Nothing may
+        // escape the scope.
         scope.launch {
             try { environments.migrateIfNeeded(defaultEnvironment.portalUrl) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            try { environments.pinIfUnsaved(defaultEnvironment) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
         }
         internetTest.start(auth.state, prefs.devMode, heartbeat.setupCleared) // INTERNET-TEST
         // Two launches: the footer's sync line must not wait on auth's network call.

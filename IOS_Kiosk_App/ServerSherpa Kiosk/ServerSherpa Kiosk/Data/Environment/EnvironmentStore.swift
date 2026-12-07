@@ -35,6 +35,14 @@ final class EnvironmentStore {
         return true
     }
 
+    /// When nothing valid is saved, saves what the kiosk connects to now (`current(fallback)`, the
+    /// build's default). Run at every launch after `migrateIfNeeded`, so a later build with
+    /// another default never moves a kiosk without a switch (which wipes the old server's data).
+    func pinIfUnsaved(_ fallback: SavedEnvironment) {
+        guard saved == nil else { return }
+        save(current(fallback))
+    }
+
     /// Whether `save(env)` would save it (it passes the read-back check).
     func accepts(_ env: SavedEnvironment) -> Bool { Self.checked(env) != nil }
 

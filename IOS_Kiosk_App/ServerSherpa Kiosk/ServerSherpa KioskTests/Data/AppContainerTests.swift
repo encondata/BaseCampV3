@@ -25,11 +25,12 @@ struct AppContainerTests {
         c.onBackground()
     }
 
-    /// With nothing saved, the kiosk connects to the build's default environment (Dev in tests).
-    @Test func nothingSavedUsesTheBuildDefaultEnvironment() throws {
+    /// With nothing saved, the kiosk connects to the build's default environment (Dev in tests)
+    /// and saves it when the app starts, so a later build with another default never moves it.
+    @Test func nothingSavedPinsTheBuildDefaultEnvironment() throws {
         let c = AppContainer(defaults: freshDefaults(), secrets: MemorySecretStore(),
                              modelContainer: try KioskSchema.inMemoryContainer(), backgroundTask: NoBackgroundTasking())
-        #expect(c.environments.saved == nil)
+        #expect(c.environments.saved == .named(id: "dev", name: "Dev", domain: "dev.serversherpa.com"))
         #expect(c.config.apiUrl == "https://api.dev.serversherpa.com")
         #expect(c.config.portalUrl == "https://portal.dev.serversherpa.com")
         #expect(c.environmentList.url == Environments.statusListURL)

@@ -152,6 +152,37 @@ class EnvironmentStoreTest {
         assertNull(raw()[legacyApi])
     }
 
+    /** A kiosk with nothing saved keeps the default it started on: a later build whose default is
+     *  another environment doesn't move it (only a switch does, and a switch wipes). */
+    @Test fun pinSavesTheDefaultSoALaterBuildsDefaultDoesNotMoveTheKiosk() = runBlocking {
+        val dev = Environments.byId("dev")!!.asSaved()
+        val prod = Environments.byId("prod")!!.asSaved()
+        store.pinIfUnsaved(dev)
+        assertEquals(dev, store.saved.first())
+        store.pinIfUnsaved(prod)                                  // the next build's default
+        assertEquals(dev, store.current(prod).first())
+    }
+
+    @Test fun pinNeverReplacesASavedOrMigratedEnvironment() = runBlocking {
+        val dev = Environments.byId("dev")!!.asSaved()
+        store.save(uat)
+        store.pinIfUnsaved(dev)
+        assertEquals(uat, store.saved.first())
+
+        data.edit { it.remove(environmentKey); it[legacyApi] = "http://10.10.48.103:8000" }
+        store.pinIfUnsaved(dev)                                   // before the migration lands, too
+        assertEquals(SavedEnvironment.Custom("http://10.10.48.103:8000", dev.portalUrl), store.saved.first())
+    }
+
+    /** A saved value that fails its check counts as nothing saved, so the pin replaces it with
+     *  the default the kiosk was already falling back to. */
+    @Test fun pinReplacesATamperedSavedEnvironmentWithTheDefault() = runBlocking {
+        val dev = Environments.byId("dev")!!.asSaved()
+        data.edit { it[environmentKey] = """{"kind":"named","id":"uat","name":"UAT","domain":"evil.example.com"}""" }
+        store.pinIfUnsaved(dev)
+        assertEquals(dev, store.saved.first())
+    }
+
     /** Before the migration has run (it runs in the background at start), what the kiosk connects
      *  to is already what the migration will save, so no call goes to the build default meanwhile. */
     @Test fun theOldUrlsAreUsedUntilTheMigrationLands() = runBlocking {

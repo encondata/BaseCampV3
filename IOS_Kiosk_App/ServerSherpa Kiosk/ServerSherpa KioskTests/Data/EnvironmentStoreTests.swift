@@ -137,6 +137,43 @@ struct EnvironmentStoreTests {
         #expect(defaults.object(forKey: "ss.kiosk.apiUrl") == nil)
     }
 
+    /// A kiosk with nothing saved keeps the default it started on: a later build whose default is
+    /// another environment doesn't move it (only a switch does, and a switch wipes).
+    @Test func pinSavesTheDefaultSoALaterBuildsDefaultDoesNotMoveTheKiosk() throws {
+        let dev = try #require(Environments.byId("dev")).asSaved
+        let prod = try #require(Environments.byId("prod")).asSaved
+        make().pinIfUnsaved(dev)
+        #expect(make().saved == dev)
+        let nextBuild = make()
+        nextBuild.pinIfUnsaved(prod)
+        #expect(nextBuild.current(prod) == dev)
+    }
+
+    @Test func pinNeverReplacesASavedOrMigratedEnvironment() throws {
+        let dev = try #require(Environments.byId("dev")).asSaved
+        let store = make()
+        store.save(uat)
+        store.pinIfUnsaved(dev)
+        #expect(store.saved == uat)
+
+        defaults.removeObject(forKey: "ss.kiosk.environment")
+        defaults.set("http://10.10.48.103:8000", forKey: "ss.kiosk.apiUrl")
+        let upgraded = make()
+        upgraded.migrateIfNeeded(defaultPortal: defaultPortal)
+        upgraded.pinIfUnsaved(dev)
+        #expect(upgraded.saved == .custom(apiUrl: "http://10.10.48.103:8000", portalUrl: defaultPortal))
+    }
+
+    /// A saved value that fails its check counts as nothing saved, so the pin replaces it with the
+    /// default the kiosk was already falling back to.
+    @Test func pinReplacesATamperedSavedEnvironmentWithTheDefault() throws {
+        let dev = try #require(Environments.byId("dev")).asSaved
+        defaults.set(#"{"kind":"named","id":"uat","name":"UAT","domain":"evil.example.com"}"#, forKey: "ss.kiosk.environment")
+        let store = make()
+        store.pinIfUnsaved(dev)
+        #expect(store.saved == dev)
+    }
+
     /// Before the migration has run, what the kiosk connects to is already what the migration
     /// will save, so nothing ever goes to the build default meanwhile.
     @Test func theOldUrlsAreUsedUntilTheMigrationLands() {

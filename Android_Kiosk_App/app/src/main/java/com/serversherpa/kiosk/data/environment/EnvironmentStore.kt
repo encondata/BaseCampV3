@@ -52,6 +52,14 @@ class EnvironmentStore(private val prefs: KioskPrefs) {
         prefs.migrateLegacyUrls { api, portal -> Environments.migrate(api, portal, defaultPortal)?.let(::encode) }
     }
 
+    /** When nothing valid is saved, saves what the kiosk connects to now (old typed URLs as
+     *  [current] resolves them, else [default], the build's default), in one write. Run at every
+     *  launch after [migrateIfNeeded], so a later build with another default never moves a kiosk
+     *  without a switch (which wipes the old server's data). */
+    suspend fun pinIfUnsaved(default: SavedEnvironment) {
+        prefs.pinEnvironment { p -> if (decode(p.environment) != null) null else encode(resolve(p, default)) }
+    }
+
     private fun resolve(p: EnvironmentPrefs, default: SavedEnvironment): SavedEnvironment =
         if (p.environment != null) decode(p.environment) ?: default
         else Environments.migrate(p.legacyApiUrl, p.legacyPortalUrl, default.portalUrl) ?: default

@@ -100,6 +100,9 @@ final class AppContainer {
         // URLs typed before the environment picker become the saved environment, before anything
         // reads the config (one main-actor step; `current` reads them the same way meanwhile).
         environments.migrateIfNeeded(defaultPortal: defaultEnvironment.portalUrl)
+        // Then the build's default is saved when nothing is, so this kiosk stays where it is when
+        // a later build changes the default (Devices builds moving from Dev to Prod).
+        environments.pinIfUnsaved(defaultEnvironment)
         let config = KioskConfig(store: environments, defaultEnvironment: defaultEnvironment)
         let identity = Identity(prefs: prefs, secrets: secrets)
         let cookies = RefreshCookie(secrets: secrets)

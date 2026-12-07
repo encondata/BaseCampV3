@@ -217,6 +217,15 @@ class KioskPrefs(private val store: DataStore<Preferences>) {
     }
     suspend fun setEnvironment(json: String) { store.edit { it[Keys.environment] = json } }
 
+    /** In one write: [pick] sees what is stored now and answers the environment JSON to save,
+     *  or null to leave it as it is. */
+    suspend fun pinEnvironment(pick: (EnvironmentPrefs) -> String?) {
+        store.edit { p ->
+            pick(EnvironmentPrefs(p[Keys.environment], p[Keys.legacyApiUrl], p[Keys.legacyPortalUrl]))
+                ?.let { p[Keys.environment] = it }
+        }
+    }
+
     /**
      * The URLs typed before the picker, in one write: with no environment saved, [convert]'s
      * answer (when not null) is saved as the environment; the old keys are removed either way.
