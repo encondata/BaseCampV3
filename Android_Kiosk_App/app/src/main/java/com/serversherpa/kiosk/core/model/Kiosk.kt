@@ -86,6 +86,10 @@ data class KioskSetupIn(
     val station_type: String? = null,
 )
 
+/** POST /kiosk/setup/clear: which kiosk goes back to not set up. */
+@Serializable
+data class KioskSetupClearIn(val serial: String)
+
 /** The API's KioskSetupOut: a Time Clock station's setup may have no move, site or scan type. */
 @Serializable
 data class KioskSetupResult(

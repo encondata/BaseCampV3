@@ -14,6 +14,7 @@ import com.serversherpa.kiosk.core.model.SetupOptions
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.api.MemorySecretStore
+import com.serversherpa.kiosk.data.api.SecretStore
 import com.serversherpa.kiosk.data.db.KioskDatabase
 import com.serversherpa.kiosk.data.identity.Identity
 import com.serversherpa.kiosk.data.labels.LabelSettingsStore
@@ -22,7 +23,11 @@ import com.serversherpa.kiosk.data.station.StationKeyStore
 import com.serversherpa.kiosk.data.station.StationStatus
 import com.serversherpa.kiosk.data.sync.Sync
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -216,7 +221,15 @@ class KioskSetupViewModelTest {
 
     private class Rig(val vm: KioskSetupViewModel, val api: FakeKioskApi, val prefs: KioskPrefs, val keys: StationKeyStore, val bodies: MutableList<KioskSetupIn>, val events: MutableList<String>)
 
-    private fun kotlinx.coroutines.test.TestScope.rig(name: String, preKey: String? = null): Rig {
+    /** [saved] runs on the prefs before the ViewModel is made (a setup it opens on); [setupCleared]
+     *  runs as the ViewModel's onSetupCleared, after the event is recorded. [vmScope] is the
+     *  ViewModel's own scope (the test's background scope unless given); [secrets] holds the
+     *  station key. */
+    private suspend fun kotlinx.coroutines.test.TestScope.rig(
+        name: String, preKey: String? = null, setupCleared: suspend () -> Unit = {},
+        vmScope: CoroutineScope? = null, secrets: SecretStore = MemorySecretStore(),
+        saved: suspend (KioskPrefs) -> Unit = {},
+    ): Rig {
         val bodies = mutableListOf<KioskSetupIn>()
         val events = mutableListOf<String>()
         val api = FakeKioskApi().apply {
@@ -229,13 +242,15 @@ class KioskSetupViewModelTest {
             issueStationKeyResult = { events += "issue"; "tc-key-1" }
         }
         val prefs = KioskPrefs(PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "$name.preferences_pb") })
-        val keys = StationKeyStore(MemorySecretStore())
+        saved(prefs)
+        val keys = StationKeyStore(secrets)
         if (preKey != null) keys.put(preKey, ORIGIN)
         val sync = Sync(api, KioskDatabase.inMemory(ApplicationProvider.getApplicationContext()), backgroundScope)
         val vm = KioskSetupViewModel(
-            api, prefs, Identity(prefs), sync, backgroundScope,
+            api, prefs, Identity(prefs), sync, vmScope ?: backgroundScope,
             station = StationStatus(keys, apiBase = { "https://api.example.com" }, io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)),
             signInBeat = { events += "beat" }, signOut = { events += "signOut" },
+            onSetupCleared = { events += "setupCleared"; setupCleared() },
         )
         return Rig(vm, api, prefs, keys, bodies, events)
     }
@@ -343,5 +358,182 @@ class KioskSetupViewModelTest {
         assertNull(r.keys.get(ORIGIN))
         assertNull(r.prefs.setupSelection.first()?.stationType)
         assertEquals(false, "signOut" in r.events)
+    }
+
+    // ---- Clear setup ----
+
+    /** A Time Clock station on its summary: set up, holding its key, with a portal clear's
+     *  "administrator cleared" notice still up. */
+    private suspend fun kotlinx.coroutines.test.TestScope.stationOnItsSummary(
+        name: String, setupCleared: suspend () -> Unit = {},
+        vmScope: CoroutineScope? = null, secrets: SecretStore = MemorySecretStore(),
+    ): Rig {
+        val r = rig(name, preKey = "tc-key", setupCleared = setupCleared, vmScope = vmScope, secrets = secrets) { prefs ->
+            prefs.applySetupClear("pc1")
+            prefs.setSetupSelection(KioskSetupSelection(siteId = "s9", siteName = "Yard", siteRole = "other", stationType = "timeclock"))
+            prefs.setSetupState(SetupState.COMPLETE)
+        }
+        settle()
+        assertEquals(false, r.vm.state.value.wizardOpen)
+        return r
+    }
+
+    @Test fun clearSetupClearsTheServerThenThePhone() = runTest {
+        lateinit var r: Rig
+        // onSetupCleared runs once the key, the setup and the notice have all gone.
+        r = stationOnItsSummary("x1", setupCleared = {
+            r.events += "phone key=${r.keys.get(ORIGIN)} sel=${r.prefs.setupSelection.first()} notice=${r.prefs.setupClear.first()?.notice}"
+        })
+        // Server first: while the call is out, the phone still holds its key and its setup.
+        r.api.clearSetupResult = { r.events += "server key=${r.keys.get(ORIGIN)} type=${r.prefs.setupSelection.first()?.stationType}" }
+        var cleared = 0
+        r.vm.clearSetup { cleared++; r.events += "home"; true }; settle()
+        assertEquals(listOf(Identity(r.prefs).get().serial), r.api.clearSetups)
+        // ...and the trip Home comes last.
+        assertEquals(listOf("server key=tc-key type=timeclock", "setupCleared", "phone key=null sel=null notice=false", "home"), r.events)
+        assertNull(r.keys.get(ORIGIN))
+        assertNull(r.prefs.setupSelection.first())
+        assertEquals(SetupState.INCOMPLETE, r.prefs.setupState.first())
+        assertEquals(false, r.prefs.setupClear.first()?.notice)
+        assertEquals(1, cleared)
+        assertNull(r.vm.state.value.clearError)
+        // On its way Home the screen keeps the summary it cleared, still "Clearing…": the wizard
+        // never restarts (no first step, no second load of the moves) behind the trip Home.
+        assertEquals(true, r.vm.state.value.clearing)
+        assertEquals(false, r.vm.state.value.wizardOpen)
+        assertEquals("timeclock", r.vm.state.value.clearedSetup?.stationType)
+        assertEquals(false, "setupOptions" in r.api.calls)
+    }
+
+    /** The server cleared it, but a step on the phone failed after the setup was dropped: the
+     *  summary holds with the error and Try again, never a wizard that loaded no moves. */
+    @Test fun aClearFailingOnThePhoneHoldsTheSummaryToTryAgain() = runTest {
+        var fail = true
+        val r = stationOnItsSummary("x3", setupCleared = { if (fail) error("turn-off failed") })
+        r.api.clearSetupResult = { }
+        var cleared = 0
+        r.vm.clearSetup { cleared++; true }; settle()
+        assertNull(r.prefs.setupSelection.first())                       // dropped before the failure
+        assertEquals("unknown_error", r.vm.state.value.clearError)
+        assertEquals(false, r.vm.state.value.clearing)
+        assertEquals(false, r.vm.state.value.wizardOpen)
+        assertEquals("timeclock", r.vm.state.value.clearedSetup?.stationType)
+        assertEquals(0, cleared)
+        fail = false
+        r.vm.clearSetup { cleared++; true }; settle()
+        assertEquals(2, r.api.clearSetups.size)
+        assertNull(r.vm.state.value.clearError)
+        assertEquals(1, cleared)
+        assertEquals("timeclock", r.vm.state.value.clearedSetup?.stationType)   // still the one it cleared
+        assertEquals(false, "setupOptions" in r.api.calls)
+    }
+
+    @Test fun clearSetupFailureKeepsEverything() = runTest {
+        for (error in listOf(ApiError(404, "not_found"), ApiError(0, "network"), ApiError(403, "move_locked"))) {
+            val r = stationOnItsSummary("f${error.status}")
+            r.api.clearSetupResult = { throw error }
+            var cleared = 0
+            r.vm.clearSetup { cleared++; true }; settle()
+            assertEquals(error.code, r.vm.state.value.clearError)
+            assertEquals(false, r.vm.state.value.clearing)
+            assertEquals("tc-key", r.keys.get(ORIGIN))
+            assertEquals("timeclock", r.prefs.setupSelection.first()?.stationType)
+            assertEquals(SetupState.COMPLETE, r.prefs.setupState.first())
+            assertEquals(true, r.prefs.setupClear.first()?.notice)
+            assertEquals(false, r.vm.state.value.wizardOpen)             // still the summary
+            assertEquals(emptyList<String>(), r.events)
+            assertEquals(0, cleared)
+            // Try again: this time the server answers.
+            r.api.clearSetupResult = { }
+            r.vm.clearSetup { cleared++; true }; settle()
+            assertNull(r.vm.state.value.clearError)
+            assertEquals(1, cleared)
+            assertNull(r.prefs.setupSelection.first())
+        }
+    }
+
+    @Test fun clearSetupCallsTheServerOnce() = runTest {
+        val r = stationOnItsSummary("x2")
+        val answer = CompletableDeferred<Unit>()
+        r.api.clearSetupResult = { answer.await() }
+        var cleared = 0
+        r.vm.clearSetup { cleared++; true }; settle()
+        assertEquals(true, r.vm.state.value.clearing)
+        r.vm.clearSetup { cleared++; true }; settle()                  // a second tap while the first is out
+        answer.complete(Unit); settle()
+        assertEquals(1, r.api.clearSetups.size)
+        assertEquals(1, cleared)
+        assertEquals(listOf("setupCleared"), r.events)
+        // Cleared and on its way Home: still "Clearing…", so a tap now does nothing either.
+        assertEquals(true, r.vm.state.value.clearing)
+        r.vm.clearSetup { cleared++; true }; settle()
+        assertEquals(1, r.api.clearSetups.size)
+        assertEquals(1, cleared)
+    }
+
+    /** The key goes before the setup: a key that can't be dropped leaves the setup (and the
+     *  notice) in place, so the phone never holds a station key with no setup. */
+    @Test fun clearSetupDropsTheKeyBeforeTheSetup() = runTest {
+        val secrets = RemoveFails()
+        val r = stationOnItsSummary("x6", secrets = secrets)
+        secrets.fail = true
+        r.api.clearSetupResult = { }
+        var cleared = 0
+        r.vm.clearSetup { cleared++; true }; settle()
+        assertEquals(1, r.api.clearSetups.size)
+        assertEquals("unknown_error", r.vm.state.value.clearError)
+        assertEquals(false, r.vm.state.value.clearing)
+        assertEquals("timeclock", r.prefs.setupSelection.first()?.stationType)
+        assertEquals(SetupState.COMPLETE, r.prefs.setupState.first())
+        assertEquals(true, r.prefs.setupClear.first()?.notice)
+        assertEquals(false, "setupCleared" in r.events)
+        assertEquals(0, cleared)
+    }
+
+    /** A secure store whose removes fail once [fail] is set (after the key has been put). */
+    private class RemoveFails(private val inner: MemorySecretStore = MemorySecretStore()) : SecretStore by inner {
+        var fail = false
+        override fun remove(key: String) { if (fail) error("the secure store refused") else inner.remove(key) }
+    }
+
+    /** The screen goes while the call is out (the shell's Sign out, say), which cancels its
+     *  ViewModel's scope: the server may already have cleared, so the phone still finishes when
+     *  the answer comes, and nothing goes Home from a screen that has gone. */
+    @Test fun leavingTheScreenMidClearStillClearsThePhone() = runTest {
+        val vmScope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val r = stationOnItsSummary("x4", vmScope = vmScope)
+        val answer = CompletableDeferred<Unit>()
+        r.api.clearSetupResult = { answer.await() }
+        var cleared = 0
+        r.vm.clearSetup { cleared++; true }; settle()
+        assertEquals(1, r.api.clearSetups.size)
+        vmScope.cancel(); settle()                                      // the screen has gone
+        answer.complete(Unit); settle()                                 // and the server answers
+        assertNull(r.keys.get(ORIGIN))
+        assertNull(r.prefs.setupSelection.first())
+        assertEquals(SetupState.INCOMPLETE, r.prefs.setupState.first())
+        assertEquals(false, r.prefs.setupClear.first()?.notice)
+        assertEquals(listOf("setupCleared"), r.events)
+        assertEquals(0, cleared)
+        assertEquals(1, r.api.clearSetups.size)
+    }
+
+    /** The clear lands while another screen shows above this one (Settings, from the top bar):
+     *  no trip Home, and this screen, when the person comes back, shows the wizard of a kiosk
+     *  not set up, never a summary stuck on "Clearing…". */
+    @Test fun aClearLandingUnderAnotherScreenLeavesTheWizardBehind() = runTest {
+        val r = stationOnItsSummary("x5")
+        r.api.clearSetupResult = { }
+        var asked = 0
+        r.vm.clearSetup { asked++; false }; settle()
+        assertEquals(1, asked)
+        assertNull(r.prefs.setupSelection.first())
+        assertEquals(listOf("setupCleared"), r.events)
+        assertEquals(false, r.vm.state.value.clearing)
+        assertNull(r.vm.state.value.clearedSetup)
+        assertNull(r.vm.state.value.clearError)
+        assertEquals(true, r.vm.state.value.wizardOpen)
+        assertEquals(0, r.vm.state.value.step)
+        assertEquals(1, r.api.calls.count { it == "setupOptions" })
     }
 }

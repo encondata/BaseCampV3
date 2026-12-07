@@ -122,7 +122,7 @@ class KioskPrefs(private val store: DataStore<Preferences>) {
         }
     }
 
-    /** Kiosk Setup completed: the "an administrator cleared…" banner goes away. */
+    /** Kiosk Setup completed, or its Clear setup succeeded: the "an administrator cleared…" banner goes away. */
     suspend fun dismissSetupClearNotice() {
         store.edit { p ->
             val cur = decodeSetupClear(p[Keys.setupClear]) ?: return@edit

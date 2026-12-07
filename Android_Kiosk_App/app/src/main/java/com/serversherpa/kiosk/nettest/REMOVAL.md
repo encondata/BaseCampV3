@@ -19,7 +19,7 @@ Run these from `Android_Kiosk_App/`.
 
 2. **Delete every line marked `// INTERNET-TEST`.** Each marked line holds only
    Internet Test code, on a line of its own, so deleting the whole line is the
-   whole change. There are 26 of them in the nine files listed below:
+   whole change. There are 27 of them in the ten files listed below:
 
    ```
    grep -rl "// INTERNET-TEST" app/src | xargs sed -i '' '/\/\/ INTERNET-TEST/d'
@@ -59,7 +59,7 @@ The deletion in step 2 doesn't touch either one.
 ## The touch points
 
 Outside the two packages, the app refers to Internet Test in exactly these
-nine files (paths under `app/src/main/java/com/serversherpa/kiosk/`). Each
+ten files (paths under `app/src/main/java/com/serversherpa/kiosk/`). Each
 added fragment sits alone on its own marked line, so the original code on the
 lines around it is the same with or without it.
 
@@ -73,6 +73,7 @@ lines around it is the same with or without it.
 | `ui/screens/timeclock/screens/ConfirmPerson.kt` | 2 | An import and the `.let(InternetTestRoutes::portal)` step in `loadPhoto()` (the Time Clock photo download) |
 | `ui/screens/timeclock/screens/TcShell.kt` | 2 | An import and the `NetTestChip(onLightPaper = true)` in the Time Clock's header (`TcHeader`), between the wordmark and the clock |
 | `ui/screens/settings/DeveloperPanel.kt` | 2 | An import and the `InternetTestSection()` call |
+| `ui/screens/setup/KioskSetupScreen.kt` | 1 | The `onSetupCleared = { container.internetTest.onSetupDropped() },` argument to `KioskSetupViewModel`: Kiosk Setup's Clear setup turns the switch off, as a dropped setup does |
 | `ui/shell/KioskShell.kt` | 4 | Two imports; the `NetTestChip(...)` in the top bar; the "Net test" footer item |
 
 With the marked lines gone, `zebraSession()` again calls

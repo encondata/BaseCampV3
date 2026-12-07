@@ -141,6 +141,25 @@ class OkHttpKioskApiEndpointsTest {
         }
     }
 
+    @Test fun clearSetupPostsTheSerial() = runBlocking<Unit> {
+        ApiHarness(tmp.root).use { h ->
+            h.signIn()
+            h.server.enqueue(jsonResponse(200, """{"device_id":"d"}"""))
+            h.api.clearSetup("serial")
+            val req = h.server.takeRequest()
+            assertEquals("POST", req.method); assertEquals("/kiosk/setup/clear", req.path)
+            assertEquals("Bearer tok1", req.getHeader("Authorization"))
+            assertEquals("""{"serial":"serial"}""", req.body.readUtf8())
+            // An older server without the route.
+            h.server.enqueue(jsonResponse(404, """{"detail":"Not Found"}"""))
+            try { h.api.clearSetup("serial"); fail() } catch (e: ApiError) { assertEquals(404, e.status) }
+            h.server.takeRequest()
+            h.server.enqueue(jsonResponse(403, """{"detail":{"code":"move_locked"}}"""))
+            try { h.api.clearSetup("serial"); fail() } catch (e: ApiError) { assertEquals("move_locked", e.code) }
+            h.server.takeRequest()
+        }
+    }
+
     @Test fun sessionTimeclockSendsTheDeviceZone() = runBlocking {
         ApiHarness(tmp.root).use { h ->
             h.signIn()

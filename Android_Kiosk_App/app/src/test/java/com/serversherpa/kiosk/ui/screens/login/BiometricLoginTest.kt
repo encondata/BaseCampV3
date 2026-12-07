@@ -44,10 +44,12 @@ import com.serversherpa.kiosk.data.auth.BIOMETRIC_REMOVED_MESSAGE
 import com.serversherpa.kiosk.data.auth.BiometricPrompter
 import com.serversherpa.kiosk.data.auth.BiometricReadiness
 import com.serversherpa.kiosk.data.auth.FakeBiometricKeys
+import com.serversherpa.kiosk.data.config.KioskConfig
 import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.data.prefs.BiometricEnrollment
 import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.testContainer
+import com.serversherpa.kiosk.useApi
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.guards.TIMECLOCK_RETURN_MS
 import com.serversherpa.kiosk.ui.screens.settings.FINGERPRINT_NOT_YOURS_TEXT
@@ -512,6 +514,21 @@ class BiometricLoginTest {
         assertEquals("", emailField())                                     // the leftover enrollment's email never shows
         assertEquals(0, prompter.calls)
         assertFalse("bioChallenge" in station.api.calls)
+    }
+
+    /** A station key with no saved setup makes this a shared station: a password sign-in offers no
+     *  fingerprint. The key is stored under the API's origin, which here isn't the URL as typed
+     *  (the port is left out), and the check reads it there, so it never deletes the key. */
+    @Test fun aStationKeyWithNoSetupBlocksTheOfferAndStays() {
+        val p = enrolledPhone(enrolled = false)
+        runBlocking {
+            p.c.environments.useApi("https://api.example.test")             // origin https://api.example.test:443
+            val origin = KioskConfig.originOf(p.c.config.apiUrlNow())!!
+            p.c.stationKeys.put("k1", origin)
+            p.c.auth.login("tina@example.com", "pw")
+            assertFalse(p.c.biometric.offerEnroll())
+            assertEquals("k1", p.c.stationKeys.get(origin))
+        }
     }
 
     @Test fun noCardWhileAMoveLockedSessionIsSignedIn() {

@@ -478,7 +478,8 @@ class HeartbeatOut(KioskConfigReplyMixin):
     registration: Literal["ok", "soon", "expired", "none"]
     token_expires_at: datetime | None
     client_ip: str | None = None  # the caller's public address as the API sees it
-    # Clear Setup: the pending request id, repeated until acknowledged.
+    # Clear Setup: the pending request id, repeated until acknowledged,
+    # cleared by the kiosk, or cancelled.
     clear_setup: uuid.UUID | None = None
 
 
@@ -3968,6 +3969,14 @@ class KioskSetupOut(BaseModel):
     site_role: Literal["source", "destination", "other"] | None
     scan_status: str | None
     scan_status_label: str | None
+
+
+class KioskSetupClearIn(BaseModel):
+    serial: str = Field(min_length=1, max_length=120)
+
+
+class KioskSetupClearOut(BaseModel):
+    device_id: uuid.UUID
 
 
 # ── kiosk local-data sync ──

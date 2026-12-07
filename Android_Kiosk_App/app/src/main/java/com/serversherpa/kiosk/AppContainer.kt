@@ -205,7 +205,8 @@ class AppContainer(
     /** Fingerprint or face sign-in on a personal phone: the offer, Turn on, the card, Forget. */
     val biometric = BiometricSignIn(
         api, auth, biometricKeysOverride ?: AndroidBiometricKeys(app), prefs, identity,
-        stationKeyPresent = { withContext(Dispatchers.IO) { stationKeys.get(config.apiUrlNow()) != null } },
+        // Read at the API's origin, where the key is stored: a read under any other URL deletes it.
+        stationKeyPresent = { station.credentials() != null },
     )
     /** The Turn on sheet after a password sign-in (KioskApp shows it over any signed-in screen). */
     val enrollOffer = EnrollOffer(biometric, auth, scope)

@@ -108,6 +108,10 @@ Labels are made on the device by the shared TypeScript generator in `../kiosk/sr
 
 **Room schema.** Version 2 adds the label tables. Schemas are exported to `app/schemas/` and committed; export the new one before changing an entity.
 
+## Kiosk Setup
+
+- **Clear setup** (on the summary, after a confirm) clears the setup on the server, then on the phone: the move, site and scan type, and a Time Clock station along with its key. The sign-in, unsent scans and fingerprint sign-in stay. It ends on Home. If the server can't be reached or refuses, nothing changes on the phone. Design: `../docs/superpowers/specs/2026-12-07-kiosk-setup-clear-design.md`.
+
 ## Time Clock station
 
 Kiosk Setup › **Time Clock** makes this device a dedicated time clock. It signs out to a Welcome screen, and crews clock in and out there by name or with the QR code from the portal's /me page.

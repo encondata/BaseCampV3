@@ -309,6 +309,7 @@ def _kiosk_calls(move_id, asset_id, other_id):
         ("GET", "/kiosk/setup-options", None),
         ("GET", "/kiosk/setup?serial=K-1", None),
         ("POST", "/kiosk/setup", {}),
+        ("POST", "/kiosk/setup/clear", {}),
         ("POST", "/kiosk/station-key", {}),
         ("GET", "/kiosk/edge/move-passwords?serial=K-1", None),
         ("GET", "/kiosk/assets/lookup?serial=K-1&q=sn", None),

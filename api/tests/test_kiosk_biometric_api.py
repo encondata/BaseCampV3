@@ -600,6 +600,39 @@ async def test_a_timeclock_station_enrolls_its_person(client, db, seeded_user, a
     assert r.status_code == 200, r.text
 
 
+async def test_a_cleared_timeclock_station_is_a_personal_phone_again(client, db, seeded_user, attest):
+    """POST /kiosk/setup/clear takes a Time Clock station's mark and key away, so the phone is its
+    person's again: not a shared station. Its fingerprint key and assignment stay, so the person's
+    card shows and signs in. (Enroll answers too, but a Time Clock station's already does.)"""
+    hdrs, person, key_id, key = await _enrolled(db, client, attest)
+    r = await client.post("/kiosk/setup", headers=hdrs, json={
+        "serial": SERIAL, "station_type": "timeclock", "initiative_id": None, "site_id": None,
+        "scan_status": None})
+    assert r.status_code == 200, r.text
+    device_id = r.json()["device_id"]
+    r = await client.post("/kiosk/station-key", headers=hdrs, json={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    admin = await _admin(db, client)
+    r = await client.get(f"/devices/{device_id}", headers=admin)
+    assert r.status_code == 200 and r.json()["shared_station"] is True, r.text
+    r = await client.post("/kiosk/setup/clear", headers=hdrs, json={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    r = await client.get(f"/devices/{device_id}", headers=admin)
+    assert r.status_code == 200 and r.json()["shared_station"] is False, r.text
+    db.expire_all()
+    device = await db.scalar(select(Device).where(Device.serial == SERIAL))
+    assert device.personal_person_id == person.id
+    assert (await _key(db, key_id)).revoked_at is None
+    card = await _challenge(client)
+    assert card.status_code == 200 and card.json()["key_id"] == key_id, card.text
+    r = await _sign_in(client, key_id, card.json()["challenge"], _sign(key, card.json()["challenge"]))
+    assert r.status_code == 200, r.text
+    hdrs = await _kiosk_login(client)
+    await _beat(client, hdrs, login_method="password")
+    r = await _enroll_challenge(client, hdrs)
+    assert r.status_code == 200, r.text
+
+
 async def test_a_timeclock_station_enroll_rechecks_a_changed_station(client, db, seeded_user, attest):
     """A nonce from a Time Clock station, then a Kiosk Setup before enroll: enroll re-reads the
     station under its row lock, both ways."""
