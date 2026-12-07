@@ -177,27 +177,84 @@ class BiometricSignInTest {
         assertTrue(r.bio.offerEnroll())
     }
 
-    @Test fun timeClockAndStationDevicesNeverOfferOrShowTheCard() = runTest {
+    @Test fun stationsNeverOfferOrEnroll() = runTest {
+        val r = rig()
+        for (setup in listOf(KioskSetupSelection(stationType = "timeclock"), KioskSetupSelection(stationType = "label"), null)) {
+            r.prefs.setSetupSelection(setup)
+            r.stationKey = setup == null                // a bare station key, no setup
+            r.auth.login("tina@example.com", "pw")
+            assertFalse("$setup", r.bio.offerEnroll())
+            assertEquals("$setup", EnrollOutcome.Unsupported, r.bio.enroll(ok))
+            r.auth.logout()
+        }
+        assertFalse("bioEnrollChallenge" in r.api.calls)
+        r.stationKey = false
+        r.auth.login("tina@example.com", "pw")
+        assertTrue(r.bio.offerEnroll())                 // the same phone as a regular kiosk
+    }
+
+    // ── a Time Clock station ────────────────────────────────────────
+
+    @Test fun aTimeClockStationShowsTheCardAndSignsIn() = runTest {
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKey = true
+        r.api.bioChallengeResult = { card() }
+        assertNotNull(r.bio.card())
+        assertEquals(BiometricOutcome.SignedIn, r.bio.signIn(ok))
+        assertTrue(r.auth.state.value is AuthState.Authed)
+    }
+
+    @Test fun otherStationsAndABareKeyShowNoCard() = runTest {
         val r = rig()
         r.enrolledAndSignedOut()
         r.api.bioChallengeResult = { card() }
-        for (setup in listOf(KioskSetupSelection(stationType = "timeclock"), KioskSetupSelection(stationType = "label"))) {
+        val label = KioskSetupSelection(stationType = "label")
+        val rfid = KioskSetupSelection(stationType = "rfid")
+        val dock = KioskSetupSelection(stationType = "dock")
+        for (setup in listOf(label, rfid, dock, null)) {
             r.prefs.setSetupSelection(setup)
-            r.auth.login("tina@example.com", "pw")
-            assertFalse(r.bio.offerEnroll())
-            r.auth.logout()
-            assertNull(r.bio.card())
+            r.stationKey = setup == null                // a bare station key, no setup
+            assertNull("$setup", r.bio.card())
+            assertEquals("$setup", BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED), r.bio.signIn(ok))
+            assertTrue("$setup", r.keys.hasKey)
+            assertNotNull("$setup", r.prefs.biometric.first())
         }
-        r.prefs.setSetupSelection(null)
-        r.stationKey = true
-        r.auth.login("tina@example.com", "pw")
-        assertFalse(r.bio.offerEnroll())
-        r.auth.logout()
-        assertNull(r.bio.card())
-        assertFalse("bioEnrollChallenge" in r.api.calls)
         assertFalse("bioChallenge" in r.api.calls)
-        r.stationKey = false
-        assertNotNull(r.bio.card())
+    }
+
+    @Test fun aTimeClockStationKeepsItsKeyWhateverTheServerSays() = runTest {
+        // An older server still answers no_biometric / not_personal_device on a station.
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKey = true
+        r.api.bioChallengeResult = { throw ApiError(404, "no_biometric") }
+        assertNull(r.bio.card())
+        assertTrue(r.keys.hasKey)
+        assertNotNull(r.prefs.biometric.first())
+        assertEquals(BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED), r.bio.signIn(ok))
+        assertTrue(r.keys.hasKey)
+        assertNotNull(r.prefs.biometric.first())
+        r.api.bioChallengeResult = { card() }
+        for (code in listOf("not_personal_device", "no_biometric")) {
+            r.api.bioSignInResult = { _, _, _ -> throw ApiError(if (code == "no_biometric") 404 else 403, code) }
+            assertEquals(code, BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED), r.bio.signIn(ok))
+            assertTrue(code, r.keys.hasKey)
+            assertNotNull(code, r.prefs.biometric.first())
+        }
+        assertEquals(2, r.api.bioSignIns.size)          // both refusals came from the server
+        assertNotNull(r.bio.card())                     // the card comes back once the server agrees
+    }
+
+    @Test fun aRegularKioskStillDropsAKeyTheServerNoLongerHas() = runTest {
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.api.bioChallengeResult = { throw ApiError(404, "no_biometric") }
+        assertNull(r.bio.card())
+        assertFalse(r.keys.hasKey)
+        assertNull(r.prefs.biometric.first())
     }
 
     @Test fun offerNeedsAStrongBiometricReady() = runTest {

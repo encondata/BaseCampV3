@@ -44,7 +44,6 @@ import com.serversherpa.kiosk.data.auth.BiometricReadiness
 import com.serversherpa.kiosk.data.auth.FakeBiometricKeys
 import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.data.prefs.BiometricEnrollment
-import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.screens.settings.FINGERPRINT_NOT_YOURS_TEXT
@@ -412,10 +411,10 @@ class BiometricLoginTest {
 
     // ── never for shared stations or move sessions ──────────────────
 
-    @Test fun noCardForMoveLockedOrTimeClockStation() {
-        // A Time Clock station with a key left on it: the sign-in page never shows the card.
+    @Test fun noCardOnALabelStation() {
+        // A Label station with a key left on it: the sign-in page never shows the card.
         val station = enrolledPhone()
-        runBlocking { station.c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION)) }
+        runBlocking { station.c.prefs.setSetupSelection(KioskSetupSelection(stationType = "label")) }
         val prompter = FakePrompter { it }
         showLogin(station, prompter)
         waitForTag("login-email")                                          // the card's lookup has ended

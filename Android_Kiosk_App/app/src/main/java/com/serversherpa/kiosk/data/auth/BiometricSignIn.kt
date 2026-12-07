@@ -5,6 +5,7 @@ import com.serversherpa.kiosk.data.api.KioskApi
 import com.serversherpa.kiosk.data.identity.Identity
 import com.serversherpa.kiosk.data.prefs.BiometricEnrollment
 import com.serversherpa.kiosk.data.prefs.KioskPrefs
+import com.serversherpa.kiosk.data.station.TIMECLOCK_STATION
 import java.security.MessageDigest
 import java.security.Signature
 import java.util.Base64
@@ -88,7 +89,8 @@ const val BIOMETRIC_SOMETHING_WRONG_MESSAGE = "Something went wrong. Try again, 
 
 /**
  * Biometric sign-in on a personal phone: who is offered enrollment, Turn on, the card, sign-in
- * and Forget. The key is [keys]; the server's key id, the person and the email are in
+ * and Forget. A Time Clock station shows the card and signs in with a key made there before, but
+ * never enrolls. The key is [keys]; the server's key id, the person and the email are in
  * [KioskPrefs.biometric]. Keystore work runs on [io]; the prompt runs on the caller's context.
  *
  * A key this phone can no longer use (Android invalidated it, or the server no longer has it for
@@ -221,10 +223,11 @@ class BiometricSignIn(
     }
 
     /**
-     * The card for the sign-in screen, or null for the password form: no key here, a shared
-     * station, a key Android invalidated or the server no longer has for this phone (both
-     * forgotten here), the Keystore unavailable this time, or the server out of reach. Each call
-     * may fetch a new challenge. Never throws.
+     * The card for the sign-in screen, or null for the password form: no key here, a station
+     * other than a Time Clock one, a key Android invalidated or the server no longer has for this
+     * phone (both forgotten here, but a Time Clock station keeps a key the server says it lacks),
+     * the Keystore unavailable this time, or the server out of reach. Each call may fetch a new
+     * challenge. Never throws.
      */
     suspend fun card(): BiometricCard? = try {
         cardOrNull()
@@ -235,7 +238,7 @@ class BiometricSignIn(
     }
 
     private suspend fun cardOrNull(): BiometricCard? {
-        if (sharedStation() != false) return null
+        if (signInBlocked() != false) return null
         val local = prefs.biometric.first() ?: return null
         when (probe()) {
             Probe.GONE -> { dropLocal(); return null }
@@ -247,7 +250,7 @@ class BiometricSignIn(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (codeOf(e) == "no_biometric") dropLocal()
+            if (codeOf(e) == "no_biometric" && !keepsKeyOnRefusal()) dropLocal()
             return null
         }
         if (c.key_id != local.keyId) { dropLocal(); return null }
@@ -276,7 +279,7 @@ class BiometricSignIn(
 
     private suspend fun signInLocked(prompt: BiometricPrompter): BiometricOutcome {
         val local = prefs.biometric.first() ?: return BiometricOutcome.Invalidated
-        when (sharedStation()) {
+        when (signInBlocked()) {
             true -> return BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED)
             null -> return BiometricOutcome.Failed(BIOMETRIC_TRY_AGAIN_MESSAGE)
             false -> Unit
@@ -345,7 +348,8 @@ class BiometricSignIn(
         return authed
     }
 
-    /** A Time Clock (or any) station type, or a station key: never anyone's personal phone.
+    /** A Time Clock (or any) station type, or a station key: never anyone's personal phone, so
+     *  never offered or enrolled. Gates enroll only; the card and sign-in use [signInBlocked].
      *  Null when it can't be told this time (prefs or the secure store threw). */
     private suspend fun sharedStation(): Boolean? = try {
         prefs.setupSelection.first()?.stationType != null || stationKeyPresent()
@@ -353,6 +357,32 @@ class BiometricSignIn(
         throw e
     } catch (e: Exception) {
         null
+    }
+
+    /** Whether the card and the sign-in are refused here: on every station but a Time Clock one
+     *  (any other station type, or a station key with no type). A Time Clock station is told by
+     *  its type alone, as it always holds a key. Null when it can't be told this time. */
+    private suspend fun signInBlocked(): Boolean? = try {
+        when (prefs.setupSelection.first()?.stationType) {
+            TIMECLOCK_STATION -> false
+            null -> stationKeyPresent()
+            else -> true
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    /** A Time Clock station never forgets its key over a no_biometric or not_personal_device
+     *  answer (an older server still gives one there). True when it can't be told: keeping a key
+     *  is the safe side. */
+    private suspend fun keepsKeyOnRefusal(): Boolean = try {
+        prefs.setupSelection.first()?.stationType == TIMECLOCK_STATION
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        true
     }
 
     private sealed interface Probe {
@@ -374,11 +404,15 @@ class BiometricSignIn(
     }
 
     /** Sign-in and challenge refusals. A key the server no longer has for this phone is done
-     *  here too: revoked, reassigned, or no longer a personal phone. A disabled account (or an
-     *  archived person) is forgotten here as well, so the card doesn't come back after the
-     *  message; a re-enabled person turns fingerprint on again after a password sign-in. */
+     *  here too: revoked, reassigned, or no longer a personal phone (a Time Clock station keeps
+     *  it, see [keepsKeyOnRefusal]). A disabled account (or an archived person) is forgotten here
+     *  as well, so the card doesn't come back after the message; a re-enabled person turns
+     *  fingerprint on again after a password sign-in. */
     private suspend fun signInFailure(code: String): BiometricOutcome = when (code) {
-        "no_biometric", "not_personal_device" -> { dropLocal(); BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED) }
+        "no_biometric", "not_personal_device" -> {
+            if (!keepsKeyOnRefusal()) dropLocal()
+            BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED)
+        }
         "biometric_expired" -> BiometricOutcome.Expired
         "password_change_required" -> BiometricOutcome.PasswordChange
         "kiosk_not_allowed" -> BiometricOutcome.NotAllowed(BIOMETRIC_KIOSK_NOT_ALLOWED_MESSAGE, NotAllowedReason.KIOSK_NOT_ALLOWED)
