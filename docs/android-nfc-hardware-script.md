@@ -6,7 +6,8 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 
 ## Before you start
 
-- A debug build of this branch on the Pixel, signed in as an admin, with no Kiosk Setup done. Block 1 runs on that never-set-up phone: it proves "Write NFC card" needs no Kiosk Setup. Kiosk Setup on the test move, with the people list synced ("Sync now"), happens between block 1 and block 2.
+- A debug build of this branch on the Pixel, signed in as an admin, with no Kiosk Setup done: Home › Kiosk Setup, which opens on "What is this kiosk?", tap "Regular kiosk", and stop on "Which move?" without picking a move (nothing is saved before the last step); then go back Home. Block 1 runs on that phone: it proves "Write NFC card" needs no Kiosk Setup. Kiosk Setup on the test move, with the people list synced ("Sync now"), happens between block 1 and block 2.
+- A phone that was set up before may still hold a synced people list; block 1 then exercises the phone's list instead of the server's.
 - Two test workers on the test move, each with a photo and a badge: worker A and worker B. Neither is clocked in.
 - Three blank NTAG213, NTAG215 or NTAG216 cards, labeled 1, 2 and 3 with a marker. A contactless bank card.
 - If at hand, for step 34: a factory-blank MIFARE Ultralight EV1 or Ultralight C card that has never been written or formatted, labeled 4. These come without NDEF formatting, unlike NTAG213/215/216 cards, which come NDEF-formatted from the factory.

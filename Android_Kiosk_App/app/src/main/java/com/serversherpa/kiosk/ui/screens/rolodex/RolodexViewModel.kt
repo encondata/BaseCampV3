@@ -201,8 +201,12 @@ class RolodexViewModel(
     private var rows: List<RolodexRow> = emptyList()
     private var loadJob: Job? = null
     private var detailJob: Job? = null
+    /** The open worker's badge read: a newer one stops it, so a slow older read can't land last. */
+    private var badgeJob: Job? = null
     /** The server's people list for badges, held for this visit; null when not read, or the read failed. Scope's thread only. */
     private var heldPeople: Deferred<List<KioskPersonRow>?>? = null
+    /** The last list a held read gave: a later read that fails (a refresh offline) keeps it. Scope's thread only. */
+    private var lastPeople: List<KioskPersonRow>? = null
 
     init { load() }
 
@@ -217,7 +221,11 @@ class RolodexViewModel(
         }
     }
 
-    /** Reads the list from the server again (the refresh action), and the open worker's badge: the held server people list is dropped, so it is read again too. */
+    /**
+     * Reads the list from the server again (the refresh action), and the open worker's badge: the
+     * held server people list is dropped, so it is read again too. If that read fails, the last
+     * list a read gave is kept, so a badge already shown stays.
+     */
     fun refresh() {
         heldPeople = null
         _state.value.selectedId?.let(::readBadge)
@@ -259,6 +267,10 @@ class RolodexViewModel(
                 err?.status == 403 -> {
                     setIndex(emptyList())
                     deleteCache()
+                    // The server's people list goes too, with the badge read that might bring it back.
+                    badgeJob?.cancel()
+                    heldPeople = null
+                    lastPeople = null
                     _state.update {
                         project(it.copy(loading = false, offline = false, cachedAt = null, listError = rolodexErrorText(err.code),
                             selectedId = null, detail = null, editing = null, error = null, badgeUid = null, badgeFor = null, badgeOwners = emptyMap()))
@@ -292,10 +304,12 @@ class RolodexViewModel(
     /**
      * Reads [personId]'s badge and every badge's owner, for Write NFC card. The phone's people table
      * first (offline, no server call); a worker it has no badge for (never set up, or just made with
-     * + New) comes from the server's people list. Lands only while they are still the one open.
+     * + New) comes from the server's people list. Lands only while they are still the one open,
+     * and stops an earlier read (which might still be waiting on the network).
      */
     private fun readBadge(personId: String) {
-        scope.launch {
+        badgeJob?.cancel()
+        badgeJob = scope.launch {
             val phone = try { db.people().all() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
             val phoneBadges = phone.map { it.badgeUid to it.displayName }
             val onPhone = phone.firstOrNull { it.id == personId }?.badgeUid.trimmedOrNull()
@@ -311,16 +325,16 @@ class RolodexViewModel(
     /**
      * The server's people list (GET /kiosk/sync/people, which needs no Kiosk Setup), read once per
      * visit: selects while it is on its way share the read, later ones reuse it, and a held list
-     * without [personId] (a worker made since) is read again. Null when the read failed; the next
-     * select reads again. Held in memory only: the people table is the move sync's, and the list
-     * cache has no badges.
+     * without [personId] (a worker made since) is read again. When the read fails, the last list
+     * a read gave (null if none has); the next select reads again. Held in memory only: the people
+     * table is the move sync's, and the list cache has no badges.
      */
     private suspend fun serverPeople(personId: String): List<KioskPersonRow>? {
         val held = heldPeople
         val people = awaitPeople(held ?: readPeople())
-        if (held == null || people == null || people.any { it.id == personId }) return people
+        if (held == null || people == null || people.any { it.id == personId }) return people ?: lastPeople
         if (heldPeople === held) heldPeople = null
-        return awaitPeople(heldPeople ?: readPeople())
+        return awaitPeople(heldPeople ?: readPeople()) ?: lastPeople
     }
 
     /** Starts reading the server's people list and holds the read; a failed one gives null. */
@@ -328,9 +342,12 @@ class RolodexViewModel(
         try { read { api.syncPeople() }.people } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }.also { heldPeople = it }
 
-    /** [people]'s list; a failed read is dropped, so the next select reads again. */
+    /**
+     * [people]'s list, null when the read failed. While it is the held read, its list becomes the
+     * last good one, and a failed read is dropped so the next select reads again.
+     */
     private suspend fun awaitPeople(people: Deferred<List<KioskPersonRow>?>): List<KioskPersonRow>? =
-        people.await().also { if (it == null && heldPeople === people) heldPeople = null }
+        people.await().also { if (heldPeople === people) { if (it == null) heldPeople = null else lastPeople = it } }
 
     private suspend fun loadDetail(personId: String) {
         try {

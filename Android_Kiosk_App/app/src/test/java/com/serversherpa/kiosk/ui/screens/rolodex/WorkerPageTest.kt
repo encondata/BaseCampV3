@@ -56,6 +56,7 @@ import com.serversherpa.kiosk.data.db.MetaEntity
 import com.serversherpa.kiosk.data.db.PersonEntity
 import com.serversherpa.kiosk.data.db.ROLODEX_META_KEY
 import com.serversherpa.kiosk.data.fakeSession
+import com.serversherpa.kiosk.input.nfc.CardContent
 import com.serversherpa.kiosk.input.nfc.FakeNfcCard
 import com.serversherpa.kiosk.input.nfc.FakeNfcCards
 import com.serversherpa.kiosk.input.nfc.NfcCards
@@ -686,6 +687,28 @@ class WorkerPageTest {
         showPage(abbott, rolodexDetail(abbott), api = api, nfc = FakeNfcCards(NfcState.ON))
         waitForNfcEnabled()
         compose.onNodeWithText(noBadge).assertDoesNotExist()
+    }
+
+    /**
+     * A phone never set up: the badges' owners from the server's people list reach the dialog, so a
+     * card holding another worker's badge is named in the overwrite question.
+     */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun noKioskSetupNamesAnotherWorkersCard() {
+        val fake = FakeNfcCards(NfcState.ON)
+        val api = FakeKioskApi().apply {
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", badge_uid = "b-1"), KioskPersonRow("p-carter", "Ben Carter", badge_uid = "c-9"))) }
+        }
+        showPage(abbott, rolodexDetail(abbott), api = api, nfc = fake)          // an empty people table
+        waitForNfcEnabled()
+        compose.onNodeWithTag("worker-nfc").performClick()
+        waitFor("nfc-write-dialog")
+        compose.waitUntilIdlingMain { fake.reading }
+        val card = FakeNfcCard(content = CardContent.Text("C-9"))
+        fake.tap(card)
+        compose.waitForIdle()
+        compose.onNodeWithTag("nfc-write-text").assertTextEquals("This card is Ben Carter's badge. Write Ann Abbott's badge over it?")
+        assertTrue(card.written.isEmpty())
     }
 
     /** Not Edit's rules: writing a card changes nothing on the worker's record. */
