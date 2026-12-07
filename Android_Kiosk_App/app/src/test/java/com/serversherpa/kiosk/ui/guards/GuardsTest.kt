@@ -174,7 +174,7 @@ class GuardsTest {
     /** [paused] reaches the guard by recomposition: [isPaused] is read again as the delay ends, so a
      *  print that turned "checking" in that gap still holds the return; [onLeave] runs, still on
      *  the sign-in page, as the return does leave. */
-    @Test fun stationIdleReturnRechecksThePauseAtTheEndAndClosesThePromptAsItLeaves() {
+    @Test fun stationIdleReturnRechecksThePauseAtTheEndAndRunsOnLeaveBeforeNavigating() {
         val c = testContainer()
         runBlocking {
             c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
@@ -211,6 +211,42 @@ class GuardsTest {
         compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 1_000)
         compose.waitUntil(5_000) { compose.onAllNodesWithText("home page").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(Routes.LOGIN, leftFrom)                                // closed before the page was left
+        assertEquals(Routes.HOME, nav.currentDestination?.route)
+    }
+
+    /** A pause that came and went between two frames never recomposes, so nothing restarts the
+     *  effect: the guard counts again by itself and the return still happens. */
+    @Test fun stationIdleReturnCountsAgainWhenAPauseEndedWithoutRecomposing() {
+        val c = testContainer()
+        runBlocking {
+            c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            c.auth.restore()
+        }
+        var checking = true                                                 // true at the first deadline, false after, never composed
+        lateinit var nav: NavHostController
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme {
+                    nav = rememberNavController()
+                    val armed by remember { c.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
+                        .collectAsState(initial = false)
+                    NavHost(nav, startDestination = Routes.LOGIN) {
+                        composable(Routes.HOME) { Text("home page") }
+                        composable(Routes.LOGIN) {
+                            StationIdleReturn(nav, isPaused = { checking.also { checking = false } }) {
+                                Text("sign-in page")
+                                if (armed) Text("station armed")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("station armed").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 1_000)
+        assertEquals(Routes.LOGIN, nav.currentDestination?.route)          // held at the first deadline
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS)               // no recomposition, no touch
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("home page").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(Routes.HOME, nav.currentDestination?.route)
     }
 

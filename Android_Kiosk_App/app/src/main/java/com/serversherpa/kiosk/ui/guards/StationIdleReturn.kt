@@ -39,7 +39,8 @@ val LocalStationActivity = staticCompositionLocalOf<() -> Unit> { {} }
  * kiosk, it does nothing. While [paused] (a matched fingerprint the server is checking) it waits,
  * then counts again from the start, so a sign-in under way is never cut off: [isPaused] (default:
  * [paused]) is read once more right after the delay, since [paused] arrives by recomposition and
- * can be a frame late. [onLeave] runs right before the page is left (the sign-in page closes its
+ * can be a frame late; if it is true then, the count runs again (a pause that ended before it
+ * ever recomposed would otherwise strand the page). [onLeave] runs right before the page is left (the sign-in page closes its
  * fingerprint prompt there, which would otherwise stay up through the page's fade-out).
  */
 @Composable
@@ -60,7 +61,9 @@ fun StationIdleReturn(nav: NavHostController, restartKey: Any? = null, paused: B
     LaunchedEffect(active, paused, touched, restartKey) {
         if (active && !paused) {
             delay(TIMECLOCK_RETURN_MS)
-            if (pausedNow()) return@LaunchedEffect          // the pause's recomposition restarts the count
+            // A pause that recomposes cancels and restarts this effect; one that began and ended
+            // between two frames never does, so count again here instead of giving up.
+            while (pausedNow()) delay(TIMECLOCK_RETURN_MS)
             leaving()
             nav.navigate(Routes.HOME) { popUpTo(0) }
         }

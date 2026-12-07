@@ -467,10 +467,10 @@ class BiometricLoginTest {
         val prompter = FakePrompter { try { awaitCancellation() } finally { closed.complete(Unit) } }
         showLogin(p, prompter)
         compose.waitUntilIdlingMain { prompter.calls == 1 }                // up, and nobody answers it
-        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 1_000)
-        waitForText("HOME SCREEN")
+        compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 50)          // just past the return, inside the page's fade
         assertEquals(Routes.HOME, nav.currentDestination?.route)
-        compose.waitUntilIdlingMain { closed.isCompleted }                 // never left up over Welcome
+        assertTrue(closed.isCompleted)                                     // closed as it left, not when the page is cleared
+        waitForText("HOME SCREEN")
         assertFalse(p.c.auth.state.value is AuthState.Authed)
         assertFalse("bioSignIn" in p.api.calls)
     }
