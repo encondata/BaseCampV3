@@ -27,8 +27,8 @@ interface PersonDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertAll(rows: List<PersonEntity>)
     @Query("DELETE FROM people") suspend fun deleteAll()
     @Query("SELECT COUNT(*) FROM people") suspend fun count(): Int
-    /** Gives [id]'s row a badge and RFID tag where it has none (a value it has stays). Never adds a row. */
-    @Query("UPDATE people SET badge_uid = COALESCE(badge_uid, :badgeUid), rfid_tag = COALESCE(rfid_tag, :rfidTag) WHERE id = :id")
+    /** Gives [id]'s row a badge and RFID tag where it has none (a value it has stays; blank counts as none). Never adds a row. */
+    @Query("UPDATE people SET badge_uid = COALESCE(NULLIF(TRIM(badge_uid), ''), :badgeUid), rfid_tag = COALESCE(NULLIF(TRIM(rfid_tag), ''), :rfidTag) WHERE id = :id")
     suspend fun fillBadge(id: String, badgeUid: String?, rfidTag: String?)
 }
 

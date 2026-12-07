@@ -948,6 +948,56 @@ class RolodexViewModelTest {
         assertEquals(1, db.people().count())
     }
 
+    /** + New, then the admin opens another worker before the server's list answers: the new worker still gets their badge when it does. */
+    @Test fun aNewWorkerStillGetsTheirBadgeWhenTheAdminMovesOn() = runTest {
+        val db = newDb()
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val api = onlineApi(object : FakeKioskApi() {
+            override suspend fun syncPeople(): KioskPeopleSync {
+                asked.complete(Unit); gate.await()
+                return super.syncPeople()
+            }
+        }).apply {
+            rolodexCreateResult = { rolodexDetail(rolodexRow("p-new", "Marcus", "Reed")) }
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-new", "Marcus Reed", rfid_tag = "R-NEW", badge_uid = "b-new"))) }
+        }
+        val vm = build(api, db)
+        createNewWorker(vm, "Marcus", "Reed")
+        settle { asked.isCompleted }
+        vm.select("p-abbott"); settle { !vm.state.value.detailLoading }   // the new worker's badge job is cancelled
+        gate.complete(Unit)
+        settle { runBlocking { db.people().get("p-new") }?.badgeUid != null }
+        val person = db.people().get("p-new")!!
+        assertEquals("b-new", person.badgeUid)
+        assertEquals("R-NEW", person.rfidTag)
+    }
+
+    /** A save's roster write fills a blank (empty or spaces) badge and tag on the phone's row from the server's list, as if the row had none. */
+    @Test fun aSaveFillsABlankBadgeAndTag() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(PersonEntity("p-abbott", "Ann Abbott", "Ann", "Abbott", null, rfidTag = " ", isWorker = true, hasAccount = false, badgeUid = "")))
+        db.upsertWorker(rolodexDetail(abbott), KioskPersonRow("p-abbott", "Ann Abbott", rfid_tag = "SERVER-T", badge_uid = "server-b"))
+        val person = db.people().get("p-abbott")!!
+        assertEquals("server-b", person.badgeUid)
+        assertEquals("SERVER-T", person.rfidTag)
+    }
+
+    /** Opening a worker whose phone row has a blank badge and tag reads the server's and fills both. */
+    @Test fun openingAWorkerWithABlankBadgeFillsItFromTheServer() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(PersonEntity("p-abbott", "Ann Abbott", "Ann", "Abbott", null, rfidTag = " ", isWorker = true, hasAccount = false, badgeUid = "")))
+        val api = onlineApi().apply {
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", rfid_tag = "SERVER-T", badge_uid = "a-1"))) }
+        }
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        settle { runBlocking { db.people().get("p-abbott") }?.badgeUid == "a-1" }
+        val person = db.people().get("p-abbott")!!
+        assertEquals("a-1", person.badgeUid)
+        assertEquals("SERVER-T", person.rfidTag)
+    }
+
     /** Opening a worker the phone doesn't have reads their badge, and adds no row for them. */
     @Test fun openingAWorkerNeverAddsThemToThePhone() = runTest {
         val db = newDb()

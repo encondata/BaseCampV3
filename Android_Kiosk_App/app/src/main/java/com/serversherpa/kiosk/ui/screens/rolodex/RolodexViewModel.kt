@@ -171,8 +171,8 @@ internal suspend fun KioskDatabase.upsertWorker(d: RolodexDetail, server: KioskP
     )))
 }
 
-/** This value, or null when blank: a blank badge or tag counts as none. */
-private fun String?.present(): String? = this?.takeIf { it.isNotBlank() }
+/** This value as given, or null when blank (spaces only): the one rule for a blank badge or tag counting as none. */
+internal fun String?.present(): String? = this?.takeIf { it.isNotBlank() }
 
 /**
  * The Rolodex (spec §4.2–§4.3): the A–Z worker list with search and filters, the selected worker's
@@ -209,6 +209,8 @@ class RolodexViewModel(
     private var detailJob: Job? = null
     /** The open worker's badge read: a newer one stops it, so a slow older read can't land last. */
     private var badgeJob: Job? = null
+    /** Workers just created whose roster row still waits for their badge from the server's list (see [settlePeople]). */
+    private val pendingBadge = mutableSetOf<String>()
     /** The server's people list for badges, held for this visit; null when not read, or once the read failed. Scope's thread only. */
     private var heldPeople: Deferred<List<KioskPersonRow>?>? = null
     /** The last list a held read gave, waited on or not: a later read that fails (a refresh offline) keeps it. Scope's thread only. */
@@ -277,6 +279,7 @@ class RolodexViewModel(
                     badgeJob?.cancel()
                     heldPeople = null
                     lastPeople = null
+                    pendingBadge.clear()
                     _state.update {
                         project(it.copy(loading = false, offline = false, cachedAt = null, listError = rolodexErrorText(err.code),
                             selectedId = null, detail = null, editing = null, error = null, badgeUid = null, badgeFor = null, badgeOwners = emptyMap()))
@@ -324,7 +327,7 @@ class RolodexViewModel(
             val onPhone = phone.firstOrNull { it.id == personId }?.badgeUid.trimmedOrNull()
             val server = if (onPhone != null) emptyList() else serverPeople(personId).orEmpty()
             // The worker in the server's list, when it gives them a badge (never read when the phone has one).
-            val mine = server.firstOrNull { it.id == personId }?.takeIf { it.badge_uid.trimmedOrNull() != null }
+            val mine = server.firstOrNull { it.id == personId }?.takeIf { it.badge_uid.present() != null }
             val badge = onPhone ?: mine?.badge_uid.trimmedOrNull()
             // The server's name wins on the same badge.
             val owners = ownersOf(phoneBadges + server.map { it.badge_uid to it.display_name })
@@ -372,6 +375,16 @@ class RolodexViewModel(
      * next select reads again. A read dropped meanwhile (a refresh, a refused list) changes nothing.
      */
     private fun settlePeople(read: Deferred<List<KioskPersonRow>?>, people: List<KioskPersonRow>?) {
+        // A worker just created gets their badge from any list that has them, even when the admin
+        // moved on and no badge job waits for this read.
+        if (people != null && pendingBadge.isNotEmpty()) {
+            for (row in people) {
+                if (row.badge_uid.present() == null || !pendingBadge.remove(row.id)) continue
+                scope.launch {
+                    try { db.people().fillBadge(row.id, row.badge_uid, row.rfid_tag.present()) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings it */ }
+                }
+            }
+        }
         if (heldPeople !== read) return
         if (people == null) heldPeople = null else lastPeople = people
     }
@@ -482,6 +495,7 @@ class RolodexViewModel(
         replaceRow(created.toRow())
         detailJob?.cancel()
         _state.update { project(it.copy(selectedId = created.person_id, detail = created, detailLoading = false, editing = null, error = null, badgeUid = null, badgeFor = null, badgeOwners = emptyMap())) }
+        pendingBadge.add(created.person_id)
         readBadge(created.person_id)
         writeCache()
     }
@@ -503,8 +517,8 @@ class RolodexViewModel(
 
     // ── helpers ──
 
-    /** A badge as stored, trimmed; null when blank. */
-    private fun String?.trimmedOrNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+    /** A badge, trimmed; null when blank (by the same rule as [present]). */
+    private fun String?.trimmedOrNull(): String? = present()?.trim()
 
     /** Each (badge, name), its badge trimmed and lowercased; people without a badge are left out. A later pair wins on the same badge. */
     private fun ownersOf(people: List<Pair<String?, String>>): Map<String, String> =
