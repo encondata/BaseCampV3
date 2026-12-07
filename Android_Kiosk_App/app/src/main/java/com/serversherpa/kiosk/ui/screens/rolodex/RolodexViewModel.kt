@@ -172,7 +172,7 @@ internal suspend fun KioskDatabase.upsertWorker(d: RolodexDetail, server: KioskP
 }
 
 /** This value as given, or null when blank (spaces only): the one rule for a blank badge or tag counting as none. */
-internal fun String?.present(): String? = this?.takeIf { it.isNotBlank() }
+private fun String?.present(): String? = this?.takeIf { it.isNotBlank() }
 
 /**
  * The Rolodex (spec §4.2–§4.3): the A–Z worker list with search and filters, the selected worker's
@@ -344,7 +344,7 @@ class RolodexViewModel(
      * without [personId] (a worker made since) is read again. When the read fails, the last list
      * a read gave (null if none has); the next select reads again. Held in memory: never copied
      * into the people table (the move sync's; only one worker's missing badge and tag go there, by
-     * [readBadge] and [save]) nor the list cache (it has no badges).
+     * [readBadge], [save] and [settlePeople]'s fill for a worker just created) nor the list cache (it has no badges).
      */
     private suspend fun serverPeople(personId: String): List<KioskPersonRow>? {
         val held = heldPeople
@@ -372,7 +372,8 @@ class RolodexViewModel(
     /**
      * A server read that has ended, with its list ([people] null when it failed). Only while it is
      * still the held read: its list becomes the last good one, and a failed read is dropped so the
-     * next select reads again. A read dropped meanwhile (a refresh, a refused list) changes nothing.
+     * next select reads again. A read dropped meanwhile (a refresh) is not held, but a list it gave still
+     * fills a pending worker's badge; a refused list gives none (the 403 path clears the pending badges).
      */
     private fun settlePeople(read: Deferred<List<KioskPersonRow>?>, people: List<KioskPersonRow>?) {
         // A worker just created gets their badge from any list that has them, even when the admin
@@ -488,7 +489,8 @@ class RolodexViewModel(
     /**
      * A worker just created: their page opens from the create's answer (no fetch), their row joins
      * the list (no reload), the Time Clock's roster has them, and the offline copy follows. Their
-     * roster row gets its badge and RFID tag when [readBadge] reads them from the server.
+     * roster row gets its badge and RFID tag when [readBadge] reads them from the server, or from
+     * any later people list that has them (kept in [pendingBadge] until then).
      */
     private suspend fun openCreated(created: RolodexDetail) {
         try { db.upsertWorker(created) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings them */ }
