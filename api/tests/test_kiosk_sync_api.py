@@ -259,8 +259,9 @@ async def test_people_sync_lists_workers_and_account_holders(client, db, seeded_
 
 async def test_people_sync_lists_every_active_worker_role(client, db, seeded_user):
     """A last-minute worker (worker role, no profile, no account) is listed;
-    several grants still make one entry; revoked, archived and a move's
-    kiosk identity stay out."""
+    several grants still make one entry; revoked, archived, a move's kiosk
+    identity and a person whose only active role isn't the worker role (a
+    vendor contact) stay out."""
     hdrs = await login(client)
     role_only = Person(first_name="Late", last_name="Hire", rfid_tag="R-RFID-5")
     two_roles = Person(first_name="Double", last_name="Granted",
@@ -270,8 +271,10 @@ async def test_people_sync_lists_every_active_worker_role(client, db, seeded_use
                            archived_at=datetime.now(UTC))
     move_identity = Person(first_name="Move", last_name="Identity",
                            source=move_password_service.KIOSK_MOVE_SOURCE)
+    vendor_contact = Person(first_name="Vendor", last_name="Contact", rfid_tag="V-RFID-6")
     partner = Partner(name="Sync Role Partner")
-    db.add_all([role_only, two_roles, revoked, archived_role, move_identity, partner])
+    db.add_all([role_only, two_roles, revoked, archived_role, move_identity,
+                vendor_contact, partner])
     await db.flush()
     db.add_all([
         PersonRole(person_id=role_only.id, role="worker"),
@@ -285,6 +288,8 @@ async def test_people_sync_lists_every_active_worker_role(client, db, seeded_use
         PersonRole(person_id=revoked.id, role="worker", revoked_at=datetime.now(UTC)),
         PersonRole(person_id=archived_role.id, role="worker"),
         PersonRole(person_id=move_identity.id, role="worker"),
+        # an active grant that isn't the worker role, with no profile or account
+        PersonRole(person_id=vendor_contact.id, role="vendor_viewer", partner_id=partner.id),
     ])
     await db.commit()
 
@@ -302,7 +307,7 @@ async def test_people_sync_lists_every_active_worker_role(client, db, seeded_use
     assert by_id[str(two_roles.id)]["is_worker"] is True
     assert by_id[str(two_roles.id)]["has_account"] is True
 
-    for out in (revoked, archived_role, move_identity):
+    for out in (revoked, archived_role, move_identity, vendor_contact):
         assert str(out.id) not in by_id
 
 

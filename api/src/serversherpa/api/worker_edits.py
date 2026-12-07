@@ -11,8 +11,11 @@ existence/scope guard first and maps commit-time IntegrityErrors.
 passes `{"via": "kiosk_rolodex", "device": <serial>}`); an edit that
 changes nothing writes no audit row, extras or not.
 
-`active_worker_role_condition` is the one definition of "has an active worker
-role", used by the Rolodex's query and the kiosks' people list.
+`active_worker_role_condition` is the shared definition of "has an active
+worker role", used by `visible_workers_query` (the portal's worker list and
+the Rolodex), the kiosks' people list, the Rolodex duplicate match and the
+portal's `/workers/{id}` routes (422 `not_a_worker`). A few older queries
+elsewhere still write the same condition out.
 `visible_workers_query` is the one definition of which workers an actor
 can see, shared by the portal's `GET /workers` and the Rolodex.
 `initiative_history` is a worker's initiative/site history, shared by the
@@ -74,9 +77,11 @@ def _audit_changes(changes: dict, audit_extra: dict | None) -> dict:
 
 
 def active_worker_role_condition() -> ColumnElement[bool]:
-    """The one rule for "has an active worker role": a PersonRole row
+    """The shared rule for "has an active worker role": a PersonRole row
     that is a worker grant and not revoked. Add it to a join or an
-    exists() on PersonRole that is already tied to the person."""
+    exists() on PersonRole that is already tied to the person. The
+    kiosks' people list and the Rolodex both use it, so the two can't
+    disagree on who is a worker."""
     return and_(PersonRole.role == "worker", PersonRole.revoked_at.is_(None))
 
 

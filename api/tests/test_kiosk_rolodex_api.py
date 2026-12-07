@@ -1224,14 +1224,16 @@ async def test_patch_person_and_profile_in_one_transaction(client, db, seeded_us
 async def test_edit_creates_the_profile_row_of_a_profileless_worker(client, db, seeded_user):
     """A worker with an active worker role but no profile row is already on
     the kiosks' people list as a worker; a save (even one that only changes
-    a name, or nothing) creates the profile row, and they stay on the list
-    as a worker before and after."""
+    a job title, or nothing) creates the profile row, and they stay on the
+    list as a worker before and after."""
     _, hdrs = await _kiosk_admin(db, client)
     nia = await _worker(db, "Nia", "Bare", profile=False)
     noe = await _worker(db, "Noe", "Bare", profile=False)
     r = await client.get("/kiosk/sync/people", headers=hdrs)
     # the worker role alone already lists them, as a worker
-    assert {p["id"]: p for p in r.json()["people"]}[str(nia)]["is_worker"] is True
+    listed = {p["id"]: p for p in r.json()["people"]}
+    for pid in (nia, noe):
+        assert listed[str(pid)]["is_worker"] is True
 
     r = await client.patch(f"{BASE}/workers/{nia}", headers=hdrs,
                            json={"job_title": "Rigger"})
