@@ -7,8 +7,9 @@ import type { DeviceDetail, PersonalBiometric } from './api';
 
 /** A Label, RFID or Time Clock station (or a station-key kiosk, which the
  *  server refuses as `shared_station`) is never anyone's personal phone. A
- *  Time Clock station with an assigned person still shows that person's
- *  fingerprint (see `fingerprintAtStation`), so the line is for no person. */
+ *  Time Clock station with an assigned person shows that person's fingerprint
+ *  (see `fingerprintAtStation`) and no line. Without one, and at every other
+ *  station, the line shows whether or not a person is set. */
 export const SHARED_STATION_LINE = "Shared station — can't be a personal device";
 
 /** "Nov 22" in the viewer's time zone. */

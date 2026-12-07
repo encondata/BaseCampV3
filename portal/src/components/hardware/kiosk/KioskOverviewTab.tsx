@@ -54,6 +54,7 @@ function PersonalDevice({ detail: d, canEdit, onSaved }: {
   const person = d.personal_person ?? null;
   const stationPrint = shared && person != null && fingerprintAtStation(d);
   const state = fingerprintState(d.personal_biometric);
+  const showsPrint = !shared || stationPrint;
 
   const clear = async () => {
     setBusy(true);
@@ -93,7 +94,7 @@ function PersonalDevice({ detail: d, canEdit, onSaved }: {
       <dd data-testid="kiosk-personal">
         <span className="kd-personal">
           {(person || !shared) && <span>{person ? person.display_name : 'None'}</span>}
-          {person && (!shared || stationPrint) && (
+          {person && showsPrint && (
             <span className={STATE_CHIP[state]}>{fingerprintStatus(d.personal_biometric)}</span>
           )}
           {shared && !stationPrint && <span className="set-note" style={{ padding: 0 }}>{SHARED_STATION_LINE}</span>}
@@ -106,7 +107,7 @@ function PersonalDevice({ detail: d, canEdit, onSaved }: {
           {canEdit && person && (
             <button type="button" className="mini-btn" disabled={busy} onClick={() => void clear()}>Clear</button>
           )}
-          {canEdit && person && (!shared || stationPrint) && state !== 'off' && (
+          {canEdit && person && showsPrint && state !== 'off' && (
             <button type="button" className="mini-btn danger" disabled={busy}
                     onClick={() => void forget()}>Forget fingerprint</button>
           )}
