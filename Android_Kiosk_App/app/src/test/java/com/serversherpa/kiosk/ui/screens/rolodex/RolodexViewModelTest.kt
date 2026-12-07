@@ -775,6 +775,83 @@ class RolodexViewModelTest {
         assertEquals(mapOf("a-2" to "Ann Abbott"), vm.state.value.badgeOwners)
     }
 
+    /**
+     * A server read stuck on a flaky network, then a worker whose badge is on the phone: nobody waits
+     * on the stuck read any more. It fails; back online, reopening the first worker reads again.
+     */
+    @Test fun aFailedReadNobodyWaitsForIsReadAgain() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-nunez", "José Núñez", "b-2")))
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var reads = 0
+        var failed = 0
+        val api = onlineApi(object : FakeKioskApi() {
+            override suspend fun syncPeople(): KioskPeopleSync {
+                if (++reads == 1) { asked.complete(Unit); gate.await() }
+                return super.syncPeople()
+            }
+        })
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { asked.isCompleted && !vm.state.value.detailLoading }
+        assertNull(vm.state.value.badgeFor)                             // read 1 is stuck
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" && !vm.state.value.detailLoading }
+        assertEquals("b-2", vm.state.value.badgeUid)                    // from the phone: nobody waits on read 1 now
+
+        api.people = { failed++; throw ApiError(0, "network") }
+        gate.complete(Unit); settle { failed == 1 }                     // read 1 fails
+        settle()
+
+        api.people = { serverPeople }                                   // back online
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals(2, reads)                                          // read again, not read 1's failure
+        assertEquals("a-1", vm.state.value.badgeUid)
+        assertEquals("p-abbott", vm.state.value.badgeFor)
+    }
+
+    /**
+     * A stuck server read that answers once nobody waits on it (the page moved to a worker on the
+     * phone) still becomes the last good list: dropped unread by a refresh, it is what a later read
+     * that fails, and a later refresh that fails, fall back to.
+     */
+    @Test fun aListNobodyWaitedForIsTheLastGoodList() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(person("p-nunez", "José Núñez", "b-2")))
+        val asked = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var reads = 0
+        val api = onlineApi(object : FakeKioskApi() {
+            override suspend fun syncPeople(): KioskPeopleSync {
+                if (++reads == 1) { asked.complete(Unit); gate.await() }
+                return super.syncPeople()
+            }
+        }).apply { people = { serverPeople } }
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { asked.isCompleted && !vm.state.value.detailLoading }
+        assertNull(vm.state.value.badgeFor)                             // read 1 is stuck
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" && !vm.state.value.detailLoading }
+        assertEquals("b-2", vm.state.value.badgeUid)                    // from the phone: nobody waits on read 1 now
+
+        gate.complete(Unit); settle { api.calls.count { it == "syncPeople" } == 1 }  // read 1 answers, nobody waiting
+        settle()
+        vm.refresh(); settle { !vm.state.value.loading }                // drops read 1's list before anyone read it
+        settle()
+        assertEquals(1, reads)                                          // Núñez's badge is on the phone: no read
+
+        api.people = { throw ApiError(0, "network") }                   // offline from here
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals(2, reads)
+        assertEquals("a-1", vm.state.value.badgeUid)                    // read 1's list
+        val owners = mapOf("b-2" to "José Núñez", "a-1" to "Ann Abbott", "n-1" to "José Núñez")
+        assertEquals(owners, vm.state.value.badgeOwners)
+
+        vm.refresh(); settle { reads == 3 && !vm.state.value.loading }
+        settle()
+        assertEquals("a-1", vm.state.value.badgeUid)
+        assertEquals("p-abbott", vm.state.value.badgeFor)
+        assertEquals(owners, vm.state.value.badgeOwners)
+    }
+
     /** The server's list stays in memory: the people table (the move sync's) and the list cache are as they were. */
     @Test fun theServerListNeverFillsThePeopleTable() = runTest {
         val db = newDb()

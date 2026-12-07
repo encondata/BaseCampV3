@@ -36,6 +36,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -203,9 +204,9 @@ class RolodexViewModel(
     private var detailJob: Job? = null
     /** The open worker's badge read: a newer one stops it, so a slow older read can't land last. */
     private var badgeJob: Job? = null
-    /** The server's people list for badges, held for this visit; null when not read, or the read failed. Scope's thread only. */
+    /** The server's people list for badges, held for this visit; null when not read, or once the read failed. Scope's thread only. */
     private var heldPeople: Deferred<List<KioskPersonRow>?>? = null
-    /** The last list a held read gave: a later read that fails (a refresh offline) keeps it. Scope's thread only. */
+    /** The last list a held read gave, waited on or not: a later read that fails (a refresh offline) keeps it. Scope's thread only. */
     private var lastPeople: List<KioskPersonRow>? = null
 
     init { load() }
@@ -331,23 +332,36 @@ class RolodexViewModel(
      */
     private suspend fun serverPeople(personId: String): List<KioskPersonRow>? {
         val held = heldPeople
-        val people = awaitPeople(held ?: readPeople())
+        val people = (held ?: readPeople()).await()
         if (held == null || people == null || people.any { it.id == personId }) return people ?: lastPeople
         if (heldPeople === held) heldPeople = null
-        return awaitPeople(heldPeople ?: readPeople()) ?: lastPeople
+        return (heldPeople ?: readPeople()).await() ?: lastPeople
     }
 
-    /** Starts reading the server's people list and holds the read; a failed one gives null. */
+    /**
+     * Starts reading the server's people list and holds the read; a failed one gives null. The read
+     * is the scope's, not a waiting badge job's, so it settles ([settlePeople]) when it ends, whether
+     * anyone still waits on it or not.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private fun readPeople(): Deferred<List<KioskPersonRow>?> = scope.async {
         try { read { api.syncPeople() }.people } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-    }.also { heldPeople = it }
+    }.also { read ->
+        heldPeople = read
+        // Runs where the read ends, on the scope's thread; at once if it has already ended. A
+        // cancelled read (the scope ending) has no list and counts as failed.
+        read.invokeOnCompletion { cause -> settlePeople(read, if (cause == null) read.getCompleted() else null) }
+    }
 
     /**
-     * [people]'s list, null when the read failed. While it is the held read, its list becomes the
-     * last good one, and a failed read is dropped so the next select reads again.
+     * A server read that has ended, with its list ([people] null when it failed). Only while it is
+     * still the held read: its list becomes the last good one, and a failed read is dropped so the
+     * next select reads again. A read dropped meanwhile (a refresh, a refused list) changes nothing.
      */
-    private suspend fun awaitPeople(people: Deferred<List<KioskPersonRow>?>): List<KioskPersonRow>? =
-        people.await().also { if (heldPeople === people) { if (it == null) heldPeople = null else lastPeople = it } }
+    private fun settlePeople(read: Deferred<List<KioskPersonRow>?>, people: List<KioskPersonRow>?) {
+        if (heldPeople !== read) return
+        if (people == null) heldPeople = null else lastPeople = people
+    }
 
     private suspend fun loadDetail(personId: String) {
         try {
