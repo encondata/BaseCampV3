@@ -1,6 +1,10 @@
 # Step 4 — Render config: the environment's .env (mode 600) from Sirdar's
 # record. It arrives base64-encoded so no value is ever read as a template,
 # and it carries every secret, so the tasks that read it are no_log.
+# With Learning off (STACK_APPS leaves out learn), the checkout must know how
+# to hide it: ss-stack's LEARNING_STRIP line marks one that does. An older
+# commit would still show Learning and send its emails, so the step refuses
+# it before it writes the .env.
 # A checkout from before the learning site (ss-stack learned learn in
 # 6cc4c8b7) or the Devices app runs without them: its ss-stack's STACK_APPS
 # check refuses any app it doesn't know. So Roll back, Update, Restore backup
@@ -11,8 +15,9 @@
 # commit that dumps and restores the devices database, writes its Blue/Green
 # pg_hba.conf lines and gives it its own Spaces key): commits from 79674823f
 # until then run devices, but not the way Sirdar deploys it, so Sirdar runs
-# them without it. The same patterns are in slot_smoke.yml, and
-# tests/test_deploy_stack_drift.py runs these greps against the real ss-stack.
+# them without it. The learn and devices patterns are in slot_smoke.yml too,
+# and tests/test_deploy_stack_drift.py runs all these greps against the real
+# ss-stack.
 - name: Render config
   hosts: target
   gather_facts: false
@@ -30,6 +35,20 @@
                | regex_search('(?m)^STACK_APPS=(.*)$', '\1')) or ['none'])[0]
              | trim }}
       no_log: true
+
+    - name: Does this checkout hide Learning when it's off?
+      ansible.builtin.command:
+        argv: [grep, -qE, "^LEARNING_STRIP=", "{{ ss_stack }}"]
+      register: hides_learning
+      changed_when: false
+      failed_when: false
+      when: ss_stack is defined and 'learn' not in stack_apps.split(',')
+
+    - name: Refuse it when it doesn't
+      ansible.builtin.fail:
+        msg: >-
+          Learning is off, and this commit predates hiding it: it would still show Learning and send its emails. Deploy a newer commit.
+      when: hides_learning is not skipped and hides_learning.rc != 0
 
     - name: Does this checkout's ss-stack know the learning site?
       ansible.builtin.command:

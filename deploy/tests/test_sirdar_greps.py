@@ -1,7 +1,8 @@
 """Sirdar's playbooks grep a checkout's ss-stack to tell what it can do (the
-learning site and the Devices app; the data, hba, admin and seed commands). Each
-grep must still find its line in this ss-stack, or Sirdar treats this
-checkout as an older one and quietly drops the feature.
+learning site and the Devices app; hiding Learning when it's off; the data, hba,
+admin and seed commands). Each grep must still find its line in this ss-stack,
+or Sirdar treats this checkout as an older one and quietly drops the feature
+(or, with Learning off, refuses to deploy it).
 
 This is a twin of the grep checks in sirdar/api/tests/test_deploy_stack_drift.py
 (deploy/tests can't import Sirdar): change both together. PyYAML comes with
@@ -65,6 +66,7 @@ def test_the_learn_devices_and_command_greps_are_all_found():
     for playbook, command in (("data.yml", "data"), ("dump.yml", "hba"),
                               ("first_admin.yml", "admin"), ("seed.yml", "seed")):
         assert any(p == playbook and f"{command})" in argv[-2] for p, _, argv in GREPS), playbook
+    assert {p for p, _, argv in GREPS if "LEARNING_STRIP" in argv[-2]} == {"render.yml"}
 
 
 def test_every_ss_stack_grep_is_one_these_tests_can_run():
@@ -102,6 +104,29 @@ def test_the_devices_grep_finds_only_the_devices_db_line():
                            capture_output=True, text=True).stdout.splitlines()
     assert found == ["DEVICES_DB=serversherpa_devices"]
     for line in OLDER_DEVICES_LINES:
+        rc = subprocess.run(["grep", "-qE", argv[-2]], input=line, text=True,
+                            check=False).returncode
+        assert rc == 1, line
+
+
+# The lines the frozen older ss-stacks in sirdar/api/tests/test_deploy_playbooks.py
+# are known by (the case lines, the OPTIONAL_APPS list, the DEVICES_DB line),
+# verbatim. None of those commits hides Learning, so the Learning-off grep
+# must not find them.
+OLDER_STACK_LINES = ("      wiki|kiosk|status|mailpit) ;;\n",
+                     "      wiki|kiosk|learn|status|mailpit) ;;\n",
+                     *OLDER_DEVICES_LINES,
+                     "DEVICES_DB=serversherpa_devices\n")
+
+
+def test_the_learning_off_grep_is_render_s_and_finds_only_its_marker():
+    marker = [(p, argv) for p, _, argv in GREPS if "LEARNING_STRIP" in argv[-2]]
+    assert [p for p, _ in marker] == ["render.yml"]
+    ((_, argv),) = marker
+    found = subprocess.run(["grep", "-E", argv[-2], str(SS_STACK)], check=False,
+                           capture_output=True, text=True).stdout.splitlines()
+    assert found == ["LEARNING_STRIP=learning-strip"]
+    for line in OLDER_STACK_LINES:
         rc = subprocess.run(["grep", "-qE", argv[-2]], input=line, text=True,
                             check=False).returncode
         assert rc == 1, line
