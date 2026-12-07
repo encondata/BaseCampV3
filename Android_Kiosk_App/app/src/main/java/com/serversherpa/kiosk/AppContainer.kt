@@ -291,8 +291,8 @@ class AppContainer(
         if (event.action == KeyEvent.ACTION_DOWN) _lastInput.value = SystemClock.elapsedRealtime()
     }
 
-    /** A change typed into a text field, or a card, button or Back in the Write NFC card dialog
-     *  (LocalStationActivity's callers), counts for [lastInput]. */
+    /** A call to LocalStationActivity counts for [lastInput]: a change typed into a text field,
+     *  a card, button or Back in the Write NFC card dialog, and the other places that call it. */
     fun noteTyping() { _lastInput.value = SystemClock.elapsedRealtime() }
 
     /** A signed-in Time Clock station's 5-minute count (StationSignedInReturn), here so it

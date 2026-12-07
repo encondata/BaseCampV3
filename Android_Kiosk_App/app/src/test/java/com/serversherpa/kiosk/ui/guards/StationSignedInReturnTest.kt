@@ -2,9 +2,8 @@ package com.serversherpa.kiosk.ui.guards
 
 import android.util.Log
 import android.view.KeyEvent
-import androidx.activity.ComponentDialog
-import org.robolectric.shadows.ShadowDialog
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +78,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.IOException

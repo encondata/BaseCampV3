@@ -105,7 +105,7 @@ restart during use at a station signs the person out, the safe way round; keepin
 storing the count across restarts on the wall clock.
 
 NFC cards count too (amended 2026-12-07): in the Rolodex's Write NFC card dialog, a card held to
-the phone and a press of the dialog's buttons restart the 5 minutes. The dialog is its own window,
+the phone, a press of the dialog's buttons and Back restart the 5 minutes. The dialog is its own window,
 so the station never sees a touch on it, and its cards go straight to the card writer rather than
 through the scan path: the dialog notes both itself.
 
