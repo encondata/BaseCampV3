@@ -3,6 +3,7 @@ package com.serversherpa.kiosk.ui.screens.rolodex
 import com.serversherpa.kiosk.input.nfc.BADGE_BYTES
 import com.serversherpa.kiosk.input.nfc.CardContent
 import com.serversherpa.kiosk.input.nfc.FakeNfcCard
+import com.serversherpa.kiosk.input.nfc.NfcCard
 import com.serversherpa.kiosk.input.nfc.NfcState
 import com.serversherpa.kiosk.input.nfc.badgeMessage
 import com.serversherpa.kiosk.ui.sound.ScanSoundKind
@@ -10,6 +11,9 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.nfc.NdefMessage
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -280,5 +284,69 @@ class NfcCardWriterTest {
         w = writer()
         w.onCard(FakeNfcCard(content = CardContent.Other))
         assertTrue(sounds.isEmpty())
+    }
+
+    /** A blank card whose write() runs [onWrite] first and then answers true. */
+    private fun cardWriting(onWrite: () -> Unit) = object : NfcCard {
+        override val id = "04A1"
+        override val content: CardContent = CardContent.Empty
+        override val writable = true
+        override val capacity = 137
+        override fun write(message: NdefMessage): Boolean {
+            onWrite()
+            return true
+        }
+    }
+
+    @Test fun unsupportedCardIsCheckedBeforeLockedAndSize() {
+        val w = writer()
+        w.onCard(FakeNfcCard(content = CardContent.Unsupported, writable = false, capacity = 0))
+        assertEquals(
+            "This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card.",
+            w.ui().error,
+        )
+    }
+
+    @Test fun writerBadgeIsNormalizedOnce() {
+        val w = NfcCardWriter("Ann Lee", " AB-12 ", emptyMap(), NfcState.ON, { sounds += it })
+        w.onCard(FakeNfcCard(content = CardContent.Text("ab-12")))
+        assertEquals(WriteUi(WriteStep.DONE, "This card is already Ann Lee's badge."), w.ui())
+    }
+
+    @Test fun writingStepShowsItsTextAndIgnoresNfcOff() {
+        val w = writer()
+        var seen: WriteUi? = null
+        w.onCard(cardWriting {
+            seen = w.state.value
+            w.onNfc(NfcState.OFF)
+        })
+        assertEquals(WriteUi(WriteStep.WRITING, "Writing\u2026 hold the card still."), seen)
+        assertEquals(WriteStep.DONE, w.ui().step)
+    }
+
+    @Test fun aTapDuringWritingIsIgnored() {
+        val w = writer()
+        val other = FakeNfcCard(id = "OTHER")
+        w.onCard(cardWriting { w.onCard(other) })
+        assertTrue(other.written.isEmpty())
+        assertEquals(WriteStep.DONE, w.ui().step)
+        assertEquals(listOf(ScanSoundKind.GOOD), sounds)
+    }
+
+    @Test fun aWriteOnAnotherThreadDoesNotBlockOnNfc() {
+        val w = writer()
+        val inWrite = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val t = Thread { w.onCard(cardWriting { inWrite.countDown(); release.await(10, TimeUnit.SECONDS) }) }
+        t.start()
+        assertTrue(inWrite.await(10, TimeUnit.SECONDS))
+        val nfc = Thread { w.onNfc(NfcState.OFF) }
+        nfc.start()
+        nfc.join(2000)
+        val returned = !nfc.isAlive
+        release.countDown()
+        t.join(10000)
+        assertTrue("onNfc blocked on the write", returned)
+        assertEquals(WriteStep.DONE, w.ui().step)
     }
 }

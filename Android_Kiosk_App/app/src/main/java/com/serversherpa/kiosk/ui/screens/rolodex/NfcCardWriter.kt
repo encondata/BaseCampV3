@@ -25,16 +25,22 @@ data class WriteUi(val step: WriteStep, val text: String, val error: String? = n
  */
 class NfcCardWriter(
     private val workerName: String,
-    private val badgeUid: String,
+    badgeUid: String,
     private val owners: Map<String, String>,
     nfc: NfcState,
     private val sound: (ScanSoundKind) -> Unit = {},
 ) {
+    /** The one spelling of the badge used for comparing and writing. */
+    private val badge = badgeUid.trim().lowercase()
+
     private val ui = MutableStateFlow(if (nfc == NfcState.ON) waiting() else nfcOff())
     val state: StateFlow<WriteUi> = ui.asStateFlow()
 
     /** The card the dialog asked to see again; set from CONFIRM until the write or a disarm. */
     private var armedId: String? = null
+
+    /** Counts writes; a finished write only applies if it is still the current one. */
+    private var writeToken = 0
 
     private fun waiting(error: String? = null) = WriteUi(WriteStep.WAITING, WAITING_TEXT, error)
 
@@ -69,26 +75,47 @@ class NfcCardWriter(
         ui.value = WriteUi(WriteStep.HOLD_AGAIN, "Hold the same card to the phone again.")
     }
 
-    /** A card was tapped. Ignored unless the dialog is waiting for one. */
-    @Synchronized
+    /** A card was tapped. Ignored unless the dialog is waiting for one. The write itself runs outside the lock. */
     fun onCard(card: NfcCard) {
+        val token = synchronized(this) { decide(card) } ?: return
+        val ok = card.write(badgeMessage(badge))
+        synchronized(this) {
+            if (ui.value.step != WriteStep.WRITING || writeToken != token) return
+            if (ok) {
+                done("Card written. Tapping it on the Time Clock now finds $workerName.")
+            } else {
+                fail("Couldn't write the card. Hold it still against the phone and try again.")
+            }
+        }
+    }
+
+    /** Under the lock: moves the dialog on. Returns a write token when the card is to be written now. */
+    private fun decide(card: NfcCard): Int? {
         val step = ui.value.step
-        if (step != WriteStep.WAITING && step != WriteStep.HOLD_AGAIN) return
+        if (step != WriteStep.WAITING && step != WriteStep.HOLD_AGAIN) return null
         if (step == WriteStep.HOLD_AGAIN) {
-            if (card.id == armedId) return write(card)
+            if (card.id == armedId) return startWrite()
             armedId = null
         }
         val content = card.content
         if (content is CardContent.Unsupported) {
-            return fail("This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card.")
+            fail("This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card.")
+            return null
         }
         val text = (content as? CardContent.Text)?.value
-        if (text != null && text.equals(badgeUid, ignoreCase = true)) {
-            return done("This card is already $workerName's badge.")
+        if (text != null && text.trim().lowercase() == badge) {
+            done("This card is already $workerName's badge.")
+            return null
         }
-        if (!card.writable) return fail("This card is locked and can't be written.")
-        if (card.capacity in 0 until BADGE_BYTES) return fail("This card is too small for a badge.")
-        if (content is CardContent.Empty) return write(card)
+        if (!card.writable) {
+            fail("This card is locked and can't be written.")
+            return null
+        }
+        if (card.capacity in 0 until BADGE_BYTES) {
+            fail("This card is too small for a badge.")
+            return null
+        }
+        if (content is CardContent.Empty) return startWrite()
         val owner = text?.let { owners[it.trim().lowercase()] }
         armedId = card.id
         val message = if (owner != null) {
@@ -97,16 +124,13 @@ class NfcCardWriter(
             "This card already has other data on it. Replace it with $workerName's badge?"
         }
         ui.value = WriteUi(WriteStep.CONFIRM, message)
+        return null
     }
 
-    private fun write(card: NfcCard) {
+    private fun startWrite(): Int {
         armedId = null
-        ui.value = WriteUi(WriteStep.WRITING, "Writing… hold the card still.")
-        if (card.write(badgeMessage(badgeUid))) {
-            done("Card written. Tapping it on the Time Clock now finds $workerName.")
-        } else {
-            fail("Couldn't write the card. Hold it still against the phone and try again.")
-        }
+        ui.value = WriteUi(WriteStep.WRITING, "Writing\u2026 hold the card still.")
+        return ++writeToken
     }
 
     private companion object {
