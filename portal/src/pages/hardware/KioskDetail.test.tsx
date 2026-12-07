@@ -787,6 +787,22 @@ it('a viewer below the edit rank sees a Time Clock station\'s person and fingerp
   expect(within(personalRow()).queryAllByRole('button')).toHaveLength(0);
 });
 
+it('a Time Clock station whose person has no fingerprint shows Fingerprint off and only Clear', async () => {
+  api.getDevice.mockResolvedValue(personal({
+    station_type: 'timeclock', shared_station: true, fingerprint_station: true,
+    setup: { ...detail().setup, station_type: 'timeclock' },
+    personal_biometric: { on: false, renews_at: null },
+  }));
+  renderAt('/hardware/kiosks/k1');
+  await screen.findByRole('heading', { name: /Kiosk 97F0/ });
+  const row = personalRow();
+  expect(within(row).getByText('Lee Owner')).not.toBeNull();
+  expect(within(row).getByText('Fingerprint off')).not.toBeNull();
+  expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Clear']);
+  expect(within(row).queryByText(/Shared station/)).toBeNull();
+  expect(within(row).queryByText(/Push:/)).toBeNull();
+});
+
 it('a Time Clock station with no person still says it cannot be a personal device', async () => {
   api.getDevice.mockResolvedValue(personal({
     station_type: 'timeclock', shared_station: true, fingerprint_station: true,
