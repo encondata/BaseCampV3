@@ -3,6 +3,7 @@ knows about. Deploys introduce resources; the DB stores only grants."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from serversherpa.config import learning_on
 from serversherpa.learning import LEARNING_ADMIN_ROLE
@@ -140,9 +141,10 @@ ROUTE_RESOURCE: dict[str, str] = {
 
 # ── what an environment with Learning off hides ──
 # Read on every call, never cached: SS_APPS can change under a test. The
-# resolver keeps the full REGISTRY (learning/access.py relies on it); these
-# serve the views that list resources and roles, and the saves that replace
-# a whole set, which keep the hidden entries they can't see.
+# resolver keeps the full REGISTRY (learning/access.py relies on it) but
+# ignores the hidden roles a person holds; these serve the views that list
+# resources and roles, and the saves that replace a whole set, which keep
+# the hidden entries they can't see.
 
 def hidden_resources() -> frozenset[str]:
     """Resources no view shows and no save accepts: `learning` while
@@ -158,8 +160,37 @@ def shown_resources() -> dict[str, Resource]:
 
 def hidden_roles() -> frozenset[str]:
     """Roles left out of every role list and picker and refused as a new
-    grant: `learning_admin` while Learning is off. Whoever holds one keeps it."""
+    grant: `learning_admin` while Learning is off. Whoever holds one keeps
+    it, but it is inert: it grants nothing (the resolver and the wiki's
+    grant matcher ignore it) until Learning is on again."""
     return frozenset() if learning_on() else frozenset({LEARNING_ADMIN_ROLE})
+
+
+class _Grant(Protocol):
+    principal_type: str
+    principal_id: str | None
+
+
+def is_hidden_grant(principal_type: str, principal_id: str | None) -> bool:
+    """A wiki grant to a hidden role (learning_admin while Learning is off):
+    it matches nobody, every grant list sent out leaves it out, and every
+    save that replaces a set of grants keeps it as stored."""
+    return principal_type == "role" and principal_id in hidden_roles()
+
+
+def split_hidden_grants[G: _Grant, S: _Grant](
+        existing: Iterable[G], sent: Iterable[S]) -> tuple[list[G], list[G], list[S]]:
+    """A whole-set grant save, split around the hidden grants: `(kept,
+    replaced, sent)` — the stored hidden grants, which stay as they are;
+    the other stored grants, which the save replaces; and the sent grants
+    without any to a kept principal (the editor never saw it, so one sent
+    back is ignored)."""
+    existing = list(existing)
+    kept = [g for g in existing if is_hidden_grant(g.principal_type, g.principal_id)]
+    kept_keys = {(g.principal_type, g.principal_id) for g in kept}
+    replaced = [g for g in existing if (g.principal_type, g.principal_id) not in kept_keys]
+    return kept, replaced, [g for g in sent
+                            if (g.principal_type, g.principal_id) not in kept_keys]
 
 
 def shown_role_names(names: Iterable[str]) -> list[str]:

@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
-from serversherpa.access.resources import hidden_roles
+from serversherpa.access.resources import hidden_roles, is_hidden_grant, split_hidden_grants
 from serversherpa.api.routes.wiki.deps import WikiContext, space_by_key
 from serversherpa.api.routes.wiki.errors import err
 from serversherpa.api.routes.wiki.schemas import (
@@ -199,13 +199,6 @@ async def _space_grants(db, space: WikiSpace) -> list[WikiGrant]:
     )).all()
 
 
-def is_hidden_grant(principal_type: str, principal_id: str | None) -> bool:
-    """A grant to a hidden role (learning_admin while Learning is off): left
-    out of every grant list sent out, and kept as stored by every save that
-    replaces a grant list. A new one is refused (`_principal_exists`)."""
-    return principal_type == "role" and principal_id in hidden_roles()
-
-
 async def _grants_out(db, grants: list[WikiGrant]) -> list[GrantOut]:
     grants = [g for g in grants if not is_hidden_grant(g.principal_type, g.principal_id)]
     labels = await principal_labels(db, grants)
@@ -263,11 +256,8 @@ async def put_space_grants(key: str, body: GrantsPutIn, ctx: WikiContext) -> Gra
 
     # The editor never sees grants to a hidden role, so the stored ones stay
     # as they are (one sent back is ignored); only the others are replaced.
-    existing = await _space_grants(ctx.db, space)
-    kept = {(g.principal_type, g.principal_id) for g in existing
-            if is_hidden_grant(g.principal_type, g.principal_id)}
-    grants = [g for g in body.grants if (g.principal_type, g.principal_id) not in kept]
-    replaced = [g for g in existing if (g.principal_type, g.principal_id) not in kept]
+    _kept, replaced, grants = split_hidden_grants(
+        await _space_grants(ctx.db, space), body.grants)
 
     for g in grants:
         if not await _principal_exists(ctx.db, g.principal_type, g.principal_id):

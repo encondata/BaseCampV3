@@ -15,6 +15,7 @@ import uuid
 from fastapi import APIRouter
 from sqlalchemy import select
 
+from serversherpa.access.resources import is_hidden_grant, split_hidden_grants
 from serversherpa.api.routes.wiki.deps import WikiContext
 from serversherpa.api.routes.wiki.errors import err
 from serversherpa.api.routes.wiki.schemas import (
@@ -24,11 +25,7 @@ from serversherpa.api.routes.wiki.schemas import (
     NodePermissionsOut,
     NodePermissionsPutIn,
 )
-from serversherpa.api.routes.wiki.spaces import (
-    _principal_exists,
-    is_hidden_grant,
-    reject_duplicate_principals,
-)
+from serversherpa.api.routes.wiki.spaces import _principal_exists, reject_duplicate_principals
 from serversherpa.db.models import WikiGrant, WikiNode
 from serversherpa.services.audit import audit
 from serversherpa.wiki.permissions import (
@@ -100,11 +97,9 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
     # The node's own grants to a hidden role (learning_admin while Learning
     # is off) aren't shown, so they stay as stored whatever the save says
     # (one sent back is ignored); only the others are replaced.
-    existing = await _own_grants(ctx.db, node)
-    kept = {(g.principal_type, g.principal_id) for g in existing
-            if is_hidden_grant(g.principal_type, g.principal_id)}
-    replaced = [g for g in existing if (g.principal_type, g.principal_id) not in kept]
-    sent = [g for g in (body.grants or []) if (g.principal_type, g.principal_id) not in kept]
+    kept, replaced, sent = split_hidden_grants(
+        await _own_grants(ctx.db, node), body.grants or [])
+    kept_by_key = {(g.principal_type, g.principal_id): g for g in kept}
 
     for g in sent:
         if not await _principal_exists(ctx.db, g.principal_type, g.principal_id):
@@ -114,6 +109,8 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
     before_inherit = node.inherit_permissions
     before_grants = [{"principal_type": g.principal_type, "principal_id": g.principal_id,
                       "level": g.level} for g in replaced]
+    # kept hidden grants this save raises, with the level each had before
+    raised: list[tuple[WikiGrant, str]] = []
 
     if body.grants is not None:
         # an explicit grant list always replaces the node's own set
@@ -128,8 +125,15 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
             key = (row.principal_type, row.principal_id)
             if key not in best or level_rank(row.level) > level_rank(best[key]):
                 best[key] = row.level
-        new_grant_specs = [(ptype, pid, level) for (ptype, pid), level in best.items()
-                           if (ptype, pid) not in kept]
+        new_grant_specs = []
+        for (ptype, pid), level in best.items():
+            own = kept_by_key.get((ptype, pid))
+            if own is None:
+                new_grant_specs.append((ptype, pid, level))
+            elif level_rank(level) > level_rank(own.level):
+                # a kept hidden grant never drops below what the node inherited
+                raised.append((own, own.level))
+                own.level = level
     else:
         # inherit unchanged, or restored to true: the node's own grants
         # (additive again once inherit is back on) are kept as they are
@@ -159,9 +163,14 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
         raise err(422, "would_lock_out",
                   "This change would remove your own manage access to this page.")
 
+    # A kept hidden grant the save left alone isn't named; one it raised,
+    # or one it copied in from the inherited set, is.
+    before_grants += [{"principal_type": g.principal_type, "principal_id": g.principal_id,
+                       "level": was} for g, was in raised]
     after_grants = [{"principal_type": ptype, "principal_id": pid, "level": level}
-                    for ptype, pid, level in new_grant_specs
-                    if not is_hidden_grant(ptype, pid)]
+                    for ptype, pid, level in new_grant_specs]
+    after_grants += [{"principal_type": g.principal_type, "principal_id": g.principal_id,
+                      "level": g.level} for g, _ in raised]
     audit(ctx.db, actor_id=actor_id, entity_type="wiki_grant", entity_id=str(node.id),
           action="node_permissions",
           changes={"inherit": [before_inherit, body.inherit],

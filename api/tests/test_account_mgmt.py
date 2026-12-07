@@ -9,7 +9,7 @@ from serversherpa.security.passwords import hash_password
 from tests.conftest import LEARNING_OFF_APPS
 from tests.test_access_roles_api import login_admin
 
-PW ="CorrectHorse9!"
+PW = "CorrectHorse9!"
 NEW_PW = "NewHorse-Battery-42"
 
 

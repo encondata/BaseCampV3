@@ -7,8 +7,8 @@ import pytest
 from sqlalchemy import select
 
 from serversherpa.db.models import (
-    AccessGroup, AccessGroupMember, AuditLog, Client, Partner, Person, WikiGrant, WikiNode,
-    WikiPage, WikiPageVersion,
+    AccessGroup, AccessGroupMember, AuditLog, Client, Partner, Person, Role, WikiGrant,
+    WikiNode, WikiPage, WikiPageVersion,
 )
 from serversherpa.wiki.content import EMPTY_DOC
 from tests.conftest import LEARNING_OFF_APPS
@@ -620,3 +620,71 @@ async def test_space_grant_save_keeps_a_hidden_learning_admin_grant(apps_env, cl
         AuditLog.action == "replace").order_by(AuditLog.at)))
     assert len(rows) == 3
     assert all("learning_admin" not in json.dumps(r.changes) for r in rows[1:])
+
+
+# ── Learning off: a held learning_admin grants nothing in the wiki ───
+
+
+async def test_a_held_learning_admin_opens_no_wiki_with_learning_off(apps_env, client, db):
+    """learning_admin carries wiki:view and the global anchor. While Learning
+    is off, someone holding it beside a worker-level role answers exactly
+    as without it: no wiki at all beside a role with none, and no internal
+    space beside a worker's own wiki:view."""
+    bare = Role(name=f"bare_{uuid.uuid4().hex[:6]}", description="test-only",
+                rank=10, scope_anchor="self")
+    db.add(bare)
+    await db.commit()
+    apps_env("")
+    staff, _ = await login_as(client, db, roles=("staff",))
+    created = await _create_space(client, staff, key="all-staff", default_access="internal")
+    assert created.status_code == 201
+
+    apps_env(LEARNING_OFF_APPS)
+    plain_bare, _ = await login_as(client, db, roles=(bare.name,))
+    held_bare, _ = await login_as(client, db, roles=(bare.name, "learning_admin"))
+    plain_worker, _ = await login_as(client, db, roles=("worker",))
+    held_worker, _ = await login_as(client, db, roles=("worker", "learning_admin"))
+
+    for plain, held, path in ((plain_bare, held_bare, "/wiki/me"),
+                              (plain_worker, held_worker, "/wiki/spaces/all-staff")):
+        without = await client.get(path, headers=plain)
+        assert without.status_code in (403, 404), (path, without.text)
+        got = await client.get(path, headers=held)
+        assert (got.status_code, got.json()) == (without.status_code, without.json()), path
+
+    apps_env("")
+    assert (await client.get("/wiki/me", headers=held_bare)).status_code == 200
+    assert (await client.get("/wiki/spaces/all-staff", headers=held_worker)).status_code == 200
+
+
+async def test_a_space_grant_to_learning_admin_opens_nothing_with_learning_off(
+        apps_env, client, db):
+    apps_env("")
+    owner, owner_id = await login_as(client, db, roles=("staff",))
+    created = await _create_space(client, owner, key="la-only", default_access="private")
+    assert created.status_code == 201
+    resp = await client.put("/wiki/spaces/la-only/grants", headers=owner, json={"grants": [
+        {"principal_type": "person", "principal_id": str(owner_id), "level": "manage"},
+        {"principal_type": "role", "principal_id": "learning_admin", "level": "view"}]})
+    assert resp.status_code == 200, resp.text
+    held, _ = await login_as(client, db, roles=("staff", "learning_admin"))
+    plain, _ = await login_as(client, db, roles=("staff",))
+
+    async def keys(headers):
+        resp = await client.get("/wiki/spaces", headers=headers)
+        assert resp.status_code == 200, resp.text
+        return {s["key"] for s in resp.json()}
+
+    assert (await client.get("/wiki/spaces/la-only", headers=held)).status_code == 200
+    assert "la-only" in await keys(held)
+    without = await client.get("/wiki/spaces/la-only", headers=plain)
+    assert without.status_code != 200
+    assert "la-only" not in await keys(plain)
+
+    apps_env(LEARNING_OFF_APPS)
+    got = await client.get("/wiki/spaces/la-only", headers=held)
+    assert (got.status_code, got.json()) == (without.status_code, without.json())
+    assert "la-only" not in await keys(held)
+
+    apps_env("")
+    assert (await client.get("/wiki/spaces/la-only", headers=held)).status_code == 200

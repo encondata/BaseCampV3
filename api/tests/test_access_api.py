@@ -83,8 +83,19 @@ async def _learning_gate(db):
 
 
 async def test_summary_hides_learning_with_learning_off(learning_off, client, db, seeded_user):
-    await _learning_gate(db)
     hdrs, _ = await login(client)
+    stats_before = (await client.get("/access/summary", headers=hdrs)).json()["stats"]
+
+    # a gate, a learning-only person and a learning override: none counts
+    await _learning_gate(db)
+    learner = Person(first_name="Only", last_name="Learning")
+    db.add(learner)
+    await db.flush()
+    db.add(PersonRole(person_id=learner.id, role="learning_admin"))
+    db.add(PermissionOverride(person_id=seeded_user.id, resource="learning",
+                              action="add", allow=True))
+    await db.commit()
+
     resp = await client.get("/access/summary", headers=hdrs)
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -93,6 +104,8 @@ async def test_summary_hides_learning_with_learning_off(learning_off, client, db
     assert "learning_admin" not in {r["name"] for r in body["roles"]}
     assert all(r["gated_by"] == [] for r in body["resources"])
     assert body["stats"]["gated_resources"] == 0
+    assert body["stats"]["members"] == stats_before["members"]
+    assert body["stats"]["overrides"] == stats_before["overrides"]
 
 
 async def test_effective_hides_learning_with_learning_off(learning_off, client, db, seeded_user):

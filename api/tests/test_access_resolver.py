@@ -8,6 +8,7 @@ from serversherpa.db.models import (
     AccessGroup, AccessGroupMember, Client, Partner, PermissionOverride,
     Person, PersonRole, ResourceGroupGate,
 )
+from tests.conftest import LEARNING_OFF_APPS
 
 
 async def make_person(db, role, *, client_id=None, partner_id=None):
@@ -208,3 +209,30 @@ async def test_resolve_access_many_matches_resolve_access_per_person(db):
     for p in people:
         assert batch[p.id] == await resolve_access(db, p.id), p.last_name
     assert await resolve_access_many(db, []) == {}
+
+
+async def test_a_held_learning_admin_grants_nothing_with_learning_off(apps_env, db):
+    """A hidden role is inert: worker + learning_admin resolves exactly as a
+    plain worker while Learning is off, and as both once it's back on."""
+    from serversherpa.access.resolver import resolve_access_many
+
+    apps_env(LEARNING_OFF_APPS)
+    plain = await make_person(db, "worker")
+    held = await make_person(db, "worker")
+    db.add(PersonRole(person_id=held.id, role="learning_admin"))
+    await db.commit()
+
+    want = await resolve_access(db, plain.id)
+    for got in (await resolve_access(db, held.id),
+                (await resolve_access_many(db, [held.id]))[held.id]):
+        assert got.role_names == ["worker"]
+        assert got.max_rank == want.max_rank == 10
+        assert got.is_global is False and got.anchors == want.anchors
+        assert got.perms == want.perms
+        assert not any(got.perms["learning"].values())
+
+    apps_env("")
+    on = await resolve_access(db, held.id)
+    assert on.role_names == ["learning_admin", "worker"]
+    assert on.max_rank == 40 and on.is_global
+    assert on.perms["learning"]["add"] is True

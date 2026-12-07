@@ -26,6 +26,7 @@ from serversherpa.db.models import (
     WikiReview,
 )
 from serversherpa.wiki import reviews
+from tests.conftest import LEARNING_OFF_APPS
 from tests.wiki_helpers import _create, _put_grants, _setup, login_as, publish_via_api
 
 # ── helpers ─────────────────────────────────────────────────────────
@@ -344,6 +345,25 @@ async def test_approvers_are_the_manage_level_holders_of_the_page(client, db, ca
         assert len(await _inbox(db, pid, "wiki_review_request")) == 1, pid
     assert await _inbox(db, s["editor_id"], "wiki_review_request") == []
     assert await _inbox(db, admin_id, "wiki_review_request") == []
+
+
+async def test_a_hidden_learning_admin_manage_grant_asks_nobody_with_learning_off(
+        apps_env, client, db):
+    apps_env("")
+    s = await _setup(client, db)
+    _, held = await login_as(client, db, roles=("staff", "learning_admin"))
+    await _put_grants(client, s["owner"], s["space"], [
+        {"principal_type": "person", "principal_id": str(s["owner_id"]), "level": "manage"},
+        {"principal_type": "person", "principal_id": str(s["editor_id"]), "level": "edit"},
+        {"principal_type": "role", "principal_id": "learning_admin", "level": "manage"},
+    ])
+    page = await _page(client, s)
+    node = await _fresh(db, WikiNode, page["id"])
+    assert held in await reviews.approver_ids(db, node)
+
+    apps_env(LEARNING_OFF_APPS)
+    assert held not in await reviews.approver_ids(db, node)
+    assert s["owner_id"] in await reviews.approver_ids(db, node)
 
 
 async def test_approver_fan_out_is_capped(client, db, caplog, monkeypatch):
