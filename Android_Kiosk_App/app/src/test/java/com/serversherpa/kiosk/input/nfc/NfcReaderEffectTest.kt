@@ -6,7 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
-import com.serversherpa.kiosk.core.nfc.CardContent
 import com.serversherpa.kiosk.waitUntilIdlingMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

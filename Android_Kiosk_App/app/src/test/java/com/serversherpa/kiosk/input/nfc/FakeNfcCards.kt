@@ -2,7 +2,6 @@ package com.serversherpa.kiosk.input.nfc
 
 import android.app.Activity
 import android.nfc.NdefMessage
-import com.serversherpa.kiosk.core.nfc.CardContent
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

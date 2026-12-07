@@ -14,8 +14,6 @@ import android.nfc.tech.Ndef
 import android.nfc.tech.NdefFormatable
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.serversherpa.kiosk.core.nfc.CardContent
-import com.serversherpa.kiosk.core.nfc.cardContent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow

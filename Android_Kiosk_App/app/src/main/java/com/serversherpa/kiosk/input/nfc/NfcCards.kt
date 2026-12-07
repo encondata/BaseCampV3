@@ -2,7 +2,6 @@ package com.serversherpa.kiosk.input.nfc
 
 import android.app.Activity
 import android.nfc.NdefMessage
-import com.serversherpa.kiosk.core.nfc.CardContent
 import kotlinx.coroutines.flow.StateFlow
 
 /** The phone's NFC: none at all, turned off in Android's settings, or on. */

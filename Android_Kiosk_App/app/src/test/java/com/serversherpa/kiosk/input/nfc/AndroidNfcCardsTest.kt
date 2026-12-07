@@ -12,7 +12,6 @@ import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
-import com.serversherpa.kiosk.core.nfc.CardContent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

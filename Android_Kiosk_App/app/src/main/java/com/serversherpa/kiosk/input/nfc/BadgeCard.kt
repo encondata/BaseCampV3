@@ -1,4 +1,4 @@
-package com.serversherpa.kiosk.core.nfc
+package com.serversherpa.kiosk.input.nfc
 
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
