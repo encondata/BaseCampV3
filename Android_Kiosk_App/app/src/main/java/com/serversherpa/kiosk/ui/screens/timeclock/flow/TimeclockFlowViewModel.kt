@@ -130,8 +130,9 @@ data class TcUi(
  * still have been recorded, and then the re-read shows it rather than a second punch going out.
  *
  * In KIOSK mode leaving (Done, idle, Back on Enter Your Name) emits on [exits] for the screen to
- * go Home; in STATION mode it returns to Welcome. The screen forwards scans ([onScan]), hardware
- * and on-screen keys ([onType], [onSearch]) and every touch or key ([onActivity]).
+ * go Home; in STATION mode it returns to Welcome. The screen forwards scans ([onScan]), NFC card
+ * taps ([onCard]), hardware and on-screen keys ([onType], [onSearch]) and every touch or key
+ * ([onActivity]).
  */
 class TimeclockFlowViewModel(
     val mode: TcMode,
@@ -282,6 +283,14 @@ class TimeclockFlowViewModel(
         if (ui.looking || !typing(ui)) return
         val hit = index?.let { matchPersonExact(it, value) }
         if (hit != null) identify(hit) else notFound(NOT_FOUND, clear = true)
+    }
+
+    /** A card tapped on the phone's NFC: [text] is its badge, or null when it holds none (a blank
+     *  card, a bank card). Taken where a scan is, as a scan; a card with no badge is not found. */
+    fun onCard(text: String?) {
+        val ui = _state.value
+        if (ui.looking || !typing(ui)) return
+        if (text.isNullOrBlank()) notFound(NOT_FOUND, clear = true) else onScan(text.trim())
     }
 
     /** A tap on a search result. */

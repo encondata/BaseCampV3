@@ -18,6 +18,8 @@ import com.serversherpa.kiosk.ui.screens.timeclock.screens.NameFit
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.nameFit
 import java.time.Duration
 import kotlin.math.roundToInt
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.robolectric.Shadows.shadowOf
 import androidx.compose.runtime.CompositionLocalProvider
@@ -43,6 +45,11 @@ import androidx.compose.ui.test.performTextReplacement
 import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.input.ScanEvent
 import com.serversherpa.kiosk.input.ScanSource
+import com.serversherpa.kiosk.input.nfc.CardContent
+import com.serversherpa.kiosk.input.nfc.FakeNfcCard
+import com.serversherpa.kiosk.input.nfc.FakeNfcCards
+import com.serversherpa.kiosk.input.nfc.NfcCards
+import com.serversherpa.kiosk.input.nfc.NfcState
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -132,17 +139,26 @@ class TimeclockFlowScreenTest {
 
     private class Rig(val c: com.serversherpa.kiosk.AppContainer, val vm: TimeclockFlowViewModel, val view: () -> View)
 
-    /** The flow in KIOSK mode (it opens on Enter Your Name) over [backend]. */
-    private fun rig(backend: FakeTcBackend = FakeTcBackend(), mode: TcMode = TcMode.KIOSK): Rig {
-        val c = testContainer()
+    /** The flow in [mode] (KIOSK opens on Enter Your Name) over [backend], [paused] as a station's
+     *  can be, with the phone's NFC [nfc] (none unless told otherwise). Shown while [shown] says so. */
+    private fun rig(
+        backend: FakeTcBackend = FakeTcBackend(),
+        mode: TcMode = TcMode.KIOSK,
+        nfc: NfcCards = FakeNfcCards(),
+        paused: Boolean = false,
+        shown: () -> Boolean = { true },
+    ): Rig {
+        val c = testContainer(nfc = nfc)
         val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
         lateinit var vm: TimeclockFlowViewModel
         lateinit var view: View
         compose.setContent {
             view = LocalView.current
             CompositionLocalProvider(LocalAppContainer provides c, LocalViewModelStoreOwner provides owner) {
-                vm = kioskViewModel { TimeclockFlowViewModel(mode, backend, c.flash, null, flowOf(DEFAULT_APPEARANCE)) }
-                TimeclockFlowScreen(vm)
+                if (shown()) {
+                    vm = kioskViewModel { TimeclockFlowViewModel(mode, backend, c.flash, null, flowOf(DEFAULT_APPEARANCE)) }
+                    TimeclockFlowScreen(vm, paused = paused)
+                }
             }
         }
         compose.waitForIdle()
@@ -285,6 +301,61 @@ class TimeclockFlowScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText("Is this you?").assertIsDisplayed()
         assertEquals("p1", r.vm.state.value.flow.status?.person?.id)
+    }
+
+    // ---- NFC card taps ----
+
+    /** A tap's callback runs on the NFC thread (here the test's); the screen hands it to the main
+     *  thread, so let that run before looking. */
+    private fun afterTap() {
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+    }
+
+    @Test fun aCardTapSelectsThePerson() {
+        val fake = FakeNfcCards(NfcState.ON)
+        val r = rig(nfc = fake)
+        fake.tap(FakeNfcCard(content = CardContent.Text("B-UID-1")))
+        afterTap()
+        compose.onNodeWithText("Is this you?").assertIsDisplayed()
+        assertEquals("p1", r.vm.state.value.flow.status?.person?.id)
+    }
+
+    @Test fun aBlankCardIsNotFound() {
+        val fake = FakeNfcCards(NfcState.ON)
+        rig(nfc = fake)
+        fake.tap(FakeNfcCard(content = CardContent.Empty))
+        afterTap()
+        compose.onNodeWithText("We couldn't find that code.").assertIsDisplayed()
+    }
+
+    @Test fun aPausedStationIgnoresTaps() {
+        val fake = FakeNfcCards(NfcState.ON)
+        val backend = FakeTcBackend()
+        val r = rig(backend = backend, mode = TcMode.STATION, nfc = fake, paused = true)
+        fake.tap(FakeNfcCard(content = CardContent.Text("B-UID-1")))
+        afterTap()
+        assertEquals(TcStep.WELCOME, r.vm.state.value.step)
+        assertNull(r.vm.state.value.message)
+        assertEquals(0, backend.calls.count { it.startsWith("status:") })
+    }
+
+    @Test fun readerModeIsHeldOnlyWhileTheTimeClockIsShown() {
+        val fake = FakeNfcCards(NfcState.ON)
+        var shown by mutableStateOf(true)
+        rig(nfc = fake, shown = { shown })
+        assertTrue(fake.reading)
+        shown = false
+        compose.waitForIdle()
+        assertFalse(fake.reading)
+        assertEquals(1, fake.stops)
+    }
+
+    @Test fun noNfcChangesNothing() {
+        val fake = FakeNfcCards()
+        rig(nfc = fake)
+        compose.onNodeWithText("Enter Your Name").assertIsDisplayed()
+        assertEquals(0, fake.starts)
     }
 
     @Test fun resultsChangingDoesNotMoveTheBox() {

@@ -190,6 +190,57 @@ class TimeclockFlowViewModelTest {
         assertEquals(1, r.ui.rosterSize)
     }
 
+    // ---- NFC card taps ----
+
+    @Test fun aCardWithAKnownBadgeFindsThePerson() = runTest {
+        val r = rig()
+        r.vm.onCard("B-UID-1"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        assertEquals("p1", r.ui.flow.status?.person?.id)
+    }
+
+    @Test fun aCardNobodyOwnsIsNotFound() = runTest {
+        val r = rig()
+        r.vm.onCard("nobody"); runCurrent()
+        assertEquals(TcStep.NAME, r.step)
+        assertEquals(notFound, r.ui.message)
+        assertEquals(listOf("people"), r.backend.calls)       // no status read for a card nobody owns
+    }
+
+    @Test fun aCardWithNoBadgeIsNotFound() = runTest {
+        val r = rig()
+        r.vm.onCard(null); runCurrent()
+        assertEquals(TcStep.NAME, r.step)
+        assertEquals(notFound, r.ui.message)
+        assertEquals(hslToArgb(DEFAULT_APPEARANCE.notFoundScan), r.flash.state.value?.argb)
+    }
+
+    @Test fun aCardOffTheTypingStepsIsIgnored() = runTest {
+        val r = rig()
+        r.vm.onCard("B-UID-1"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        val reads = r.backend.calls.count { it.startsWith("status:") }
+        r.vm.onCard("B-UID-1"); runCurrent()
+        r.vm.onCard(null); runCurrent()                       // a blank card there says nothing either
+        assertEquals(TcStep.CONFIRM, r.step)
+        assertEquals(reads, r.backend.calls.count { it.startsWith("status:") })
+        assertNull(r.ui.message)
+    }
+
+    @Test fun aSecondTapWhileLookingIsIgnored() = runTest {
+        val gate = CompletableDeferred<KioskTimeclockStatus>()
+        val backend = FakeTcBackend().apply { statusResult = { gate.await() } }
+        val r = rig(backend = backend)
+        r.vm.onCard("B-UID-1"); runCurrent()
+        assertTrue(r.ui.looking)
+        r.vm.onCard("B-UID-1"); runCurrent()
+        r.vm.onCard(null); runCurrent()
+        assertEquals(1, backend.calls.count { it.startsWith("status:") })
+        assertNull(r.ui.message)
+        gate.complete(off("p1")); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+    }
+
     // ---- station mode: Welcome ----
 
     @Test fun stationModeStartsOnWelcomeAndBackFromNameReturnsThere() = runTest {

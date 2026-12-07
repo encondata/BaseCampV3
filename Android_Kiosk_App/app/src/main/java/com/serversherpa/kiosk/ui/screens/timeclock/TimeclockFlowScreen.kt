@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -32,9 +33,12 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.input.camera.CameraScanSheet
+import com.serversherpa.kiosk.input.nfc.CardContent
+import com.serversherpa.kiosk.input.nfc.NfcReaderEffect
 import com.serversherpa.kiosk.ui.components.CameraIcon
 import com.serversherpa.kiosk.ui.components.LocalSledScanGuard
 import com.serversherpa.kiosk.ui.screens.timeclock.flow.TcStep
@@ -59,9 +63,10 @@ import kotlinx.coroutines.delay
 /**
  * The guided time clock on screen, in either mode: the shell, the step's screen, and the inputs
  * the view model needs — scans from the [com.serversherpa.kiosk.input.ScanBus] (DataWedge and the
- * camera sheet), hardware keys on Welcome (a reader that types like a keyboard; on Enter Your Name
- * the search box is a real text field with the system keyboard), and every touch or key for the
- * idle countdown. Both typed routes go through [LocalSledScanGuard]. All state is the view model's.
+ * camera sheet), NFC card taps (the phone is held in reader mode while this is shown), hardware
+ * keys on Welcome (a reader that types like a keyboard; on Enter Your Name the search box is a
+ * real text field with the system keyboard), and every touch or key for the idle countdown. Both
+ * typed routes go through [LocalSledScanGuard]. All state is the view model's.
  *
  * Station mode (Task 4) passes [onSettings] for the gear on Welcome, and [paused] / [keyMissing]
  * when the station key is lapsed or missing; Welcome then takes nobody.
@@ -87,6 +92,14 @@ fun TimeclockFlowScreen(
     val catchesKeys by rememberUpdatedState(welcomeKeys)
 
     LaunchedEffect(vm) { container.scanBus.events.collect { if (takesInput) vm.onScan(it.value) } }
+    // A card tapped on the phone's NFC: read on the NFC thread, handed to the view model on the
+    // main thread. Never onto the scan bus, so no other screen hears it.
+    val context = LocalContext.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    NfcReaderEffect(container.nfc) { card ->
+        val text = (card.content as? CardContent.Text)?.value
+        mainExecutor.execute { if (takesInput) vm.onCard(text) }
+    }
 
     // A full-screen dialog: it floats over the flow rather than replacing it.
     if (camera) CameraScanSheet(onScan = { container.scanBus.publish(it) }, onDismiss = { camera = false }, qrOnly = true)
