@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,8 @@ import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.input.camera.CameraScanSheet
@@ -58,6 +61,7 @@ import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcColors
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcShell
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.VerifyBadge
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.Welcome
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 /**
@@ -93,16 +97,27 @@ fun TimeclockFlowScreen(
 
     LaunchedEffect(vm) { container.scanBus.events.collect { if (takesInput) vm.onScan(it.value) } }
     // A card tapped on the phone's NFC: read on the NFC thread, handed to the view model on the
-    // main thread. Never onto the scan bus, so no other screen hears it.
+    // main thread. Never onto the scan bus, so no other screen hears it. Stopping reader mode
+    // doesn't wait for a callback already under way, so the hand-off runs only while this screen
+    // is still shown and resumed; a tap that arrives as it pauses or leaves is dropped.
     val context = LocalContext.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val active = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) { onDispose { active.set(false) } }
     NfcReaderEffect(container.nfc) { card ->
         val text = (card.content as? CardContent.Text)?.value
-        mainExecutor.execute { if (takesInput) vm.onCard(text) }
+        mainExecutor.execute {
+            val live = active.get() && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (live && takesInput) vm.onCard(text)
+        }
     }
 
-    // A full-screen dialog: it floats over the flow rather than replacing it.
+    // A full-screen dialog: it floats over the flow rather than replacing it. The sheet is a
+    // dialog, so reader mode and the scan bus still reach the flow under it: once a card or a
+    // scan moves the flow off Welcome / Enter Your Name, the sheet closes.
     if (camera) CameraScanSheet(onScan = { container.scanBus.publish(it) }, onDismiss = { camera = false }, qrOnly = true)
+    LaunchedEffect(typing) { if (!typing) camera = false }
 
     BackHandler(enabled = ui.hasBack) { vm.back() }
 

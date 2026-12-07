@@ -199,6 +199,14 @@ class TimeclockFlowViewModelTest {
         assertEquals("p1", r.ui.flow.status?.person?.id)
     }
 
+    @Test fun aCardOnTheStationWelcomeFindsThePerson() = runTest {
+        val r = rig(mode = TcMode.STATION)
+        assertEquals(TcStep.WELCOME, r.step)
+        r.vm.onCard("B-UID-1"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        assertEquals("p1", r.ui.flow.status?.person?.id)
+    }
+
     @Test fun aCardNobodyOwnsIsNotFound() = runTest {
         val r = rig()
         r.vm.onCard("nobody"); runCurrent()
