@@ -9,6 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
@@ -31,6 +34,7 @@ import com.serversherpa.kiosk.ui.guards.AdminGate
 import com.serversherpa.kiosk.ui.guards.KioskGuard
 import com.serversherpa.kiosk.ui.guards.SetupGate
 import com.serversherpa.kiosk.ui.guards.StationIdleReturn
+import com.serversherpa.kiosk.ui.guards.StationSignedInReturn
 import com.serversherpa.kiosk.ui.screens.enroll.EnrollScreen
 import com.serversherpa.kiosk.ui.screens.home.HomeScreen
 import com.serversherpa.kiosk.ui.screens.labels.LabelsHomeScreen
@@ -60,11 +64,20 @@ fun KioskApp() {
     val prefs = (auth as? AuthState.Authed)?.preferences
     KioskTheme(theme = prefs?.theme ?: "light", accent = prefs?.accent ?: "amber") {
         val nav = rememberNavController()
-        // The last touch anywhere, for the display's idle timer: seen in the initial pass, never
-        // consumed, on the controller's clock. Only a finger going down counts (every drag and
-        // fling starts with one), so a scroll does not restamp it on every frame.
+        // The last touch anywhere, for the display's idle timer and a signed-in station's return:
+        // seen in the initial pass, never consumed, on the controller's clock. Only a finger going
+        // down counts (every drag and fling starts with one), so a scroll does not restamp it on
+        // every frame.
         val lastTouch = remember { mutableLongStateOf(0L) }
-        Box(Modifier.fillMaxSize().onEveryTouchDown { lastTouch.longValue = System.currentTimeMillis() }) {
+        // The last hardware key down (a reader typing as a keyboard), for a signed-in station's
+        // return: seen before the focused element, never consumed. Only while something here has
+        // focus; with nothing focused, Compose keeps the key at its own root.
+        val lastKey = remember { mutableLongStateOf(0L) }
+        Box(
+            Modifier.fillMaxSize()
+                .onEveryTouchDown { lastTouch.longValue = System.currentTimeMillis() }
+                .onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown) lastKey.longValue = System.currentTimeMillis(); false },
+        ) {
             NavHost(nav, startDestination = Routes.HOME) {
                 composable(Routes.LOGIN) { LoginScreen(nav) }
                 // A signed-out Time Clock station rests on Welcome here (KioskGuard).
@@ -113,6 +126,7 @@ fun KioskApp() {
             ScanFlash(container.flash)
             SledFlashOverlay(container.rfid.sledFlashes, container.prefs.appearance)
             SledEffects(container, nav, lastTouch)
+            SignedInReturn(nav, lastTouch, lastKey)
             EnrollOfferHost(container.enrollOffer)
             SetupClearedRedirect(nav, container.heartbeat.setupCleared)
             PendingNotificationRedirect(nav, container.pendingOpen, container.auth.state)
@@ -141,6 +155,12 @@ private fun SledEffects(container: AppContainer, nav: NavHostController, lastTou
     SledScreenSignal(container, route)
     SledDisplayEffect(container, route, lastTouch.longValue)
 }
+
+/** A signed-in Time Clock station's return to Welcome, beside the NavHost. The stamps are read
+ *  here, so a touch or a key recomposes only this. */
+@Composable
+private fun SignedInReturn(nav: NavHostController, lastTouch: MutableLongState, lastKey: MutableLongState) =
+    StationSignedInReturn(nav, lastTouch.longValue, lastKey.longValue)
 
 /**
  * Clear Setup from the portal: whoever is signed in goes to Kiosk Setup, once. It lives

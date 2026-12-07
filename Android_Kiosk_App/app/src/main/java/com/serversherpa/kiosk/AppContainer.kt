@@ -503,6 +503,18 @@ class AppContainer(
         if (station.credentials() == null) issueStationKey()
         logout()
     }
+
+    /**
+     * A signed-in Time Clock station left idle (StationSignedInReturn): the Time Clock tile's work,
+     * except that a key that can't be had never keeps anyone signed in. The person is signed out
+     * anyway, and Welcome shows its missing-key state.
+     */
+    suspend fun returnStationToTimeclock() {
+        try {
+            if (station.credentials() == null) issueStationKey()
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Welcome waits for its key */ }
+        logout()
+    }
 }
 
 val LocalAppContainer = staticCompositionLocalOf<AppContainer> { error("No AppContainer provided") }

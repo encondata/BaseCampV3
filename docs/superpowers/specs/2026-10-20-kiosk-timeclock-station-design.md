@@ -571,6 +571,10 @@ station mode.
   tiles with Scanning, RFID Enroll and Label Printing grayed (amended
   2026-12-06, see `2026-12-06-android-station-escape-design.md` §2; Android
   only so far). The Time Clock tile signs the person out to Welcome.
+- Signed in at a station, 5 minutes with no touch, key or scan signs the
+  person out to Welcome the same way, with nothing shown first, even when
+  the station key can't be issued then (amended 2026-12-06, see
+  `2026-12-06-android-station-escape-design.md` §3; Android only so far).
 - The station syncs **people only**, through the station route. It does
   this when Welcome starts and each time the flow returns to it.
 - Key errors:
