@@ -21,6 +21,8 @@ import com.serversherpa.kiosk.data.push.FakeFcmTokens
 import com.serversherpa.kiosk.data.push.FcmTokens
 import com.serversherpa.kiosk.data.update.AppUpdates
 import com.serversherpa.kiosk.data.update.NoAppUpdates
+import com.serversherpa.kiosk.input.nfc.FakeNfcCards
+import com.serversherpa.kiosk.input.nfc.NfcCards
 import com.serversherpa.kiosk.input.rfid.FakeRfidReader
 import com.serversherpa.kiosk.input.rfid.RfidReader
 import java.io.File
@@ -41,7 +43,9 @@ import kotlinx.coroutines.runBlocking
  *  AndroidKeyStore and no password sign-in is offered fingerprint by accident. [fcmTokens] is a
  *  [FakeFcmTokens] unless a test passes its own (NoFcmTokens: a build without Firebase), so no test
  *  touches Firebase. [updates] is [NoAppUpdates] unless a test passes its own. [secrets] is a fresh
- *  [MemorySecretStore] unless a test passes its own (to look at, or seed, what the secure store holds). */
+ *  [MemorySecretStore] unless a test passes its own (to look at, or seed, what the secure store holds).
+ *  [nfc] is a [FakeNfcCards] with no NFC (ABSENT) unless a test passes its own, so no test touches
+ *  Android's NFC adapter and every other test sees a phone without NFC. */
 fun testContainer(
     rfidReader: RfidReader = FakeRfidReader(),
     api: KioskApi? = null,
@@ -52,6 +56,7 @@ fun testContainer(
     fcmTokens: FcmTokens = FakeFcmTokens(),
     updates: AppUpdates = NoAppUpdates,
     secrets: SecretStore = MemorySecretStore(),
+    nfc: NfcCards = FakeNfcCards(),
 ): AppContainer {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -69,6 +74,7 @@ fun testContainer(
         biometricKeysOverride = biometricKeys,
         fcmTokensOverride = fcmTokens,
         updatesOverride = updates,
+        nfcOverride = nfc,
         environmentListUrl = TEST_ENVIRONMENT_LIST_URL,
     )
     runBlocking { c.environments.useApi("http://127.0.0.1:1") }

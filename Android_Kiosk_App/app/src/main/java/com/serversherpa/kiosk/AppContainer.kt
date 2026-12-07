@@ -89,6 +89,8 @@ import com.serversherpa.kiosk.input.camera.hasCamera
 import com.serversherpa.kiosk.input.datawedge.DataWedge
 import com.serversherpa.kiosk.input.datawedge.DataWedgeReceiver
 import com.serversherpa.kiosk.input.datawedge.isZebraHost
+import com.serversherpa.kiosk.input.nfc.AndroidNfcCards
+import com.serversherpa.kiosk.input.nfc.NfcCards
 import com.serversherpa.kiosk.input.rfid.RfidController
 import com.serversherpa.kiosk.input.rfid.RfidPermissions
 import com.serversherpa.kiosk.input.rfid.RfidReader
@@ -136,6 +138,8 @@ class AppContainer(
     fcmTokensOverride: FcmTokens? = null,
     /** Tests: the update check (the direct flavor's real one talks to devices.<env>). */
     updatesOverride: AppUpdates? = null,
+    /** Tests: the phone's NFC (JVM tests have no NFC adapter). */
+    nfcOverride: NfcCards? = null,
     /** Tests: where the environment list is downloaded from (never the status site). */
     environmentListUrl: String = Environments.STATUS_LIST_URL,
 ) {
@@ -259,6 +263,9 @@ class AppContainer(
                 authState = auth.state, foreground = foreground, scope = scope),
         )
     }
+    /** The phone's NFC: the Time Clock's card taps and the Rolodex's card writer. Built on first use,
+     *  so nothing touches the NFC adapter until a screen asks for it. */
+    val nfc: NfcCards by lazy { nfcOverride ?: AndroidNfcCards(app) }
     val scanBus = ScanBus()
     val dataWedgeReceiver = DataWedgeReceiver(scanBus)
     val flash = FlashController(scope)
