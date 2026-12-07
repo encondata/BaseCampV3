@@ -600,6 +600,30 @@ async def test_a_timeclock_station_enrolls_its_person(client, db, seeded_user, a
     assert r.status_code == 200, r.text
 
 
+async def test_a_cleared_timeclock_station_is_a_personal_phone_again(client, db, seeded_user, attest):
+    """POST /kiosk/setup/clear takes a Time Clock station's mark and key away, so the phone is its
+    person's again: not a shared station, and enroll answers."""
+    hdrs, _, _, _ = await _enrolled(db, client, attest)
+    r = await client.post("/kiosk/setup", headers=hdrs, json={
+        "serial": SERIAL, "station_type": "timeclock", "initiative_id": None, "site_id": None,
+        "scan_status": None})
+    assert r.status_code == 200, r.text
+    device_id = r.json()["device_id"]
+    r = await client.post("/kiosk/station-key", headers=hdrs, json={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    admin = await _admin(db, client)
+    r = await client.get(f"/devices/{device_id}", headers=admin)
+    assert r.status_code == 200 and r.json()["shared_station"] is True, r.text
+    r = await client.post("/kiosk/setup/clear", headers=hdrs, json={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    r = await client.get(f"/devices/{device_id}", headers=admin)
+    assert r.status_code == 200 and r.json()["shared_station"] is False, r.text
+    hdrs = await _kiosk_login(client)
+    await _beat(client, hdrs, login_method="password")
+    r = await _enroll_challenge(client, hdrs)
+    assert r.status_code == 200, r.text
+
+
 async def test_a_timeclock_station_enroll_rechecks_a_changed_station(client, db, seeded_user, attest):
     """A nonce from a Time Clock station, then a Kiosk Setup before enroll: enroll re-reads the
     station under its row lock, both ways."""

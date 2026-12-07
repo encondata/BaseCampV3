@@ -53,7 +53,7 @@ from serversherpa.api.schemas import (
     KioskRfidEnrollIn, KioskRfidEnrollOut, KioskScanBatchIn, KioskSoundOut,
     KioskScanBatchOut, KioskScanIn, KioskScanRejected, KioskStationScanBatchIn,
     KioskStationHeartbeatIn, KioskStationHeartbeatOut,
-    KioskStationScanBatchOut, KioskSetupIn, KioskSetupOut, KioskSetupReadOut, KioskSetupReaderOut,
+    KioskStationScanBatchOut, KioskSetupClearIn, KioskSetupClearOut, KioskSetupIn, KioskSetupOut, KioskSetupReadOut, KioskSetupReaderOut,
     KioskStationClockIn, KioskStationKeyIn, KioskStationKeyOut,
     KioskSignOutIn, KioskTestRenderIn, KioskTestRenderOut, KioskTimeclockEntry, KioskTimeclockLastEntry,
     KioskTimeclockPerson, KioskTimeclockStatusOut, KioskTimeclockTodayEntry,
@@ -943,6 +943,52 @@ async def kiosk_setup(
         site_id=device.site_id, site_name=site.name if site is not None else None,
         site_role=site_role, scan_status=device.scan_status,
         scan_status_label=scan_type.label if scan_type is not None else None)
+
+
+@router.post("/setup/clear", response_model=KioskSetupClearOut)
+async def kiosk_setup_clear(
+    body: KioskSetupClearIn, db: DbSession,
+    actor: AuthContext = require_kiosk_data(),
+) -> KioskSetupClearOut:
+    """Takes this kiosk (found by serial) back to not set up: its move, site
+    and scan type, any station mark (Label, RFID, Time Clock or Dock) with
+    the paired reader, and the station key. A pending portal Clear Setup is
+    closed too. Leaves the personal assignment, the config and the
+    fingerprint keys alone. A kiosk already clear answers 200 and writes
+    nothing. Not read-only exempt — this is a write. A move-password session
+    may clear only a kiosk on its own move."""
+    device = await db.scalar(select(Device).where(Device.serial == body.serial))
+    if device is None or device.device_type != "kiosk":
+        raise _err(404, "device_not_found")
+    _require_move(actor, device.current_initiative_id)
+    await station_keys.revoke(db, device, actor_id=actor.person.id,
+                              reason="setup_cleared")
+    changes: dict[str, dict] = {}
+    for field in ("station_type", "rfid_reader_ip", "rfid_reader_serial",
+                  "rfid_reader_model", "rfid_reader_versions", "rfid_paired_at",
+                  "current_initiative_id", "site_id", "scan_status"):
+        old = getattr(device, field)
+        if old is None:
+            continue
+        changes[field] = {"from": old if isinstance(old, dict) else str(old), "to": None}
+        setattr(device, field, None)
+    if device.setup_clear_id is not None:
+        audit(db, actor_id=actor.person.id, entity_type="device",
+              entity_id=str(device.id), action="setup_cleared",
+              changes={"request_id": str(device.setup_clear_id),
+                       "requested_by": (str(device.setup_clear_requested_by)
+                                        if device.setup_clear_requested_by else None),
+                       "source": "kiosk"})
+        device.setup_clear_id = None
+        device.setup_clear_requested_at = None
+        device.setup_clear_requested_by = None
+    if changes:
+        device.updated_at = datetime.now(UTC)
+        audit(db, actor_id=actor.person.id, entity_type="device",
+              entity_id=str(device.id), action="kiosk_setup_cleared",
+              changes=changes)
+    await db.commit()
+    return KioskSetupClearOut(device_id=device.id)
 
 
 @router.post("/station-key", response_model=KioskStationKeyOut)

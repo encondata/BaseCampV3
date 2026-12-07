@@ -3968,6 +3968,14 @@ class KioskSetupOut(BaseModel):
     scan_status_label: str | None
 
 
+class KioskSetupClearIn(BaseModel):
+    serial: str = Field(min_length=1, max_length=120)
+
+
+class KioskSetupClearOut(BaseModel):
+    device_id: uuid.UUID
+
+
 # ── kiosk local-data sync ──
 
 class KioskAssetOut(BaseModel):
