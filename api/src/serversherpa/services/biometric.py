@@ -309,21 +309,22 @@ async def clear_personal_on_platform_change(
 
 def shared_station(device: Device) -> bool:
     """A Label, RFID or Time Clock station, or any kiosk holding a station
-    key, is shared: it is never anyone's personal phone for enrolling, push or
-    assignment, whatever its personal_person_id says. (The card and sign-in
-    are decided by refuses_sign_in, which lets a Time Clock station through.)"""
+    key, is shared: it is never anyone's personal phone for push or
+    assignment, whatever its personal_person_id says. (Enrolling, the card
+    and sign-in are decided by refuses_sign_in, which lets a Time Clock
+    station through.)"""
     return device.station_key_hash is not None or device.station_type is not None
 
 
 def timeclock_station(device: Device) -> bool:
-    """A Time Clock station: the one shared station that may sign its
-    assigned person in by fingerprint (never enroll)."""
+    """A Time Clock station: the one shared station that may enroll and sign
+    its assigned person in by fingerprint."""
     return device.station_type == station_keys.TIMECLOCK
 
 
 def refuses_sign_in(device: Device) -> bool:
-    """Whether the sign-in card and /sign-in refuse this device: a shared
-    station other than a Time Clock station."""
+    """Whether enrolling, the sign-in card and /sign-in refuse this device: a
+    shared station other than a Time Clock station."""
     return shared_station(device) and not timeclock_station(device)
 
 

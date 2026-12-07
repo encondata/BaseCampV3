@@ -542,13 +542,11 @@ async def test_shared_stations_are_never_personal(client, db, seeded_user, attes
 
 async def test_a_timeclock_station_signs_its_person_in_by_fingerprint(client, db, seeded_user, attest):
     hdrs, _, key_id, key = await _enrolled(db, client, attest)
-    nonce = (await _enroll_challenge(client, hdrs)).json()["nonce"]
     db.expire_all()
     await db.execute(update(Device).where(Device.serial == SERIAL)
                      .values(station_type="timeclock", station_key_hash="ab" * 32))
     await db.commit()
-    assert _code(await _enroll_challenge(client, hdrs)) == "not_personal_device"   # enroll still off
-    assert _code(await _enroll(client, hdrs, nonce=nonce)) == "not_personal_device"
+    assert (await _enroll_challenge(client, hdrs)).status_code == 200     # enroll is on too
     card = await _challenge(client)
     assert card.status_code == 200
     r = await _sign_in(client, key_id, card.json()["challenge"], _sign(key, card.json()["challenge"]))
@@ -576,6 +574,42 @@ async def test_a_phone_set_up_as_a_timeclock_station_keeps_its_fingerprint(clien
     assert card.status_code == 200, card.text
     r = await _sign_in(client, key_id, card.json()["challenge"], _sign(key, card.json()["challenge"]))
     assert r.status_code == 200, r.text
+
+
+async def test_a_timeclock_station_enrolls_its_person(client, db, seeded_user, attest):
+    """The path a phone takes in use: its person's phone, set up as a Time Clock station through
+    POST /kiosk/setup and given its station key, then a fresh password session enrolls a new
+    fingerprint key, which signs in."""
+    hdrs, person, old_key_id, _ = await _enrolled(db, client, attest)
+    r = await client.post("/kiosk/setup", headers=hdrs, json={
+        "serial": SERIAL, "station_type": "timeclock", "initiative_id": None, "site_id": None,
+        "scan_status": None})
+    assert r.status_code == 200, r.text
+    r = await client.post("/kiosk/station-key", headers=hdrs, json={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    hdrs = await _kiosk_login(client)
+    await _beat(client, hdrs, login_method="password")
+    r = await _enroll_challenge(client, hdrs)
+    assert r.status_code == 200, r.text
+    r = await _enroll(client, hdrs)
+    assert r.status_code == 200, r.text
+    new_key_id = r.json()["key_id"]
+    assert new_key_id != old_key_id
+    r = await _challenge_and_sign_in(client, attest.keys[-1])
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("assigned", ["alice", None], ids=["someone_else", "nobody"])
+async def test_a_timeclock_station_refuses_enroll_for_anyone_else(
+        client, db, seeded_user, attest, assigned):
+    hdrs, _ = await _worker_on_phone(db, client)
+    db.expire_all()
+    await db.execute(update(Device).where(Device.serial == SERIAL)
+                     .values(station_type="timeclock", station_key_hash="ab" * 32))
+    await db.commit()
+    await _make_personal(db, SERIAL, await _alice_id(db) if assigned else None)
+    r = await _enroll_challenge(client, hdrs)
+    assert r.status_code == 403 and _code(r) == "not_personal_device"
 
 
 async def _timeclock_with_card(db, client, attest):
