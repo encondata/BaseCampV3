@@ -6,7 +6,7 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 
 ## Before you start
 
-- A debug build of this branch on the Pixel, signed in as an admin, set up as a "Regular kiosk" on the test move with the people list synced: Home › Kiosk Setup › "Regular kiosk", pick the test move and finish, then "Sync now" (or "Sync again").
+- A debug build of this branch on the Pixel, signed in with a login that has the developer role as well as admin (step 31 uses Settings › Developer, which shows only for the developer role), set up as a "Regular kiosk" on the test move with the people list synced: Home › Kiosk Setup › "Regular kiosk", pick the test move and finish, then "Sync now" (or "Sync again").
 - If the Pixel is a Time Clock station, leave it only through Kiosk Setup › "Change setup" › "Regular kiosk" on an active move. While the phone is a station, never use "Reset app", the portal's Clear Setup or a move-password sign-in: the server still marks the phone a station, and at the next sign-in page the phone then deletes its fingerprint key for good.
 - Where the server's people list is checked: block 1 reads the badge from the phone's people list. The Timeclock tile reads the server's list when it opens and each time it comes back to Enter Your Name (step 32); a card, code or name that finds nobody starts a read too, so trying again finds someone added since. A worker made with "+ New" is on the phone at once, with their badge from the server (steps 31 and 34). On a phone that was never set up, if one is at hand, steps 1 to 3 read it from the server's list too.
 - Two test workers on the test move, each with a photo and a badge: worker A and worker B. Neither is clocked in.
@@ -54,7 +54,7 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 17 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the app's not-found sound and "We couldn't find that code.". No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. |  | |
 | 18 | On Welcome, tap "Enter Your Name", then tap card 1. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the station a card is taken on Welcome and on Enter Your Name only. |
 
-If the Pixel was the station: on Welcome tap the gear and sign in as an admin, then Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, and sync the people list ("Sync now" or "Sync again"). Stay signed in as an admin. A station's Home has no Rolodex, Timeclock tile or Scanning, which blocks 4 to 7 need.
+If the Pixel was the station: on Welcome tap the gear and sign in with the admin and developer login (Before you start), then Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, and sync the people list ("Sync now" or "Sync again"). Stay signed in with it. A station's Home has no Rolodex, Timeclock tile or Scanning, which blocks 4 to 7 need.
 
 ## Block 4. Overwriting a card
 
