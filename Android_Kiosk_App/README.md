@@ -115,7 +115,7 @@ Kiosk Setup › **Time Clock** makes this device a dedicated time clock. It sign
 - The gear on Welcome opens sign-in.
 - Signed in, Home shows the Time Clock tile first, then the regular tiles (the Rolodex and Notifications for admins). Scanning, RFID Enroll and Label Printing are grayed with "This phone is a Time Clock station. Set it up as a regular kiosk to scan." Printer Setup, opened from Settings › Troubleshooting, still opens.
 - The sign-in page from the gear shows the assigned person's fingerprint card, as on a personal phone (see Sign-in).
-- Signed in, 5 minutes with no touch, key or scan signs the person out to Welcome, with nothing shown first. The count is the app's, so closing and opening the screen doesn't restart it. When the app starts, a station never resumes a session: the person is signed out before anything shows.
+- Signed in, 5 minutes with no touch, key, scan or NFC card tap signs the person out to Welcome, with nothing shown first. Card taps and button presses in Rolodex › Write NFC card count. The count is the app's, so closing and opening the screen doesn't restart it. When the app starts, a station never resumes a session: the person is signed out before anything shows.
 - Design and rulings: `../docs/superpowers/specs/2026-10-20-kiosk-timeclock-station-design.md` (Implementation notes, phases 2 and 3) and `../docs/superpowers/specs/2026-12-06-android-station-escape-design.md` (fingerprint, the full Home and the 5-minute return).
 
 ## Sign-in
