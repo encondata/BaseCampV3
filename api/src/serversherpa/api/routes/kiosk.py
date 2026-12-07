@@ -483,7 +483,9 @@ async def heartbeat(
     KIOSK_AUTO_REGISTER_DAYS when its registration is none, expired, or
     within REGISTRATION_SOON of expiring; Register/Renew in the portal
     remain available for admins. A pending Clear Setup id is returned as
-    `clear_setup` until a beat sends it back as `setup_cleared`."""
+    `clear_setup` until a beat sends it back as `setup_cleared`, the kiosk
+    clears its own setup (POST /kiosk/setup/clear), or the portal cancels
+    it."""
     now = datetime.now(UTC)
     # FOR UPDATE: the config merge below reads then bumps config_version, so
     # a concurrent portal edit must wait for this beat (and vice versa).
@@ -945,6 +947,13 @@ async def kiosk_setup(
         scan_status_label=scan_type.label if scan_type is not None else None)
 
 
+# What POST /kiosk/setup/clear sets to None: the setup and any station mark
+# with its paired reader.
+_SETUP_CLEAR_FIELDS = ("station_type", "rfid_reader_ip", "rfid_reader_serial",
+                       "rfid_reader_model", "rfid_reader_versions", "rfid_paired_at",
+                       "current_initiative_id", "site_id", "scan_status")
+
+
 @router.post("/setup/clear", response_model=KioskSetupClearOut)
 async def kiosk_setup_clear(
     body: KioskSetupClearIn, db: DbSession,
@@ -954,19 +963,25 @@ async def kiosk_setup_clear(
     and scan type, any station mark (Label, RFID, Time Clock or Dock) with
     the paired reader, and the station key. A pending portal Clear Setup is
     closed too. Leaves the personal assignment, the config and the
-    fingerprint keys alone. A kiosk already clear answers 200 and writes
-    nothing. Not read-only exempt — this is a write. A move-password session
-    may clear only a kiosk on its own move."""
-    device = await db.scalar(select(Device).where(Device.serial == body.serial))
+    fingerprint keys alone. A kiosk already clear, with no Clear Setup
+    pending, answers 200 and writes nothing, before the move check, so a
+    retry after a lost answer ends in 200 for a move-password session too.
+    Not read-only exempt — this is a write. Otherwise a move-password
+    session may clear only a kiosk on its own move. The row is read FOR
+    UPDATE, so a portal Clear Setup or a re-setup committed meanwhile is
+    seen, never overwritten from a stale read."""
+    device = await db.scalar(select(Device).where(Device.serial == body.serial)
+                             .with_for_update())
     if device is None or device.device_type != "kiosk":
         raise _err(404, "device_not_found")
+    if (device.station_key_hash is None and device.setup_clear_id is None
+            and all(getattr(device, f) is None for f in _SETUP_CLEAR_FIELDS)):
+        return KioskSetupClearOut(device_id=device.id)
     _require_move(actor, device.current_initiative_id)
     await station_keys.revoke(db, device, actor_id=actor.person.id,
                               reason="setup_cleared")
     changes: dict[str, dict] = {}
-    for field in ("station_type", "rfid_reader_ip", "rfid_reader_serial",
-                  "rfid_reader_model", "rfid_reader_versions", "rfid_paired_at",
-                  "current_initiative_id", "site_id", "scan_status"):
+    for field in _SETUP_CLEAR_FIELDS:
         old = getattr(device, field)
         if old is None:
             continue

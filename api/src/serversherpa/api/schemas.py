@@ -476,7 +476,8 @@ class HeartbeatOut(KioskConfigReplyMixin):
     registration: Literal["ok", "soon", "expired", "none"]
     token_expires_at: datetime | None
     client_ip: str | None = None  # the caller's public address as the API sees it
-    # Clear Setup: the pending request id, repeated until acknowledged.
+    # Clear Setup: the pending request id, repeated until acknowledged,
+    # cleared by the kiosk, or cancelled.
     clear_setup: uuid.UUID | None = None
 
 
