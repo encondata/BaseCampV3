@@ -20,6 +20,11 @@ vi.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({ preferences: { list_size: 'default' } }),
 }));
 
+const learn = vi.hoisted(() => ({ on: true }));
+vi.mock('../../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({ status: { apps: { learn: learn.on } }, loaded: true, refresh: () => {} }),
+}));
+
 const api = vi.hoisted(() => ({
   getDeliveryLogPage: vi.fn(),
   checkDelivery: vi.fn(),
@@ -314,6 +319,17 @@ it('the Outcome filter sends the chosen events', async () => {
   await user.click(within(menu).getByRole('button', { name: 'Held for summary' }));
   await waitFor(() => expect(lastQuery().events)
     .toEqual(['email_held', 'email_summarized', 'email_sent', 'email_failed']));
+});
+
+it('the Category facet leaves Learning out when Learning is off', async () => {
+  learn.on = false;
+  const user = userEvent.setup();
+  renderTab();
+  await screen.findByText('NAP11 move report is ready');
+  const menu = await openFilters(user);
+  expect(within(menu).queryByRole('button', { name: 'Learning' })).toBeNull();
+  expect(within(menu).getByRole('button', { name: 'Wiki' })).toBeTruthy();
+  learn.on = true;
 });
 
 it('Channel and Category each send one value; picking another replaces it', async () => {

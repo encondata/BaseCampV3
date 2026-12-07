@@ -28,7 +28,8 @@ import { fullDateTime, relativeTime } from '../../lib/format';
 import {
   ColHead, FilterButton, listGridStyle, listScale, titleFor, type FacetGroup, type FacetState,
 } from '../../lib/listTools';
-import { NOTIFICATION_CATEGORIES, categoryLabel } from '../../lib/notificationKinds';
+import { categoriesFor, categoryLabel } from '../../lib/notificationKinds';
+import { useLearningShown } from '../../lib/useLearningShown';
 import { usePagedList } from '../../lib/usePagedList';
 import { VirtualRows } from '../../lib/virtualRows';
 import CheckDeliveryModal from './CheckDeliveryModal';
@@ -37,13 +38,13 @@ import '../../styles/directory.css';
 import '../../styles/profile.css';         // .btn-solid, .pf-error, .audit-more
 import '../../styles/notifications.css';
 
-const FACET_GROUPS: FacetGroup[] = [
+const facetGroups = (learnOn: boolean): FacetGroup[] => [
   { key: 'outcome', title: 'Outcome',
     options: DELIVERY_LOG_EVENTS.map((e) => ({ value: e, label: EVENT_LABELS[e] })) },
   { key: 'channel', title: 'Channel',
     options: Object.entries(LOG_CHANNEL_LABELS).map(([value, label]) => ({ value, label })) },
   { key: 'category', title: 'Category',
-    options: NOTIFICATION_CATEGORIES.map((c) => ({ value: c.key, label: c.label })) },
+    options: categoriesFor(learnOn).map((c) => ({ value: c.key, label: c.label })) },
 ];
 
 /** Facet groups the API filters by a single value. */
@@ -60,6 +61,7 @@ export default function DeliveryLogTab({ onCount }: {
   /** The total the page header shows (null when the list failed to load). */
   onCount?: (n: number | null) => void;
 }) {
+  const learnOn = useLearningShown();
   const { preferences } = useAuth();
   const listGridScale = listScale(preferences?.list_size);
   const [query, setQuery] = useState('');
@@ -186,7 +188,7 @@ export default function DeliveryLogTab({ onCount }: {
               : list.reloading ? 'Updating…'
                 : `${rows.length.toLocaleString()} of ${total.toLocaleString()} shown`}
           </span>
-          <FilterButton groups={FACET_GROUPS} state={facets} onChange={pickFacets} />
+          <FilterButton groups={facetGroups(learnOn)} state={facets} onChange={pickFacets} />
           <button type="button" className="btn-solid" onClick={() => setChecking(true)}>
             Check delivery
           </button>

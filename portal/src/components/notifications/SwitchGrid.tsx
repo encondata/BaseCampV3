@@ -29,7 +29,8 @@
 import type { ReactNode } from 'react';
 
 import type { NotifSwitches, NotificationCategory, SwitchPair } from '../../lib/api';
-import { NOTIFICATION_CATEGORIES } from '../../lib/notificationKinds';
+import { categoriesFor } from '../../lib/notificationKinds';
+import { useLearningShown } from '../../lib/useLearningShown';
 import {
   CATEGORY_DESCRIPTIONS, CONFIGURABLE, effective, flip, isChanged,
   type SwitchChannel, type SwitchValues,
@@ -82,6 +83,7 @@ const ALWAYS = <span className="chip c-slate">Always</span>;
 const NEVER = <span className="chip c-slate">Never</span>;
 
 export default function SwitchGrid(props: Props) {
+  const learnOn = useLearningShown();
   const { defaults, emailEnabled, pushEnabled = null, showPush = true, disabled = false } = props;
 
   /** Set one switch of `category`, from the pair the grid is showing. */
@@ -95,7 +97,7 @@ export default function SwitchGrid(props: Props) {
     if (props.mode === 'person') props.onChange(category, undefined);
   };
 
-  const rows: DataTableRow[] = NOTIFICATION_CATEGORIES.map(({ key, label }) => {
+  const rows: DataTableRow[] = categoriesFor(learnOn).map(({ key, label }) => {
     const describe = (state: ReactNode) => (
       <div>
         <b className="cell-top">{label}</b>

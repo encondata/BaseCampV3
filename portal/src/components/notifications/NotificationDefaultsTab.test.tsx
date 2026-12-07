@@ -17,10 +17,10 @@ import {
 } from '../../lib/api';
 
 const auth = vi.hoisted(() => ({ canChange: true }));
-const sysStatus = vi.hoisted(() => ({ push_enabled: true as boolean | undefined, loaded: true }));
+const sysStatus = vi.hoisted(() => ({ push_enabled: true as boolean | undefined, loaded: true, learn: true }));
 vi.mock('../../lib/systemStatusContext', () => ({
   useSystemStatus: () => ({
-    status: { push_enabled: sysStatus.push_enabled }, loaded: sysStatus.loaded, refresh: () => {},
+    status: { push_enabled: sysStatus.push_enabled, apps: { learn: sysStatus.learn } }, loaded: sysStatus.loaded, refresh: () => {},
   }),
 }));
 
@@ -373,6 +373,16 @@ it('kinds that are never emailed are absent, and the foot note says so', async (
   expect(card.queryByText('Quiz locked')).toBeNull();
   expect(card.getByText("Password reset requests and Quiz locked are never emailed, and project plan notices send their own email under each plan's settings, so they aren't listed."))
     .toBeTruthy();
+});
+
+it('the foot note leaves Quiz locked out when Learning is off', async () => {
+  sysStatus.learn = false;
+  await mount();
+  const card = within(criticalCard());
+  expect(card.getByText("Password reset requests are never emailed, and project plan notices send their own email under each plan's settings, so they aren't listed."))
+    .toBeTruthy();
+  expect(card.queryByText(/Quiz locked/)).toBeNull();
+  sysStatus.learn = true;
 });
 
 it('saving the critical list sends only `critical_kinds`, in registry order', async () => {
