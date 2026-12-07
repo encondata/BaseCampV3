@@ -1,6 +1,9 @@
 package com.serversherpa.kiosk.data.auth
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.BiometricChallengeOut
 import com.serversherpa.kiosk.core.model.KioskMove
@@ -12,11 +15,13 @@ import com.serversherpa.kiosk.data.identity.Identity
 import com.serversherpa.kiosk.data.prefs.BiometricEnrollment
 import com.serversherpa.kiosk.data.prefs.KioskPrefs
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.security.Signature
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -46,6 +51,8 @@ class BiometricSignInTest {
         val bio: BiometricSignIn,
         var stationKey: Boolean,
         var stationKeyError: Exception? = null,
+        /** While true, reading the saved setup throws (every other read still works). */
+        var setupUnreadable: Boolean = false,
     ) {
         suspend fun serial() = prefs.serial.first()!!
     }
@@ -58,11 +65,18 @@ class BiometricSignInTest {
             moveLoginResult = { fakeSession(kioskMove = KioskMove("m1", "Move")) }
         }
         val keys = FakeBiometricKeys()
-        val prefs = KioskPrefs(PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "bio-${stores++}.preferences_pb") })
+        val store = PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "bio-${stores++}.preferences_pb") }
+        lateinit var r: Rig
+        val setupKey = stringPreferencesKey("ss.kiosk.setup")
+        val prefs = KioskPrefs(object : DataStore<Preferences> by store {
+            override val data = store.data.map { p ->
+                if (r.setupUnreadable && p.contains(setupKey)) throw IOException("setup unreadable")
+                p
+            }
+        })
         val identity = Identity(prefs)
         val refresher = FakeRefresher()
         val auth = KioskAuth(api, refresher, identity, scope)
-        lateinit var r: Rig
         val bio = BiometricSignIn(api, auth, keys, prefs, identity, stationKeyPresent = { r.stationKeyError?.let { throw it }; r.stationKey })
         r = Rig(api, keys, prefs, auth, refresher, bio, stationKey = false)
         return r
@@ -204,6 +218,35 @@ class BiometricSignInTest {
         assertNotNull(r.bio.card())
         assertEquals(BiometricOutcome.SignedIn, r.bio.signIn(ok))
         assertTrue(r.auth.state.value is AuthState.Authed)
+    }
+
+    @Test fun aTimeClockStationNeverReadsTheStationKey() = runTest {
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.stationKeyError = IllegalStateException("secure store locked")
+        r.api.bioChallengeResult = { card() }
+        assertNotNull(r.bio.card())
+        assertEquals(BiometricOutcome.SignedIn, r.bio.signIn(ok))
+    }
+
+    @Test fun aTimeClockStationKeepsItsKeyWhenTheSetupCantBeReadOnARefusal() = runTest {
+        // The last readable setup was a Time Clock station; the read fails as the refusal lands.
+        val r = rig()
+        r.enrolledAndSignedOut()
+        r.prefs.setSetupSelection(KioskSetupSelection(stationType = "timeclock"))
+        r.api.bioChallengeResult = { r.setupUnreadable = true; throw ApiError(404, "no_biometric") }
+        assertNull(r.bio.card())
+        r.setupUnreadable = false
+        assertTrue(r.keys.hasKey)
+        assertNotNull(r.prefs.biometric.first())
+        r.api.bioChallengeResult = { card() }
+        r.api.bioSignInResult = { _, _, _ -> r.setupUnreadable = true; throw ApiError(403, "not_personal_device") }
+        assertEquals(BiometricOutcome.NotAllowed(BIOMETRIC_REMOVED_MESSAGE, NotAllowedReason.REMOVED), r.bio.signIn(ok))
+        r.setupUnreadable = false
+        assertTrue(r.keys.hasKey)
+        assertNotNull(r.prefs.biometric.first())
+        assertEquals(1, r.api.bioSignIns.size)          // the refusal came from the server
     }
 
     @Test fun otherStationsAndABareKeyShowNoCard() = runTest {
