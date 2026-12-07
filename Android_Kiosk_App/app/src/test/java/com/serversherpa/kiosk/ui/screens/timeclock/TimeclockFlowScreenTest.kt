@@ -404,6 +404,24 @@ class TimeclockFlowScreenTest {
         assertEquals(0, backend.calls.count { it.startsWith("status:") })
     }
 
+    /** Welcome (the station's: the tile has none) keeps its copy with NFC on, with no new wording
+     *  about tapping a card, and a card is taken there. */
+    @Test fun theStationWelcomeKeepsItsCopyWithNfcOnAndTakesACard() {
+        val fake = FakeNfcCards(NfcState.ON)
+        val r = rig(mode = TcMode.STATION, nfc = fake)
+        compose.onNodeWithText("Welcome!").assertIsDisplayed()
+        compose.onNodeWithText("Scan Your QR Code").assertIsDisplayed()
+        compose.onNodeWithText("Scan your code with the reader").assertIsDisplayed()
+        compose.onNodeWithText("Enter Your Name").assertIsDisplayed()
+        compose.onNodeWithText("Type your name on screen").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("tap", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+        assertTrue(fake.reading)
+        fake.tap(FakeNfcCard(content = CardContent.Text("B-UID-1")))
+        afterTap()
+        compose.onNodeWithText("Is this you?").assertIsDisplayed()
+        assertEquals("p1", r.vm.state.value.flow.status?.person?.id)
+    }
+
     @Test fun aPausedStationIgnoresTaps() {
         val fake = FakeNfcCards(NfcState.ON)
         val backend = FakeTcBackend()

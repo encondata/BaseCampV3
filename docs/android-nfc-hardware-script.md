@@ -26,55 +26,59 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 
 ## Block 2. The Timeclock tile
 
+The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, and a card is taken there. Every way out of the tile (Done, a long idle, Back on Enter Your Name) goes Home, so open it again with Home › Timeclock. Welcome is on the Time Clock station only (block 3).
+
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 7 | Home › Timeclock. Look at Welcome. | Unchanged: "Scan Your QR Code" with "Scan your code with the reader", and "Enter Your Name". |  | |
-| 8 | On Welcome, tap card 1 to the back of the phone. | "Is this you?" with worker A's photo and name, and "Yes, that's me". |  | |
-| 9 | Tap "Yes, that's me", then "Clock In". | Worker A is clocked in, as with a badge QR. |  | |
-| 10 | Back on Welcome, tap "Enter Your Name", then tap card 1. | "Is this you?" for worker A. Tap "No, search again" to go back. |  | A card is taken on Welcome and on Enter Your Name only. |
-| 11 | On "Is this you?" for worker A (tap card 1 on Welcome), tap card 1 again. | Nothing changes, and no other app opens. Tap "No, search again". |  | |
-| 12 | On Welcome, tap the bank card. | A red flash, the not-found sound and "We couldn't find that code.". Wallet does not open, and no payment sheet shows. |  | |
-| 13 | On Welcome, tap blank card 2. | The same red flash, sound and "We couldn't find that code.". |  | |
+| 7 | Home › Timeclock. | "Enter Your Name" with "Start typing your name…" in the box. No "Welcome!" and no "Scan Your QR Code". |  | The Welcome copy is checked on the station (step 14). |
+| 8 | On Enter Your Name, tap card 1 to the back of the phone. | "Is this you?" with worker A's photo and name, and "Yes, that's me". |  | |
+| 9 | Tap "Yes, that's me", then "Clock In". | Worker A is clocked in, as with a badge QR: "Do you need a new badge?" shows. Tap "My badge works", then "Done" on "You're All Set!". The tile goes Home. |  | |
+| 10 | Home › Timeclock again, then tap card 1 on Enter Your Name. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the tile a card is taken on Enter Your Name only. |
+| 11 | On "Is this you?" for worker A (tap card 1 on Enter Your Name), tap card 1 again. | Nothing changes, and no other app opens. Tap "No, search again". |  | |
+| 12 | On Enter Your Name, tap the bank card. | A red flash, the not-found sound and "We couldn't find that code.". Wallet does not open, and no payment sheet shows. |  | |
+| 13 | On Enter Your Name, tap blank card 2. | The same red flash, sound and "We couldn't find that code.". |  | |
 
 ## Block 3. A Time Clock station
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 14 | On the Time Clock station, signed out and resting on Welcome, tap card 1. | "Is this you?" with worker A's photo and name. |  | |
-| 15 | Tap "Yes, that's me". | "Clock Out" is offered (worker A was clocked in at step 9). Clock out. |  | |
-| 16 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the not-found sound and "We couldn't find that code.". Wallet does not open. |  | |
+| 14 | On the Time Clock station, signed out and resting on Welcome, look at Welcome. | Unchanged: "Welcome!", "Scan Your QR Code" with "Scan your code with the reader", and "Enter Your Name" with "Type your name on screen". No new wording about tapping a card. |  | This branch does not change the Welcome copy. |
+| 15 | On Welcome, tap card 1. | "Is this you?" with worker A's photo and name. |  | |
+| 16 | Tap "Yes, that's me". | "Clock Out" is offered (worker A was clocked in at step 9). Clock out. After "Done" on "You're All Set!", the station is back on Welcome. |  | |
+| 17 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the not-found sound and "We couldn't find that code.". Wallet does not open. |  | |
+| 18 | On Welcome, tap "Enter Your Name", then tap card 1. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the station a card is taken on Welcome and on Enter Your Name only. |
 
 ## Block 4. Overwriting a card
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 17 | On the Pixel: Rolodex › worker B's page › "Write NFC card". Hold card 1 (worker A's). | "This card is `<A>`'s badge. Write `<B>`'s badge over it?" with "Cancel" and "Overwrite". Nothing is written yet. |  | |
-| 18 | Take the card away. Tap "Overwrite". | "Hold the same card to the phone again." |  | |
-| 19 | Hold card 1 again. | "Card written. Tapping it on the Time Clock now finds `<B>`." with "Done". Tap "Done". |  | |
-| 20 | Home › Timeclock. On Welcome, tap card 1. | "Is this you?" for worker B, with B's photo. Tap "No, search again". |  | |
+| 19 | On the Pixel: Rolodex › worker B's page › "Write NFC card". Hold card 1 (worker A's). | "This card is `<A>`'s badge. Write `<B>`'s badge over it?" with "Cancel" and "Overwrite". Nothing is written yet. |  | |
+| 20 | Take the card away. Tap "Overwrite". | "Hold the same card to the phone again." |  | |
+| 21 | Hold card 1 again. | "Card written. Tapping it on the Time Clock now finds `<B>`." with "Done". Tap "Done". |  | |
+| 22 | Home › Timeclock, then tap card 1 on Enter Your Name. | "Is this you?" for worker B, with B's photo. Tap "No, search again". |  | |
 
 ## Block 5. NFC turned off and on
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 21 | Turn NFC off from the quick settings shade. Rolodex › worker A's page. | "Write NFC card" still shows, enabled. |  | |
-| 22 | Tap "Write NFC card". | "NFC is turned off on this phone." with "Cancel" and "Open NFC settings". |  | |
-| 23 | Tap "Open NFC settings". | Android's own NFC settings page opens. The app has changed nothing. |  | |
-| 24 | Turn NFC on there by hand, then press Back. | The dialog now reads "Hold a blank NFC card to the back of the phone.". Hold card 3 (blank): "Card written. Tapping it on the Time Clock now finds `<A>`.". Tap "Done". |  | |
-| 25 | Home › Timeclock, on Welcome. Pull down the shade, turn NFC off, close the shade, and tap card 3. | Nothing happens. "Scan Your QR Code" and "Enter Your Name" still work. |  | |
-| 26 | Pull down the shade, turn NFC on, close the shade, and tap card 3. | "Is this you?" for worker A. Tap "No, search again". |  | |
+| 23 | Turn NFC off from the quick settings shade. Rolodex › worker A's page. | "Write NFC card" still shows, enabled. |  | |
+| 24 | Tap "Write NFC card". | "NFC is turned off on this phone." with "Cancel" and "Open NFC settings". |  | |
+| 25 | Tap "Open NFC settings". | Android's own NFC settings page opens. The app has changed nothing. |  | |
+| 26 | Turn NFC on there by hand, then press Back. | The dialog now reads "Hold a blank NFC card to the back of the phone.". Hold card 3 (blank): "Card written. Tapping it on the Time Clock now finds `<A>`.". Tap "Done". |  | |
+| 27 | Home › Timeclock (Enter Your Name). Pull down the shade, turn NFC off, close the shade, and tap card 3. Then type the first letters of `<A>` in the box, tap the camera button at the right end of the box, tap "Close", and clear the box. | The card does nothing: no "Is this you?", no flash, no sound. The typed letters list worker A, and the camera opens and closes as before. |  | On the tile the QR way in is the camera button in the name box; there is no "Scan Your QR Code" card. |
+| 28 | Pull down the shade, turn NFC on, close the shade, and tap card 3. | "Is this you?" for worker A. Tap "No, search again". |  | |
 
 ## Block 6. Everywhere else, as before
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 27 | With NFC on, on Home, tap card 3, then the bank card. | The same as the build before this branch: whatever Android does with a tag on its own (often nothing, or its own note that no app supports the tag), and Wallet as it usually behaves. The app records nothing. |  | |
-| 28 | On Scanning, tap card 3, then the bank card. | The same as on Home. No scan row is added, and no "We couldn't find that code.". |  | NFC reads never go onto the scan path. |
+| 29 | With NFC on, on Home, tap card 3, then the bank card. | The same as the build before this branch: whatever Android does with a tag on its own (often nothing, or its own note that no app supports the tag), and Wallet as it usually behaves. The app records nothing. |  | |
+| 30 | On Scanning, tap card 3, then the bank card. | The same as on Home. No scan row is added, and no "We couldn't find that code.". |  | NFC reads never go onto the scan path. |
 
 ## If at hand
 
 | Step | Do | Expect | Pass/Fail | Notes |
 |---|---|---|---|---|
-| 29 | Rolodex › "+ New": create a test worker, then open their page. | "Write NFC card" shows but is off, with "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again." below the header. |  | Creates a worker on the test move. |
-| 30 | Kiosk Setup › "Sync again", then back to that worker's page. | "Write NFC card" is on and the line about the badge is gone. |  | |
-| 31 | On a phone without NFC (the MC2200): the Rolodex worker page, and the Timeclock tile. | No "Write NFC card" and no line about the badge. The Time Clock works by QR and name as before. |  | |
+| 31 | Rolodex › "+ New": create a test worker, then open their page. | "Write NFC card" shows but is off, with "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again." below the header. |  | Creates a worker on the test move. |
+| 32 | Kiosk Setup › "Sync again", then back to that worker's page. | "Write NFC card" is on and the line about the badge is gone. |  | |
+| 33 | On a phone without NFC (the MC2200): the Rolodex worker page, and the Timeclock tile. | No "Write NFC card" and no line about the badge. The Time Clock works by QR and name as before. |  | |
