@@ -4,6 +4,10 @@ import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -28,6 +32,7 @@ import com.serversherpa.kiosk.core.rfid.TriggerEvent
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.FakeStationApi
+import com.serversherpa.kiosk.data.api.sessionResponse
 import com.serversherpa.kiosk.data.auth.AuthState
 import com.serversherpa.kiosk.data.db.ROLODEX_META_KEY
 import com.serversherpa.kiosk.data.fakeSession
@@ -38,6 +43,7 @@ import com.serversherpa.kiosk.input.rfid.FakeRfidReader
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.KioskApp
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.KEY_MISSING_TEXT
+import com.serversherpa.kiosk.useApi
 import com.serversherpa.kiosk.waitUntilIdlingMain
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -45,6 +51,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -65,8 +75,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * A signed-in Time Clock station through [KioskApp]: 5 minutes with no touch, key, typing, scan or
  * RFID burst signs the person out and lands on Welcome, from any screen, even when the station key
  * can't be had, and the minutes with the screen off count. The return runs one at a time with the
- * Time Clock tile, holds touches while it signs out, and tries again when signing out fails. A
- * regular kiosk, and a signed-out station, are left alone.
+ * Time Clock tile, holds touches while it signs out, and tries again when signing out fails. The
+ * count outlives the app's composition, and a launch after the process ended never adopts a
+ * station's session. A regular kiosk, and a signed-out station, are left alone.
  *
  * Two clocks: the effects' `delay` runs on [compose]'s mainClock, and the 5 minutes are counted on
  * `SystemClock.elapsedRealtime`, which Robolectric moves only when told. [awake] moves both, as
@@ -112,6 +123,10 @@ class StationSignedInReturnTest {
     private lateinit var c: AppContainer
     private lateinit var api: FakeKioskApi
 
+    /** Whether the app's composition is there: false is an activity that finished (Back on Home, a
+     *  swipe from Recents) while the process lives on with the session. */
+    private var shown by mutableStateOf(true)
+
     /** A kiosk with its setup complete (a Time Clock station unless [stationType] says otherwise),
      *  its key [key] stored, and an admin signed in unless [signedIn] is false. */
     private fun kiosk(
@@ -128,7 +143,49 @@ class StationSignedInReturnTest {
             if (key != null) c.stationKeys.put(key, ORIGIN)
             if (signedIn) c.auth.completePair(fakeSession(roles = listOf("admin"), maxRank = 60)) else c.auth.restore()
         }
+        compose.setContent { CompositionLocalProvider(LocalAppContainer provides c) { if (shown) KioskApp() } }
+    }
+
+    /** The app's composition ends, as when its activity finishes; the process and the session stay. */
+    private fun leave() {
+        compose.runOnUiThread { shown = false }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("tile-SETTINGS").fetchSemanticsNodes().let { assertTrue("Home is gone", it.isEmpty()) }
+    }
+
+    /** A new composition of the app over the same process: the activity opened again. The change
+     *  is sent at once, so the next frame composes it. */
+    private fun comeBack() {
+        compose.runOnUiThread { shown = true; Snapshot.sendApplyNotifications() }
+    }
+
+    /** A launch after the process ended, with the setup [stationType] saved, the station key and a
+     *  refresh cookie stored, and [server] answering `/auth/refresh` with a session (the one the
+     *  cookie still holds). The rest of the portal is [api]. */
+    private fun coldStart(server: MockWebServer, stationType: String?, api: FakeKioskApi) {
+        this.api = api
+        c = testContainer(api = api, stationApi = FakeStationApi().apply { peopleResult = { listOf(tina) } })
+        val origin = server.url("/").toString().trimEnd('/')
+        val login = "$origin/auth/login".toHttpUrl()
+        runBlocking {
+            c.environments.useApi(origin)
+            c.identity.get()
+            c.prefs.setSetupSelection(KioskSetupSelection(siteId = "s1", siteName = "Dock 4", siteRole = "other", stationType = stationType))
+            c.prefs.setSetupState(SetupState.COMPLETE)
+            c.stationKeys.put("k1", origin)
+        }
+        c.cookieJar.saveFromResponse(login, listOf(Cookie.parse(login, "ss_refresh=abc; Path=/auth")!!))
+        c.start()
         compose.setContent { CompositionLocalProvider(LocalAppContainer provides c) { KioskApp() } }
+    }
+
+    /** A portal that answers `/auth/refresh` with a session, and nothing else. */
+    private fun refreshServer() = MockWebServer().apply {
+        dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path == "/auth/refresh") sessionResponse() else MockResponse().setResponseCode(404)
+        }
+        start()
     }
 
     private fun waitForTag(tag: String) =
@@ -470,8 +527,139 @@ class StationSignedInReturnTest {
         assertEquals(2, failing.calls.count { it == "signOut" })
     }
 
+    /** The app's composition ended while someone was signed in (the activity finished) and the
+     *  process kept the session: the count lives on with it. Opened again past the 5 minutes, the
+     *  station signs out at once, not 5 fresh minutes later. */
+    @Test fun aStationOpenedAgainPastTheFiveMinutesSignsOutAtOnce() {
+        kiosk()
+        waitForHome()
+        awake(FOUR_MINUTES)
+        leave()
+        awake(2 * 60_000)                                                  // 6 minutes since the sign-in
+        val back = compose.mainClock.currentTime
+        comeBack()
+        waitForWelcome()
+        assertTrue("signed out as it came back, not by a new wait", compose.mainClock.currentTime - back < 60_000)
+        assertTrue("logout" in api.calls)
+    }
+
+    /** Opened again past due, the return starts in the new composition's first frame, before the
+     *  station type has loaded, so no touch on the Home that frame shows restarts the count. */
+    @Test fun aStationOpenedAgainPastDueSignsOutInItsFirstFrame() {
+        kiosk()
+        waitForHome()
+        awake(FOUR_MINUTES)
+        leave()
+        awake(2 * 60_000)
+        compose.mainClock.autoAdvance = false
+        comeBack()
+        compose.mainClock.advanceTimeByFrame()                             // the first frame, and no other
+        compose.waitUntilIdlingMain { c.auth.state.value == AuthState.Anon }
+        compose.mainClock.autoAdvance = true
+        waitForWelcome()
+    }
+
+    /** Opened again within the 5 minutes: the count goes on from the last activity before, not
+     *  from the new composition. */
+    @Test fun aStationOpenedAgainInTimeCountsOnFromBefore() {
+        kiosk()
+        waitForHome()
+        awake(2 * 60_000)
+        leave()
+        awake(60_000)                                                      // 3 minutes in
+        comeBack()
+        waitForHome()
+        awake(2 * 60_000 - 1_000)
+        assertStillSignedIn()                                              // a second short of 5
+        awake(1_000)
+        waitForWelcome()
+    }
+
+    /** Set up again as a regular kiosk while signed in: the count lets the person go, so opening
+     *  the app again later signs nobody out. */
+    @Test fun aStationSetUpAsARegularKioskStopsCounting() {
+        kiosk()
+        waitForHome()
+        runBlocking { c.prefs.setSetupSelection(KioskSetupSelection(siteId = "s1", siteName = "Dock 4", siteRole = "other", stationType = null)) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("tile-TIMECLOCK_STATION").fetchSemanticsNodes().isEmpty() }
+        compose.waitForIdle()
+        leave()
+        awake(2 * STATION_SIGNED_IN_RETURN_MS)
+        comeBack()
+        waitForHome()
+        assertStillSignedIn()
+        assertFalse("logout" in api.calls)
+    }
+
+    /** The process ended while someone was signed in (a crash, an update or a reboot overnight,
+     *  the phone short of memory), so the 5-minute count ended with it. The next launch finds the
+     *  refresh cookie: a Time Clock station never adopts that session. It is signed out before
+     *  anything shows it (auth stays Loading meanwhile) and the station rests on Welcome. */
+    @Test fun aColdStartAtAStationSignsTheRestoredSessionOut() {
+        val server = refreshServer()
+        try {
+            val held = HeldSignOutApi()
+            coldStart(server, TIMECLOCK_STATION, held)
+            compose.waitUntilIdlingMain { "signOut" in held.calls }
+            assertEquals(AuthState.Loading, c.auth.state.value)            // never signed in on screen
+            compose.onNodeWithTag("tile-SETTINGS").assertDoesNotExist()
+            held.release.complete(Unit)
+            waitForWelcome()
+            assertTrue("logout" in held.calls)
+            assertEquals(false, "issueStationKey" in held.calls)          // it already had one
+            val origin = server.url("/").toString().trimEnd('/')
+            compose.waitUntilIdlingMain { c.cookieJar.loadForRequest("$origin/auth/refresh".toHttpUrl()).isEmpty() }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    /** The launch's sign-out fails: the session is dropped on the phone all the same (its cookie
+     *  goes), the failure is logged, and the station rests on Welcome. */
+    @Test fun aColdStartWhoseSignOutFailsStillDropsTheSession() {
+        ShadowLog.clear()
+        val server = refreshServer()
+        try {
+            coldStart(server, TIMECLOCK_STATION, SignOutFailsOnceApi())
+            waitForWelcome()
+            assertFalse("logout" in api.calls)                             // the sign-out never got that far
+            val origin = server.url("/").toString().trimEnd('/')
+            assertTrue(c.cookieJar.loadForRequest("$origin/auth/refresh".toHttpUrl()).isEmpty())
+            assertTrue(ShadowLog.getLogsForTag(STATION_RETURN_LOG_TAG).any { it.type == Log.WARN && it.throwable is IOException })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    /** A regular kiosk still adopts the session its cookie holds at launch. */
+    @Test fun aColdStartOnARegularKioskKeepsTheSession() {
+        val server = refreshServer()
+        try {
+            coldStart(server, stationType = null, api = FakeKioskApi())
+            waitForHome()
+            assertTrue(c.auth.state.value is AuthState.Authed)
+            assertStillSignedIn()
+            assertFalse("logout" in api.calls)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun aRegularKioskNeverReturns() {
         kiosk(stationType = null, key = null)
+        waitForHome()
+        awake(2 * STATION_SIGNED_IN_RETURN_MS)
+        assertStillSignedIn()
+        screenOff(2 * STATION_SIGNED_IN_RETURN_MS)                         // nor as it wakes
+        assertStillSignedIn()
+        assertFalse("logout" in api.calls)
+        compose.onNodeWithTag("tile-SETTINGS").assertIsDisplayed()
+    }
+
+    /** A regular kiosk that still holds a station key (Reset app or the portal's Clear Setup leave
+     *  one behind) is no station: nobody there is signed out for being quiet. */
+    @Test fun aRegularKioskWithALeftoverStationKeyNeverReturns() {
+        kiosk(stationType = null, key = "k1")
         waitForHome()
         awake(2 * STATION_SIGNED_IN_RETURN_MS)
         assertStillSignedIn()

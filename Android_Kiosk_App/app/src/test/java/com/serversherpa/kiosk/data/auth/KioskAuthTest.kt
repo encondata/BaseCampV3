@@ -35,6 +35,24 @@ class KioskAuthTest {
         assertEquals(AuthState.Anon, auth.state.value)
     }
 
+    /** A session the caller won't adopt (a Time Clock station at launch) is never published: the
+     *  state stays Loading for the caller to sign it out, or to drop it here. */
+    @Test fun aRestoreNotAdoptedStaysLoadingUntilDropped() = runTest {
+        val api = FakeKioskApi(); val refresher = FakeRefresher()
+        refresher.refreshResult = { fakeSession() }
+        val auth = KioskAuth(api, refresher, testIdentity(tmp.root, backgroundScope), backgroundScope)
+        assertFalse(auth.restore(adopt = { false }))
+        assertEquals(AuthState.Loading, auth.state.value)
+        auth.dropUnadopted()
+        assertEquals(AuthState.Anon, auth.state.value)
+        assertEquals(1, refresher.cleared)
+        assertEquals(emptyList<String>(), api.calls)                       // nothing sent: the caller's sign-out failed
+        // with no session to restore, nothing is asked
+        refresher.refreshResult = { null }
+        assertTrue(auth.restore(adopt = { fail("asked with no session"); false }))
+        assertEquals(AuthState.Anon, auth.state.value)
+    }
+
     @Test fun loginMarksPendingPasswordSignIn() = runTest {
         val api = FakeKioskApi().apply { loginResult = { fakeSession(roles = listOf("developer"), maxRank = 100) } }
         val auth = KioskAuth(api, FakeRefresher(), testIdentity(tmp.root, backgroundScope), backgroundScope)

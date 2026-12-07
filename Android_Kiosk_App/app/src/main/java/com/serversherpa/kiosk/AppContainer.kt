@@ -99,6 +99,7 @@ import com.serversherpa.kiosk.input.rfid.ZebraRfidReader
 import com.serversherpa.kiosk.nettest.InternetTest // INTERNET-TEST
 import com.serversherpa.kiosk.nettest.InternetTestRoutes // INTERNET-TEST
 import com.serversherpa.kiosk.ui.flash.FlashController
+import com.serversherpa.kiosk.ui.guards.StationSignedInCount
 import com.serversherpa.kiosk.ui.screens.login.EnrollOffer
 import com.serversherpa.kiosk.ui.sound.SoundPlayer
 import java.io.File
@@ -285,8 +286,13 @@ class AppContainer(
     /** A change typed into a text field counts for [lastInput]. */
     fun noteTyping() { _lastInput.value = SystemClock.elapsedRealtime() }
 
-    /** One station sign-out at a time: the Time Clock tile ([startTimeclock]) and each attempt of
-     *  the idle return ([returnStationToTimeclock]). */
+    /** A signed-in Time Clock station's 5-minute count (StationSignedInReturn), here so it
+     *  outlives the composition: an activity that finishes while someone is signed in leaves the
+     *  session in this process, and the next composition counts on from it. */
+    val stationCount = StationSignedInCount()
+
+    /** One station sign-out at a time: the Time Clock tile ([startTimeclock]), each attempt of
+     *  the idle return ([returnStationToTimeclock]) and the launch's ([restoreSession]). */
     private val stationSignOut = Mutex()
     private val _stationReturnsUnderWay = MutableStateFlow(0)
     /** Idle-return attempts under way: while above 0 and someone is still signed in, KioskApp
@@ -383,7 +389,7 @@ class AppContainer(
         }
         internetTest.start(auth.state, prefs.devMode, heartbeat.setupCleared) // INTERNET-TEST
         // Two launches: the footer's sync line must not wait on auth's network call.
-        scope.launch { identity.get(); auth.restore() }
+        scope.launch { identity.get(); restoreSession() }
         scope.launch { sync.hydrate() }
         labelBuilder.start(sync.status)
         scope.launch {
@@ -413,6 +419,34 @@ class AppContainer(
         }
         watchPersonalPhone()
     }
+
+    /**
+     * The launch's cookie restore. A Time Clock station never adopts the session it finds: its
+     * 5-minute count (StationSignedInReturn) ended with the process, so whoever was signed in when
+     * the app stopped (a crash, an update or a reboot overnight, the phone short of memory) may
+     * have left hours ago. That session is signed out as the idle return would sign it out, while
+     * auth is still Loading, so nothing shows it, and the station rests on Welcome. A sign-out
+     * that fails drops the session on this phone (its tokens and cookie) and logs why. Never
+     * throws, except to cancel. Called by [start].
+     */
+    internal suspend fun restoreSession() {
+        if (auth.restore(adopt = { !isTimeclockStationNow() })) return
+        stationSignOut.withLock {
+            try {
+                signOutAtStation()
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                Log.w(STATION_RETURN_LOG_TAG, "A Time Clock station couldn't sign out the session it found at launch; dropped it here.", e)
+                auth.dropUnadopted()
+                cookieJar.clearRefreshCookie()
+                try { rolodexCache.clear() } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the watch tries again */ }
+            }
+        }
+    }
+
+    /** Whether the saved setup is a Time Clock station's; a setup that can't be read is not. */
+    private suspend fun isTimeclockStationNow(): Boolean = try {
+        prefs.setupSelection.first()?.stationType == TIMECLOCK_STATION
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
 
     /** Each sign-in and each start or return to the front, once the heartbeat has bound the session
      *  to this phone: an admin's phone is brought in line with the server (PushRegistrar.check:
@@ -574,14 +608,21 @@ class AppContainer(
         try {
             stationSignOut.withLock {
                 if (auth.state.value !is AuthState.Authed) return
-                try {
-                    if (station.credentials() == null) issueStationKey()
-                } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Welcome waits for its key */ }
-                logout()
+                signOutAtStation()
             }
         } finally {
             _stationReturnsUnderWay.update { it - 1 }
         }
+    }
+
+    /** A Time Clock station's sign-out with nobody left to decide: its key fetched first when
+     *  missing (one that can't be had keeps nobody signed in: Welcome waits for its key), then
+     *  [logout], which throws when it fails. Run under [stationSignOut]. */
+    private suspend fun signOutAtStation() {
+        try {
+            if (station.credentials() == null) issueStationKey()
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Welcome waits for its key */ }
+        logout()
     }
 }
 
