@@ -57,6 +57,11 @@ async def _lifespan(app: FastAPI):
         except Exception:
             break
         await asyncio.sleep(0.05)
+    if learning_on():
+        # this environment ran Learning: `learning-strip` must never remove
+        # its data. Never raises, so start-up carries on.
+        from serversherpa.learning.strip import remember_learning_ran
+        await remember_learning_ran(get_sessionmaker())
     try:
         yield
     finally:

@@ -341,6 +341,52 @@ def learning_seed(
         raise typer.Exit(code=code)
 
 
+# learning-strip's refusals (`ss-stack up` stops on any non-zero code); a
+# failure is EXIT_FAILED.
+EXIT_STRIP_LEARNING_ON = 11
+EXIT_STRIP_RAN_HERE = 12
+
+
+async def _learning_strip() -> tuple[list[str], int]:
+    """Refuse with Learning on, or where this environment ran Learning;
+    otherwise strip in one transaction and commit once. Returns the lines
+    to print and the exit code. A failure raises, and nothing is committed."""
+    from serversherpa.config import get_settings, learning_on
+    from serversherpa.learning.strip import ran_here, report_lines, strip
+
+    if learning_on():
+        return (["Learning is on for this environment, so nothing was removed."],
+                EXIT_STRIP_LEARNING_ON)
+    try:
+        async with get_sessionmaker()() as db:
+            if await ran_here(db, get_settings().api_base_url):
+                return ([("This environment ran Learning, so its Learning data stays. "
+                          "Turn Learning back on in Sirdar.")], EXIT_STRIP_RAN_HERE)
+            result = await strip(db)
+            await db.commit()
+    finally:
+        await dispose_engine()
+    return report_lines(result), 0
+
+
+@app.command(name="learning-strip")
+def learning_strip() -> None:
+    """Delete every Learning record a copied database brought into an
+    environment that runs without Learning, in one transaction, and queue
+    its stored files for the wiki worker to delete. `ss-stack up` runs it
+    after migrate. Refuses with Learning on, or where Learning ran."""
+    _name_connections("learning-strip")
+    try:
+        lines, code = asyncio.run(_learning_strip())
+    except Exception as exc:  # noqa: BLE001 — any failure rolls back and is reported
+        typer.secho(f"Couldn't remove the Learning data ({type(exc).__name__}). "
+                    "Nothing was deleted.", fg="red", err=True)
+        raise typer.Exit(code=EXIT_FAILED) from None
+    for line in lines:
+        typer.echo(line)
+    raise typer.Exit(code=code)
+
+
 @app.command()
 def seed_label_fonts() -> None:
     """Load the label builder's fonts into the font library: Regular and
