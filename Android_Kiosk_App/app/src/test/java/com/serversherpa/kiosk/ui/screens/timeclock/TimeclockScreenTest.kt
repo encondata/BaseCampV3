@@ -16,6 +16,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
+import com.serversherpa.kiosk.core.model.KioskPeopleSync
+import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.db.PersonEntity
 import com.serversherpa.kiosk.input.nfc.CardContent
@@ -58,7 +60,8 @@ class TimeclockScreenTest {
      *  No, search again comes back there, and Back there goes Home. */
     @Test fun theTileOpensOnEnterYourNameTakesACardThereAndBackGoesHome() {
         val nfc = FakeNfcCards(NfcState.ON)
-        c = testContainer(api = FakeKioskApi(), nfc = nfc)
+        val ann = KioskPersonRow("p-abbott", "Ann Abbott", is_worker = true, badge_uid = "b-1")
+        c = testContainer(api = FakeKioskApi().apply { people = { KioskPeopleSync("now", listOf(ann)) } }, nfc = nfc)
         runBlocking {
             c.db.people().insertAll(listOf(
                 PersonEntity("p-abbott", "Ann Abbott", null, null, null, rfidTag = null, isWorker = true, hasAccount = false, badgeUid = "b-1"),
@@ -82,7 +85,7 @@ class TimeclockScreenTest {
         assertEquals(0, count("Scan Your QR Code"))
         assertTrue("reader mode is on while the tile shows", nfc.reading)
 
-        // The synced people are read: typing lists worker A.
+        // The people are read (the phone's list, then the server's): typing lists worker A.
         compose.onNodeWithTag("tc-search-text").performTextInput("Ann")
         compose.waitUntil(5_000) { count("Ann Abbott") > 0 }
 

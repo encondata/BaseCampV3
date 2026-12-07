@@ -28,6 +28,8 @@ private val JIMMY = KioskPersonRow(
     badge_uid = "B-UID-1", job_title = "Crew lead", external_id = "E-42",
 )
 private val TINA = KioskPersonRow("p2", "Tina Timeclock", "Tina", "Timeclock", null, "1003", true, false)
+private val ANN = KioskPersonRow("p-ann", "Ann Abbott", "Ann", "Abbott", is_worker = true, badge_uid = "B-ANN")
+private val BEN = KioskPersonRow("p-ben", "Ben Brown", "Ben", "Brown", is_worker = true, badge_uid = "B-BEN")
 
 private fun off(id: String) = KioskTimeclockStatus(KioskTimeclockPerson(id, if (id == "p1") "Jimmy Henderson" else "Tina Timeclock"), clocked_in = false)
 private fun on(id: String) = off(id).copy(clocked_in = true, today_minutes = 444)
@@ -36,10 +38,13 @@ private fun on(id: String) = off(id).copy(clocked_in = true, today_minutes = 444
 class FakeTcBackend : TcBackend {
     val calls = ArrayList<String>()
     var peopleResult: suspend () -> List<KioskPersonRow> = { listOf(JIMMY, TINA) }
+    /** The phone's own list ([TcBackend.savedPeople]); not recorded in [calls]. */
+    var savedResult: suspend () -> List<KioskPersonRow>? = { null }
     var statusResult: suspend (String) -> KioskTimeclockStatus = { off(it) }
     var clockInResult: suspend (String) -> KioskTimeclockStatus = { on(it) }
     var clockOutResult: suspend (String) -> KioskTimeclockStatus = { off(it) }
     override suspend fun people(): List<KioskPersonRow> { calls += "people"; return peopleResult() }
+    override suspend fun savedPeople(): List<KioskPersonRow>? = savedResult()
     override suspend fun status(personId: String): KioskTimeclockStatus { calls += "status:$personId"; return statusResult(personId) }
     override suspend fun clockIn(personId: String): KioskTimeclockStatus { calls += "clockIn:$personId"; return clockInResult(personId) }
     override suspend fun clockOut(personId: String): KioskTimeclockStatus { calls += "clockOut:$personId"; return clockOutResult(personId) }
@@ -188,6 +193,51 @@ class TimeclockFlowViewModelTest {
         reloads.emit(Unit); runCurrent()
         assertEquals(2, backend.calls.count { it == "people" })
         assertEquals(1, r.ui.rosterSize)
+    }
+
+    // ---- the phone's saved list, then the server's ----
+
+    @Test fun theSavedListIsSearchableWhileTheServerReadWaits() = runTest {
+        val server = CompletableDeferred<List<KioskPersonRow>>()
+        val r = rig(backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { server.await() } })
+        assertEquals(1, r.ui.rosterSize)
+        r.vm.onType("Ann"); runCurrent()
+        assertEquals(listOf("p-ann"), r.ui.results.map { it.id })
+        server.complete(listOf(ANN, BEN)); runCurrent()
+        assertEquals(2, r.ui.rosterSize)
+        r.vm.onType("Ben"); runCurrent()
+        assertEquals(listOf("p-ben"), r.ui.results.map { it.id })
+    }
+
+    @Test fun aFailedServerReadAfterTheSavedListShowsNoError() = runTest {
+        val r = rig(backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { throw ApiError(0, "network") } })
+        assertFalse(r.ui.peopleFailed)
+        assertEquals(1, r.ui.rosterSize)
+        assertNull(r.ui.shownMessage)
+        // A read that times out leaves the saved list too.
+        val slow = rig(backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { awaitCancellation() } })
+        advanceTimeBy(READ_TIMEOUT_MS + 1); runCurrent()
+        assertFalse(slow.ui.peopleFailed)
+        assertEquals(1, slow.ui.rosterSize)
+        slow.vm.onType("Ann"); runCurrent()
+        assertEquals(listOf("p-ann"), slow.ui.results.map { it.id })
+    }
+
+    /** A worker added on the server while the tile is open (its start is Enter Your Name): their
+     *  card is found once the flow is back at the start. */
+    @Test fun aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToWelcome() = runTest {
+        val backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { listOf(ANN) } }
+        val r = rig(backend = backend)
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(notFound, r.ui.message)                  // not on the server yet
+        backend.peopleResult = { listOf(ANN, BEN) }           // added in the portal
+        r.vm.onCard("B-ANN"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        r.vm.confirmNo(); runCurrent()                        // back at the start: the people are read again
+        assertEquals(TcStep.NAME, r.step)
+        r.vm.onCard("B-BEN"); runCurrent()
+        assertEquals(TcStep.CONFIRM, r.step)
+        assertEquals("p-ben", r.ui.flow.status?.person?.id)
     }
 
     // ---- NFC card taps ----
