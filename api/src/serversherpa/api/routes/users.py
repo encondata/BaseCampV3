@@ -827,17 +827,15 @@ async def demote_to_worker(
         await push_registrations.drop_for_person(db, person_id, reason="demoted")
         await db.delete(account)   # password_history cascades
 
-        # every role goes, hidden ones too, but the audit row names none of
-        # them (nor an override on a hidden resource)
-        hidden_res = hidden_resources()
+        # Every role and override goes, hidden (Learning-off) ones too, and
+        # this row is the security record of that: it names them all.
         audit(db, actor_id=actor.person.id, entity_type="user_account",
               entity_id=str(person_id), action="account.demote",
-              changes={"login_email": login_email, "roles": shown_role_names(revoke),
+              changes={"login_email": login_email, "roles": revoke,
                        "worker_granted": worker_granted,
                        "access_groups": access_groups,
                        "notification_groups": notification_groups,
-                       "overrides": [o for o in overrides
-                                     if o["resource"] not in hidden_res],
+                       "overrides": overrides,
                        "pending_requests_cancelled": len(pending_requests)},
               ip=client_ip(request))
         await db.commit()

@@ -166,3 +166,10 @@ def shown_role_names(names: Iterable[str]) -> list[str]:
     """`names` without the hidden roles, in their order."""
     hidden = hidden_roles()
     return [n for n in names if n not in hidden]
+
+
+def shown_perms(perms: dict[str, dict[str, bool]]) -> dict[str, dict[str, bool]]:
+    """A resolved perms map as sent to a client: hidden resources left out.
+    Only for output; the server's own checks keep the full map."""
+    hidden = hidden_resources()
+    return {res: acts for res, acts in perms.items() if res not in hidden}

@@ -199,7 +199,15 @@ async def _space_grants(db, space: WikiSpace) -> list[WikiGrant]:
     )).all()
 
 
+def is_hidden_grant(principal_type: str, principal_id: str | None) -> bool:
+    """A grant to a hidden role (learning_admin while Learning is off): left
+    out of every grant list sent out, and kept as stored by every save that
+    replaces a grant list. A new one is refused (`_principal_exists`)."""
+    return principal_type == "role" and principal_id in hidden_roles()
+
+
 async def _grants_out(db, grants: list[WikiGrant]) -> list[GrantOut]:
+    grants = [g for g in grants if not is_hidden_grant(g.principal_type, g.principal_id)]
     labels = await principal_labels(db, grants)
     return [
         GrantOut(
@@ -253,19 +261,26 @@ async def put_space_grants(key: str, body: GrantsPutIn, ctx: WikiContext) -> Gra
     space = await require_space_level(ctx.ix, await space_by_key(ctx.db, key), "manage")
     reject_duplicate_principals(body.grants)
 
-    for g in body.grants:
+    # The editor never sees grants to a hidden role, so the stored ones stay
+    # as they are (one sent back is ignored); only the others are replaced.
+    existing = await _space_grants(ctx.db, space)
+    kept = {(g.principal_type, g.principal_id) for g in existing
+            if is_hidden_grant(g.principal_type, g.principal_id)}
+    grants = [g for g in body.grants if (g.principal_type, g.principal_id) not in kept]
+    replaced = [g for g in existing if (g.principal_type, g.principal_id) not in kept]
+
+    for g in grants:
         if not await _principal_exists(ctx.db, g.principal_type, g.principal_id):
             raise err(422, "bad_principal",
                        principal_type=g.principal_type, principal_id=g.principal_id)
 
-    has_manager = any(g.level == "manage" for g in body.grants)
+    has_manager = any(g.level == "manage" for g in grants)
     if not has_manager and not ctx.principal.is_admin:
         raise err(422, "no_manager")
 
-    existing = await _space_grants(ctx.db, space)
     before = [{"principal_type": g.principal_type, "principal_id": g.principal_id,
-              "level": g.level} for g in existing]
-    for g in existing:
+              "level": g.level} for g in replaced]
+    for g in replaced:
         await ctx.db.delete(g)
     await ctx.db.flush()
 
@@ -273,11 +288,11 @@ async def put_space_grants(key: str, body: GrantsPutIn, ctx: WikiContext) -> Gra
     new_rows = [
         WikiGrant(space_id=space.id, principal_type=g.principal_type,
                   principal_id=g.principal_id, level=g.level, created_by=actor_id)
-        for g in body.grants
+        for g in grants
     ]
     ctx.db.add_all(new_rows)
     after = [{"principal_type": g.principal_type, "principal_id": g.principal_id,
-             "level": g.level} for g in body.grants]
+             "level": g.level} for g in grants]
 
     audit(ctx.db, actor_id=actor_id, entity_type="wiki_grant",
           entity_id=str(space.id), action="replace",

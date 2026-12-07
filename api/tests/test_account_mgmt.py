@@ -6,9 +6,10 @@ from datetime import UTC, datetime, timedelta
 from serversherpa.config import get_settings
 from serversherpa.db.models import Person, PersonRole, UserAccount
 from serversherpa.security.passwords import hash_password
+from tests.conftest import LEARNING_OFF_APPS
 from tests.test_access_roles_api import login_admin
 
-PW = "CorrectHorse9!"
+PW ="CorrectHorse9!"
 NEW_PW = "NewHorse-Battery-42"
 
 
@@ -457,7 +458,25 @@ async def test_demote_refusals(client, seeded_user, db):
     assert resp.status_code == 403
 
 
-# ── Learning off: learning_admin is hidden, kept on saves, never named ──
+# ── Learning off: learning_admin is hidden and kept on saves ──
+
+
+async def test_session_perms_hide_learning_with_learning_off(apps_env, client, seeded_user, db):
+    apps_env("")
+    admin = await login_admin(client, db, seeded_user)   # admin holds learning: FULL
+    me = (await client.get("/auth/me", headers=admin)).json()
+    assert me["perms"]["learning"]["view"] is True
+
+    apps_env(LEARNING_OFF_APPS)
+    resp = await _login(client, "alice@test.example.com")
+    assert resp.status_code == 200, resp.text
+    assert "learning" not in resp.json()["perms"]
+    assert resp.json()["perms"]["workers"]["view"] is True
+    me = await client.get("/auth/me", headers={
+        "Authorization": f"Bearer {resp.json()['access_token']}"})
+    assert me.status_code == 200, me.text
+    assert "learning" not in me.json()["perms"]
+    assert me.json()["perms"]["workers"]["view"] is True
 
 
 async def test_session_roles_hide_learning_admin_with_learning_off(
@@ -515,8 +534,10 @@ async def test_set_roles_keeps_a_held_learning_admin(learning_off, client, seede
     assert await _active_roles(db, sam_id) == ["staff"]
 
 
-async def test_demote_removes_learning_admin_without_naming_it(
+async def test_demote_removes_and_records_learning_admin(
         learning_off, client, seeded_user, db):
+    """Demote takes away every role and override, hidden ones too, and its
+    audit row is the security record of that: it names them all."""
     lee = await _mk_user(db, first="Lee", last="Learner", email="lee@test.example.com",
                          roles=("staff", "learning_admin"))
     lee_id = lee.id
@@ -535,7 +556,7 @@ async def test_demote_removes_learning_admin_without_naming_it(
     assert list(await db.scalars(select(PermissionOverride).where(
         PermissionOverride.person_id == lee_id))) == []
     changes = await _demote_audit(db, lee_id)
-    assert changes["roles"] == ["staff"]
+    assert changes["roles"] == ["learning_admin", "staff"]
     assert changes["overrides"] == [
+        {"resource": "learning", "action": "add", "allow": True},
         {"resource": "workers", "action": "delete", "allow": False}]
-    assert "learning" not in json.dumps(changes)

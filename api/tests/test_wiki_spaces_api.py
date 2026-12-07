@@ -1,5 +1,6 @@
 """HTTP tests for /wiki/me, /wiki/spaces (+ grants), and /wiki/principals —
 Task 3 of the wiki API: spaces, grants, and principal search."""
+import json
 import uuid
 
 import pytest
@@ -10,6 +11,7 @@ from serversherpa.db.models import (
     WikiPage, WikiPageVersion,
 )
 from serversherpa.wiki.content import EMPTY_DOC
+from tests.conftest import LEARNING_OFF_APPS
 from tests.wiki_helpers import login_as
 
 
@@ -567,3 +569,54 @@ async def test_learning_admin_is_no_wiki_principal_with_learning_off(learning_of
                     "level": "manage"}]})
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"]["code"] == "bad_principal"
+
+
+def _grant_in(g):
+    """A GrantOut as the grants editor sends it back (GrantIn's fields)."""
+    return {k: g[k] for k in ("principal_type", "principal_id", "level")}
+
+
+async def _learning_admin_space_grants(db, space_id):
+    return list(await db.scalars(select(WikiGrant).where(
+        WikiGrant.space_id == space_id, WikiGrant.node_id.is_(None),
+        WikiGrant.principal_type == "role", WikiGrant.principal_id == "learning_admin")))
+
+
+async def test_space_grant_save_keeps_a_hidden_learning_admin_grant(apps_env, client, db):
+    apps_env("")
+    headers, staff_id = await login_as(client, db, roles=("staff",))
+    created = await _create_space(client, headers, key="kept-space")
+    assert created.status_code == 201
+    space_id = created.json()["id"]
+    resp = await client.put("/wiki/spaces/kept-space/grants", headers=headers, json={"grants": [
+        {"principal_type": "person", "principal_id": str(staff_id), "level": "manage"},
+        {"principal_type": "role", "principal_id": "learning_admin", "level": "edit"}]})
+    assert resp.status_code == 200, resp.text
+
+    apps_env(LEARNING_OFF_APPS)
+    got = (await client.get("/wiki/spaces/kept-space/grants", headers=headers)).json()
+    assert [(g["principal_type"], g["principal_id"]) for g in got["grants"]] == [
+        ("person", str(staff_id))]
+
+    # saving exactly what GET returned keeps the hidden grant
+    resp = await client.put("/wiki/spaces/kept-space/grants", headers=headers,
+                            json={"grants": [_grant_in(g) for g in got["grants"]]})
+    assert resp.status_code == 200, resp.text
+    assert all(g["principal_type"] != "role" for g in resp.json()["grants"])
+    kept = await _learning_admin_space_grants(db, space_id)
+    assert [g.level for g in kept] == ["edit"]
+
+    # so does changing the shown grants
+    resp = await client.put("/wiki/spaces/kept-space/grants", headers=headers, json={"grants": [
+        *[_grant_in(g) for g in got["grants"]],
+        {"principal_type": "internal", "principal_id": None, "level": "view"}]})
+    assert resp.status_code == 200, resp.text
+    assert {g["principal_type"] for g in resp.json()["grants"]} == {"person", "internal"}
+    assert len(await _learning_admin_space_grants(db, space_id)) == 1
+
+    # the saves made with Learning off don't name it
+    rows = list(await db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "wiki_grant", AuditLog.entity_id == space_id,
+        AuditLog.action == "replace").order_by(AuditLog.at)))
+    assert len(rows) == 3
+    assert all("learning_admin" not in json.dumps(r.changes) for r in rows[1:])

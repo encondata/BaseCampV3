@@ -1,11 +1,13 @@
 """HTTP tests for GET/PUT /wiki/nodes/{id}/permissions — Task 7b: node
 permission overrides (a gap in the original task list, alongside the
 already-shipped space-level grants in test_wiki_spaces_api.py)."""
+import json
 import uuid
 
 from sqlalchemy import select
 
 from serversherpa.db.models import AuditLog, Client, WikiGrant, WikiNode
+from tests.conftest import LEARNING_OFF_APPS
 from tests.wiki_helpers import _create, _setup, login_as
 
 
@@ -258,6 +260,45 @@ async def test_put_permissions_is_audited(client, db):
     assert before_grants == []
     assert after_grants == [{"principal_type": "person",
                              "principal_id": str(ctx["owner_id"]), "level": "manage"}]
+
+
+async def test_node_permission_save_keeps_a_hidden_learning_admin_grant(apps_env, client, db):
+    apps_env("")
+    ctx = await _setup(client, db)
+    folder = await _create(client, ctx["owner"], ctx["space"], "Folder")
+    owner_manage = {"principal_type": "person", "principal_id": str(ctx["owner_id"]),
+                    "level": "manage"}
+    await _put_permissions(client, ctx["owner"], folder["id"], inherit=False, grants=[
+        owner_manage,
+        {"principal_type": "role", "principal_id": "learning_admin", "level": "edit"}])
+
+    apps_env(LEARNING_OFF_APPS)
+    body = await _permissions(client, ctx["owner"], folder["id"])
+    assert all(g["principal_id"] != "learning_admin" for g in body["grants"])
+    assert all(g["principal_id"] != "learning_admin" for g in body["effective"])
+
+    # saving exactly what GET returned keeps the hidden grant, and its audit
+    # row doesn't name it
+    back = [{k: g[k] for k in ("principal_type", "principal_id", "level")}
+            for g in body["grants"]]
+    out = await _put_permissions(client, ctx["owner"], folder["id"], inherit=False,
+                                 grants=back)
+    assert all(g["principal_id"] != "learning_admin" for g in out["grants"])
+    kept = list(await db.scalars(select(WikiGrant).where(
+        WikiGrant.node_id == uuid.UUID(folder["id"]), WikiGrant.principal_type == "role",
+        WikiGrant.principal_id == "learning_admin")))
+    assert [g.level for g in kept] == ["edit"]
+    rows = list(await db.scalars(select(AuditLog).where(
+        AuditLog.entity_id == folder["id"], AuditLog.action == "node_permissions")
+        .order_by(AuditLog.at)))
+    assert "learning_admin" not in json.dumps(rows[-1].changes)
+
+    # a new grant to the hidden role is still refused
+    other = await _create(client, ctx["owner"], ctx["space"], "Other")
+    await _put_permissions(client, ctx["owner"], other["id"], inherit=False, expect=422,
+                           grants=[owner_manage, {"principal_type": "role",
+                                                  "principal_id": "learning_admin",
+                                                  "level": "view"}])
 
 
 # ── tree operations never act on what the caller can't see (I9) ──────
