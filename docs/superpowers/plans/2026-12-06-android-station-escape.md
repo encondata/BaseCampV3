@@ -290,6 +290,7 @@ Activity that restarts the count: a finger down in the app's window (the existin
 - `aMissingKeyIsFetchedFirst` / `aKeyThatCantBeHadStillSignsOut`: no station credentials; issuing succeeds → key stored, then signed out; issuing throws → signed out anyway.
 - `theReturnFinishesSigningOut`: after the return, the refresh cookie and the Rolodex cache are cleared.
 - `aRegularKioskNeverReturns` and `aSignedOutStationIsLeftToTheOneMinuteReturn`: nothing happens after 10 minutes.
+- The screen off counts (amended 2026-12-07): screen-on time moves both `ShadowSystemClock` and `compose.mainClock`; the phone asleep stops the activity (`activityRule.scenario.moveToState(CREATED)`), moves only `ShadowSystemClock`, and resumes it. `aStationThatSleptThroughTheFiveMinutesSignsOutAsItWakes`: 1 minute on, 20 asleep → Welcome on waking, with the mainClock barely moved, and one return only. `itSignsOutAsItWakesBeforeAnyFrame`: the same with `mainClock.autoAdvance = false` → signed out with no frame run, so a touch can't beat it. `aStationWokenInTimeCountsTheTimeAsleep`: 1 minute on, 2 asleep → still signed in; signed out 5 minutes after signing in, not a second before.
 
 - [ ] **Step 2: Run them and see them fail**
 
@@ -299,7 +300,7 @@ Expected: FAIL (no such composable).
 - [ ] **Step 3: Implement**
 
 - `AppContainer.returnStationToTimeclock()`: if `station.credentials() == null`, try `issueStationKey()` and ignore any failure except cancellation; then `logout()`. KDoc: the Time Clock tile's work, except that a key that can't be had never keeps anyone signed in (Welcome shows its missing-key state). `startTimeclock()` is unchanged.
-- `StationSignedInReturn`: active when the saved station type is `TIMECLOCK_STATION` and auth is `Authed`. It counts scans and RFID bursts while active. `LaunchedEffect(active, lastTouch, lastKey, scans)` waits `STATION_SIGNED_IN_RETURN_MS`, then `nav.navigate(Routes.HOME) { popUpTo(0) }` and starts `returnStationToTimeclock()` on the container's application scope (not the effect's), so signing out runs to the end after the effect is gone.
+- `StationSignedInReturn`: active when the saved station type is `TIMECLOCK_STATION` and auth is `Authed`. The 5 minutes are real time, the screen off included (amended 2026-12-07): a station's screen goes off at the system timeout and the phone sleeps, and a plain `delay` stands still while it does. So the last activity is stamped on `SystemClock.elapsedRealtime` (sleep included): signing in, a new `lastTouch` or `lastKey`, and each scan or RFID burst as it arrives. The effect waits only what's left (`STATION_SIGNED_IN_RETURN_MS` minus the time since the last activity) and checks again after each wait. On the activity's `ON_START`/`ON_RESUME` the count is checked at once: past due, the return runs then, before a waking touch could restart it; not yet, the wait is worked out again. One return per stretch of quiet. The return does `nav.navigate(Routes.HOME) { popUpTo(0) }` and starts `returnStationToTimeclock()` on the container's application scope (not the effect's), so signing out runs to the end after the effect is gone.
 - `KioskApp`: a `lastKey` state stamped by `onPreviewKeyEvent` on the root `Box`, and `StationSignedInReturn(nav, lastTouch.longValue, lastKey.longValue)` beside `SledEffects`.
 
 - [ ] **Step 4: Run the Android suite**

@@ -1,12 +1,13 @@
 package com.serversherpa.kiosk.ui.guards
 
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
+import androidx.lifecycle.Lifecycle
 import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.core.ApiError
@@ -48,17 +50,24 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /**
  * A signed-in Time Clock station through [KioskApp]: 5 minutes with no touch, key or scan signs
- * the person out and lands on Welcome, from any screen, even when the station key can't be had.
- * A regular kiosk, and a signed-out station, are left alone.
+ * the person out and lands on Welcome, from any screen, even when the station key can't be had,
+ * and the minutes with the screen off count. A regular kiosk, and a signed-out station, are left
+ * alone.
+ *
+ * Two clocks: the effects' `delay` runs on [compose]'s mainClock, and the 5 minutes are counted on
+ * `SystemClock.elapsedRealtime`, which Robolectric moves only when told. [awake] moves both, as
+ * time passes with the screen on; [screenOff] moves only elapsedRealtime, as on a phone asleep.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w800dp-h1280dp")
 class StationSignedInReturnTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private companion object {
         /** The test container's API URL, http://127.0.0.1:1, as an origin. */
@@ -112,6 +121,21 @@ class StationSignedInReturnTest {
         compose.onNodeWithText("Welcome!").assertIsDisplayed()
     }
 
+    /** [ms] pass with the screen on: elapsedRealtime first, then the effects' clock, so a wait
+     *  that ends sees the time already passed. */
+    private fun awake(ms: Long) {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+        compose.mainClock.advanceTimeBy(ms)
+    }
+
+    /** The screen goes off for [ms] and comes back on: the activity stops, the phone sleeps (only
+     *  elapsedRealtime moves; a `delay` stands still) and the activity starts again. */
+    private fun screenOff(ms: Long) {
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+
     /** No sign-out lands within a second of real time; a return that fired would be done by then. */
     private fun assertStillSignedIn() {
         val signedOut = runCatching { compose.waitUntilIdlingMain(1_000) { c.auth.state.value !is AuthState.Authed } }.isSuccess
@@ -128,9 +152,9 @@ class StationSignedInReturnTest {
     @Test fun fiveQuietMinutesSignOutAndShowWelcome() {
         kiosk()
         waitForHome()
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
         assertStillSignedIn()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES)
+        awake(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES)
         waitForWelcome()
         assertTrue("logout" in api.calls)
         assertEquals(false, "issueStationKey" in api.calls)               // it already had one
@@ -140,23 +164,23 @@ class StationSignedInReturnTest {
     @Test fun aTouchRestartsTheCount() {
         kiosk()
         waitForHome()
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
         touchHome()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
+        awake(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
         assertStillSignedIn()                                              // 5 minutes in, but a touch at 4
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
         waitForWelcome()
     }
 
     @Test fun aScanRestartsTheCount() {
         kiosk()
         waitForHome()
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
         c.scanBus.publish(ScanEvent("BADGE-1", ScanSource.DATAWEDGE))
         compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
+        awake(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
         assertStillSignedIn()
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
         waitForWelcome()
     }
 
@@ -165,14 +189,57 @@ class StationSignedInReturnTest {
     @Test fun aHardwareKeyRestartsTheCount() {
         kiosk()
         waitForHome()
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
         val tile = compose.onNodeWithTag("tile-ROLODEX")
         tile.performSemanticsAction(SemanticsActions.RequestFocus)
         tile.performKeyInput { pressKey(Key.A) }
         compose.waitForIdle()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
+        awake(STATION_SIGNED_IN_RETURN_MS - FOUR_MINUTES + 1_000)
         assertStillSignedIn()
-        compose.mainClock.advanceTimeBy(FOUR_MINUTES)
+        awake(FOUR_MINUTES)
+        waitForWelcome()
+    }
+
+    /** The screen went off and the phone slept through the 5 minutes: waking it signs the person
+     *  out at once, without the wait's clock moving, so no touch can restart the count first. */
+    @Test fun aStationThatSleptThroughTheFiveMinutesSignsOutAsItWakes() {
+        kiosk()
+        waitForHome()
+        awake(60_000)
+        screenOff(4 * STATION_SIGNED_IN_RETURN_MS)
+        val woke = compose.mainClock.currentTime
+        waitForWelcome()
+        assertTrue("signed out as it woke, not by the wait", compose.mainClock.currentTime - woke < 60_000)
+        // ON_START and ON_RESUME both find it due: one return all the same.
+        val twice = runCatching { compose.waitUntilIdlingMain(1_000) { api.calls.count { it == "logout" } > 1 } }.isSuccess
+        assertFalse("returned twice", twice)
+        assertTrue("logout" in api.calls)
+    }
+
+    /** The return starts with the wake-up itself, not on a frame after it: a touch that landed
+     *  before that frame would restart the count inside the last person's session. */
+    @Test fun itSignsOutAsItWakesBeforeAnyFrame() {
+        kiosk()
+        waitForHome()
+        awake(60_000)
+        compose.mainClock.autoAdvance = false                              // no frame from here
+        screenOff(4 * STATION_SIGNED_IN_RETURN_MS)
+        compose.waitUntilIdlingMain { c.auth.state.value == AuthState.Anon }
+        compose.mainClock.autoAdvance = true
+        waitForWelcome()
+    }
+
+    /** Woken before the 5 minutes are up: the time asleep counts, so the person is signed out 5
+     *  minutes after signing in, not after 5 minutes of screen-on time. */
+    @Test fun aStationWokenInTimeCountsTheTimeAsleep() {
+        kiosk()
+        waitForHome()
+        awake(60_000)
+        screenOff(120_000)                                                 // 3 minutes in
+        assertStillSignedIn()
+        awake(120_000 - 1_000)
+        assertStillSignedIn()                                              // a second short of 5
+        awake(1_000)
         waitForWelcome()
     }
 
@@ -181,7 +248,7 @@ class StationSignedInReturnTest {
         waitForHome()
         compose.onNodeWithTag("tile-ROLODEX").performClick()
         waitForTag("rolodex-search")
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS)
+        awake(STATION_SIGNED_IN_RETURN_MS)
         waitForWelcome()
         compose.onNodeWithTag("rolodex-search").assertDoesNotExist()
 
@@ -191,7 +258,7 @@ class StationSignedInReturnTest {
         waitForHome()
         compose.onAllNodesWithText(runBlocking { c.identity.get().name }).onFirst().performClick()
         waitForTag("kiosk-name")
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS)
+        awake(STATION_SIGNED_IN_RETURN_MS)
         waitForWelcome()
         compose.onNodeWithTag("kiosk-name").assertDoesNotExist()
     }
@@ -199,7 +266,7 @@ class StationSignedInReturnTest {
     @Test fun aMissingKeyIsFetchedFirst() {
         kiosk(key = null)
         waitForHome()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS)
+        awake(STATION_SIGNED_IN_RETURN_MS)
         waitForWelcome()
         assertEquals("station-key-1", c.stationKeys.get(ORIGIN))
         assertTrue(api.calls.indexOf("issueStationKey") in 0 until api.calls.indexOf("logout"))
@@ -211,7 +278,7 @@ class StationSignedInReturnTest {
         kiosk(key = null)
         api.issueStationKeyResult = { throw ApiError(409, "kiosk_not_registered") }
         waitForHome()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS)
+        awake(STATION_SIGNED_IN_RETURN_MS)
         waitForWelcome()
         waitForText(KEY_MISSING_TEXT)
         assertTrue("logout" in api.calls)
@@ -226,7 +293,7 @@ class StationSignedInReturnTest {
         c.cookieJar.saveFromResponse(login, listOf(Cookie.parse(login, "ss_refresh=abc; Path=/auth")!!))
         assertTrue(runBlocking { c.rolodexCache.write("[]") })
         waitForHome()
-        compose.mainClock.advanceTimeBy(STATION_SIGNED_IN_RETURN_MS)
+        awake(STATION_SIGNED_IN_RETURN_MS)
         compose.waitUntilIdlingMain { "signOut" in held.calls }
         compose.waitForIdle()
         touchHome()
@@ -242,7 +309,9 @@ class StationSignedInReturnTest {
     @Test fun aRegularKioskNeverReturns() {
         kiosk(stationType = null, key = null)
         waitForHome()
-        compose.mainClock.advanceTimeBy(2 * STATION_SIGNED_IN_RETURN_MS)
+        awake(2 * STATION_SIGNED_IN_RETURN_MS)
+        assertStillSignedIn()
+        screenOff(2 * STATION_SIGNED_IN_RETURN_MS)                         // nor as it wakes
         assertStillSignedIn()
         assertFalse("logout" in api.calls)
         compose.onNodeWithTag("tile-SETTINGS").assertIsDisplayed()
@@ -251,7 +320,8 @@ class StationSignedInReturnTest {
     @Test fun aSignedOutStationIsLeftToTheOneMinuteReturn() {
         kiosk(signedIn = false)
         waitForText("Welcome!")
-        compose.mainClock.advanceTimeBy(2 * STATION_SIGNED_IN_RETURN_MS)
+        awake(2 * STATION_SIGNED_IN_RETURN_MS)
+        screenOff(2 * STATION_SIGNED_IN_RETURN_MS)
         compose.waitForIdle()
         assertEquals(AuthState.Anon, c.auth.state.value)
         assertFalse("signOut" in api.calls)
