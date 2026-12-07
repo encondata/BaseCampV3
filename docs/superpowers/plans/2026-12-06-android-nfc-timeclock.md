@@ -353,7 +353,7 @@ An `exists()` subquery on `PersonRole` (`person_id == Person.id`, `role == "work
 
 - [ ] **Step 5: Add "Block 7. Last-minute workers" to the hardware script**, before "If at hand":
   1. Rolodex › + New: a test worker; Write NFC card for them; open the Timeclock tile; tap the card → their name (Task 8; works on today's dev).
-  2. With the Timeclock tile on Enter Your Name, change an existing worker's preferred name in the portal (not on the phone); on the phone finish any step so the tile comes back to Enter Your Name (tap a worker, then "No, search again") (or leave and reopen the tile); type the new name → found (Task 9; works on today's dev). Set the name back afterward.
+  2. With the Timeclock tile on Enter Your Name, change an existing worker's preferred name in the portal (not on the phone); on the phone, tap a worker's card or type their name, then tap "No, search again" on "Is this you?" so the tile comes back to Enter Your Name (or leave and reopen the tile); type the new name → found (Task 9; works on today's dev). Set the name back afterward.
   3. After the branch is merged into main (the dev API runs from main): in the portal, Add person with only the worker role (no login); open the phone's Timeclock tile; scan their badge QR or tap their card → their name (Task 7).
   Never Reset app, Clear Setup or a move-password sign-in on a phone that is a Time Clock station (it deletes the fingerprint key).
 

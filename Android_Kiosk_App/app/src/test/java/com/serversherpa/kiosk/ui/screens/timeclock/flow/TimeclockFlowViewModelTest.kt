@@ -375,6 +375,34 @@ class TimeclockFlowViewModelTest {
         assertNull(r.ui.shownMessage)                        // no "No people" notice on a station
     }
 
+    /** A station stays up all day: each return to Welcome reads the people again, so new hires appear. */
+    @Test fun aStationReadsThePeopleAgainWhenAPunchsDoneReturnsItToWelcome() = runTest {
+        val backend = FakeTcBackend().apply { statusResult = { on(it) } }
+        val r = rig(mode = TcMode.STATION, backend = backend)
+        assertEquals(1, backend.calls.count { it == "people" })
+        r.vm.onScan("B-UID-1"); runCurrent()
+        r.vm.confirmYes(); runCurrent()
+        assertEquals(TcStep.ACTION, r.step)
+        r.vm.chooseOut(); runCurrent()
+        r.vm.confirmClockOut(); runCurrent()
+        assertEquals(TcStep.DONE, r.step)
+        advanceTimeBy(DONE_MS + 1); runCurrent()
+        assertEquals(TcStep.WELCOME, r.step)
+        assertTrue(r.exits.isEmpty())
+        assertEquals(2, backend.calls.count { it == "people" })
+    }
+
+    @Test fun aStationReadsThePeopleAgainWhenTheIdleTimeoutReturnsItToWelcome() = runTest {
+        val backend = FakeTcBackend()
+        val r = rig(mode = TcMode.STATION, backend = backend)
+        r.vm.enterName(); runCurrent()
+        assertEquals(TcStep.NAME, r.step)
+        advanceTimeBy(IDLE_MS + 1); runCurrent()
+        assertEquals(TcStep.WELCOME, r.step)
+        assertTrue(r.exits.isEmpty())
+        assertEquals(2, backend.calls.count { it == "people" })
+    }
+
     @Test fun welcomeForgetsAnUnfinishedValueAfterAQuietSpellButSettlesAnExactOne() = runTest {
         val r = rig(mode = TcMode.STATION)
         r.vm.onType("zz"); runCurrent()
