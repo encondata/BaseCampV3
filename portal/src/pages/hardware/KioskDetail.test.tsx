@@ -728,6 +728,37 @@ it('a station-key kiosk with no station type reads as shared (the shared_station
   expect(within(personalRow()).queryByText('None')).toBeNull();
 });
 
+it('a Time Clock station with its person shows the fingerprint status and Forget fingerprint, but no Change…', async () => {
+  const user = userEvent.setup();
+  api.getDevice.mockResolvedValue(personal({
+    station_type: 'timeclock', shared_station: true, fingerprint_station: true,
+    setup: { ...detail().setup, station_type: 'timeclock' },
+  }));
+  api.forgetDeviceBiometric.mockResolvedValue(undefined);
+  renderAt('/hardware/kiosks/k1');
+  await screen.findByRole('heading', { name: /Kiosk 97F0/ });
+  const row = personalRow();
+  expect(within(row).getByText('Lee Owner')).not.toBeNull();
+  expect(within(row).getByText('Fingerprint on · renews by Nov 22')).not.toBeNull();
+  expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Clear', 'Forget fingerprint']);
+  expect(within(row).queryByText(/Shared station/)).toBeNull();
+  expect(within(row).queryByText(/Push:/)).toBeNull();
+  await user.click(within(row).getByRole('button', { name: 'Forget fingerprint' }));
+  await waitFor(() => expect(api.forgetDeviceBiometric).toHaveBeenCalledWith('k1'));
+});
+
+it('a Time Clock station with no person still says it cannot be a personal device', async () => {
+  api.getDevice.mockResolvedValue(personal({
+    station_type: 'timeclock', shared_station: true, fingerprint_station: true,
+    setup: { ...detail().setup, station_type: 'timeclock' },
+    personal_person: null, personal_biometric: null,
+  }));
+  renderAt('/hardware/kiosks/k1');
+  await screen.findByRole('heading', { name: /Kiosk 97F0/ });
+  expect(within(personalRow()).getByText("Shared station — can't be a personal device")).not.toBeNull();
+  expect(within(personalRow()).queryAllByRole('button')).toHaveLength(0);
+});
+
 it('a biometric session reads "Fingerprint" on Overview', async () => {
   api.getDevice.mockResolvedValue(personal({ session_login_method: 'biometric' }));
   renderAt('/hardware/kiosks/k1');

@@ -6,7 +6,9 @@
 import type { DeviceDetail, PersonalBiometric } from './api';
 
 /** A Label, RFID or Time Clock station (or a station-key kiosk, which the
- *  server refuses as `shared_station`) is never anyone's personal phone. */
+ *  server refuses as `shared_station`) is never anyone's personal phone. A
+ *  Time Clock station with an assigned person still shows that person's
+ *  fingerprint (see `fingerprintAtStation`), so the line is for no person. */
 export const SHARED_STATION_LINE = "Shared station — can't be a personal device";
 
 /** "Nov 22" in the viewer's time zone. */
@@ -51,6 +53,12 @@ export function isSharedStation(
     & { setup: Pick<DeviceDetail['setup'], 'station_type'> },
 ): boolean {
   return d.shared_station === true || (d.station_type ?? d.setup.station_type) != null;
+}
+
+/** A Time Clock station signs in with a fingerprint key, so the device page
+ *  shows and forgets it there even though the station is shared. */
+export function fingerprintAtStation(d: Pick<DeviceDetail, 'fingerprint_station'>): boolean {
+  return d.fingerprint_station === true;
 }
 
 const NOT_ELIGIBLE: Record<string, string> = {

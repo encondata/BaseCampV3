@@ -5,7 +5,8 @@ import { useState } from 'react';
 
 import { forgetDeviceBiometric, getDevice, setDevicePersonal, type DeviceDetail } from '../../../lib/api';
 import {
-  SHARED_STATION_LINE, fingerprintState, fingerprintStatus, isSharedStation, personalErrorMessage,
+  SHARED_STATION_LINE, fingerprintAtStation, fingerprintState, fingerprintStatus, isSharedStation,
+  personalErrorMessage,
 } from '../../../lib/biometric';
 import {
   loginMethodLabel, registrationLabel, stationLabel, stationTypeLabel, subTypeLabel, tokenExpiryState,
@@ -39,7 +40,9 @@ const STATE_CHIP = { on: 'chip c-green', expired: 'chip c-amber', off: 'chip tag
  * is, their fingerprint status, and Choose/Change, Clear and Forget
  * fingerprint for scanning_hardware change + rank 80 (the page's `canEdit`).
  * A shared station (Label, RFID or Time Clock) can't be anyone's phone, so it
- * reads as such; a stale assignment there can still be cleared.
+ * reads as such; a stale assignment there can still be cleared. A Time Clock
+ * station with a person also shows their fingerprint and can forget it (no
+ * Change…, no Push line, no shared line).
  */
 function PersonalDevice({ detail: d, canEdit, onSaved }: {
   detail: DeviceDetail; canEdit: boolean; onSaved: (next: DeviceDetail) => void;
@@ -49,6 +52,7 @@ function PersonalDevice({ detail: d, canEdit, onSaved }: {
   const [error, setError] = useState('');
   const shared = isSharedStation(d);
   const person = d.personal_person ?? null;
+  const stationPrint = shared && person != null && fingerprintAtStation(d);
   const state = fingerprintState(d.personal_biometric);
 
   const clear = async () => {
@@ -89,10 +93,10 @@ function PersonalDevice({ detail: d, canEdit, onSaved }: {
       <dd data-testid="kiosk-personal">
         <span className="kd-personal">
           {(person || !shared) && <span>{person ? person.display_name : 'None'}</span>}
-          {person && !shared && (
+          {person && (!shared || stationPrint) && (
             <span className={STATE_CHIP[state]}>{fingerprintStatus(d.personal_biometric)}</span>
           )}
-          {shared && <span className="set-note" style={{ padding: 0 }}>{SHARED_STATION_LINE}</span>}
+          {shared && !stationPrint && <span className="set-note" style={{ padding: 0 }}>{SHARED_STATION_LINE}</span>}
           {canEdit && !shared && (
             <button type="button" className="mini-btn" disabled={busy}
                     onClick={() => { setError(''); setPicking(true); }}>
@@ -102,7 +106,7 @@ function PersonalDevice({ detail: d, canEdit, onSaved }: {
           {canEdit && person && (
             <button type="button" className="mini-btn" disabled={busy} onClick={() => void clear()}>Clear</button>
           )}
-          {canEdit && person && !shared && state !== 'off' && (
+          {canEdit && person && (!shared || stationPrint) && state !== 'off' && (
             <button type="button" className="mini-btn danger" disabled={busy}
                     onClick={() => void forget()}>Forget fingerprint</button>
           )}
