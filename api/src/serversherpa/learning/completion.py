@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.config import learning_on
 from serversherpa.db.models import Initiative, Person, WorkerCertification
 from serversherpa.learning.access import manager_ids
 from serversherpa.learning.assign import OPEN_STATUSES
@@ -54,7 +55,9 @@ async def check(db: AsyncSession, person_id: uuid.UUID, initiative_id: uuid.UUID
                 actor: uuid.UUID | None = None) -> bool:
     """Complete the scope if nothing is open in it. True when this call
     completed it; False when something is open, nothing was ever signed,
-    or it was already complete."""
+    or it was already complete, and always with Learning off."""
+    if not learning_on():
+        return False
     await lock(db, person_id, initiative_id)
     last_cert = await db.scalar(
         select(func.max(WorkerCertification.created_at))

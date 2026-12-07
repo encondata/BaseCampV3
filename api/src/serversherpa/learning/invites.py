@@ -20,6 +20,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.config import learning_on
 from serversherpa.db.models import Initiative, InitiativePerson, Person
 from serversherpa.db.ordering import natural
 from serversherpa.learning import codes, emails
@@ -102,7 +103,10 @@ async def send_markers(db: AsyncSession,
                        initiatives: list[Initiative]) -> dict[uuid.UUID, datetime | None]:
     """For the initiatives timeline: when each initiative's invites went
     out, or when its scheduled send will; None for a manual schedule that
-    hasn't sent (or no schedule). Two or three queries for any number."""
+    hasn't sent (or no schedule). Two or three queries for any number. With
+    Learning off there are no markers (an empty map: every one reads None)."""
+    if not learning_on():
+        return {}
     ids = [i.id for i in initiatives]
     schedules = {s.initiative_id: s for s in await db.scalars(
         select(LearningInviteSchedule).where(LearningInviteSchedule.initiative_id.in_(ids)))

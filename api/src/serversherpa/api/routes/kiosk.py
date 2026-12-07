@@ -65,7 +65,7 @@ from serversherpa.api.schemas import (
     SetupOptionInitiative, SetupOptionScanType, SetupOptionSite, SetupOptionsOut,
     UiPreferences,
 )
-from serversherpa.config import get_settings
+from serversherpa.config import get_settings, learning_on
 from serversherpa.db.models import (
     Asset, AssetModel, AuditLog, AuthSession, Client, Container, ContainerAsset, Device,
     DockPass, Initiative,
@@ -2685,7 +2685,9 @@ async def _learning_out(
     one), "today" being the kiosk's local day. A courtesy like the hours
     line: any failure is logged and reads as nothing outstanding, inside a
     savepoint so the status read carries on — the time clock never stops
-    on learning."""
+    on learning. None with Learning off."""
+    if not learning_on():
+        return None
     try:
         async with db.begin_nested():
             block = await learning_timeclock.status_block(
@@ -2707,8 +2709,9 @@ async def _claim_override(
     row when it is that person's, made on this kiosk, today in `tz` and not
     used by another punch; otherwise the punch still goes ahead (the time
     clock never refuses one on learning) and the id comes back to be
-    recorded as `learning_override_rejected`. Nothing named: (None, None)."""
-    if raw_id is None:
+    recorded as `learning_override_rejected`. Nothing named, or Learning
+    off: (None, None)."""
+    if raw_id is None or not learning_on():
         return None, None
     rejected = str(raw_id)[:_REJECTED_ID_MAX]
     try:

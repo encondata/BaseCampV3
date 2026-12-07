@@ -22,7 +22,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.config import get_settings
+from serversherpa.config import get_settings, learning_on
 from serversherpa.db.models import Initiative, Site
 from serversherpa.learning.assign import _end_day
 from serversherpa.learning.models import LearningCode, LearningSession
@@ -127,7 +127,10 @@ EXPIRY_FIELDS = frozenset({"scheduled_end", "real_end_at", "site_id", "destinati
 async def refresh_expiry(db: AsyncSession, initiative: Initiative) -> int:
     """Re-stamp the initiative's unrevoked codes with the expiry its dates
     give now, so moving the end day later doesn't leave codes that stop
-    early (and moving it sooner ends them sooner). Returns how many changed."""
+    early (and moving it sooner ends them sooner). Returns how many changed:
+    none with Learning off, whose codes are left as they were."""
+    if not learning_on():
+        return 0
     expires_at = await _expires_at(db, initiative.id, datetime.now(UTC))
     result = await db.execute(
         update(LearningCode)

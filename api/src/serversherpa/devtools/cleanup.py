@@ -38,6 +38,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from serversherpa.config import get_settings
 from serversherpa.db.models import (
     Attachment,
     AuthSession,
@@ -112,6 +113,9 @@ class Category:
     # (rows, stored files) a run would remove right now
     count: CountFn
     purge: PurgeFn
+    # the optional app (an SS_APPS name) the rows belong to: switched off,
+    # the category is neither listed nor run. None: always there
+    app: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +125,13 @@ class Group:
     description: str
     needs_age: bool
     categories: tuple[Category, ...] = field(default_factory=tuple)
+
+
+def live_categories(group: Group) -> tuple[Category, ...]:
+    """The group's categories, minus any whose app is switched off. Read on
+    every call, never cached: tests change SS_APPS between calls."""
+    settings = get_settings()
+    return tuple(c for c in group.categories if c.app is None or settings.app_on(c.app))
 
 
 async def cutoff_for(db: AsyncSession, older_than_days: int | None) -> datetime | None:
@@ -699,7 +710,7 @@ GROUPS: dict[str, Group] = {g.key: g for g in (
                 description="Learn site sign-ins (a worker's learning code or link) that "
                             "have expired or were ended when their code was replaced or "
                             "revoked. Sign-offs never depend on them.",
-                count=_count_learn_sessions, purge=_purge_learn_sessions),
+                count=_count_learn_sessions, purge=_purge_learn_sessions, app="learn"),
         )),
     Group(
         key="history", label="Old history",
@@ -798,7 +809,7 @@ async def preview(db: AsyncSession, older_than_days: int) -> list[dict]:
     out = []
     for group in GROUPS.values():
         categories = []
-        for category in group.categories:
+        for category in live_categories(group):
             rows, files = await category.count(db, cutoff if group.needs_age else None)
             categories.append({
                 "key": category.key, "label": category.label,
@@ -830,11 +841,12 @@ async def run(
         async with maker() as session:
             cutoff = await cutoff_for(session, days)
     chosen = set(category_keys)
-    if not chosen or not chosen <= {c.key for c in group.categories}:
+    categories = live_categories(group)
+    if not chosen or not chosen <= {c.key for c in categories}:
         raise CleanupError("unknown_category")
     results: list[CategoryResult] = []
     try:
-        for category in group.categories:
+        for category in categories:
             if category.key in chosen:
                 results.append(await category.purge(maker, cutoff))
     except Exception as exc:

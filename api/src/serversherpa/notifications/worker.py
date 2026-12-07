@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.config import get_settings
+from serversherpa.config import get_settings, learning_on
 from serversherpa.db.models import NotificationHeld
 from serversherpa.learning.scheduler import run_learning_once
 from serversherpa.mail import email_enabled
@@ -89,7 +89,10 @@ async def run_attestation_refresh(maker) -> bool:
 
 async def run_learning(maker, state: dict) -> None:
     """One learning sweep; a failure is logged once per outage, never raised
-    (each initiative's own failures are already counted inside)."""
+    (each initiative's own failures are already counted inside). Nothing
+    with Learning off."""
+    if not learning_on():
+        return
     try:
         out = await run_learning_once(maker)
         state["failed"] = False

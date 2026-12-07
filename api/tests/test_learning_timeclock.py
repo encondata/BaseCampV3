@@ -27,6 +27,7 @@ from serversherpa.learning import emails
 from serversherpa.learning import timeclock as learning_timeclock
 from serversherpa.learning.models import LearningAssignment, LearningOverride
 from serversherpa.security.passwords import hash_password
+from serversherpa.services.timeclock import site_zone
 from tests.test_kiosk_station_key import SERIAL
 from tests.test_kiosk_station_scans import _auth
 from tests.test_kiosk_timeclock_api import _just_past_midnight_zone
@@ -224,6 +225,42 @@ async def test_status_session_twin_lists_learning(client, db, seeded_user):
     r = await client.post("/kiosk/timeclock/clock-in", headers=hdrs,
                           json={"serial": SERIAL, "person_id": str(pid)})
     assert r.status_code == 200, r.text
+
+
+async def test_learning_off_time_clock_has_no_learning_block(
+        learning_off, client, db, seeded_user):
+    """With Learning off the time clock carries no learning: no block on
+    either status read for a person who owes a document, and a clock-in
+    naming an override neither claims it nor records it."""
+    device, init, key = await _timeclock_station(db)
+    pid = await _owing(db, init)
+    r = await _status(client, key, pid)
+    assert r.status_code == 200, r.text
+    assert r.json()["learning"] is None
+    hdrs = await login(client)
+    r = await client.get(f"/kiosk/timeclock/{pid}", headers=hdrs, params={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    assert r.json()["learning"] is None
+
+    # one a Learning-on clock-in would claim: this person's, this kiosk's, today's
+    admin_id, _ = await _account(db)
+    zone = await site_zone(db, device.site_id, None)
+    override = LearningOverride(
+        person_id=pid, initiative_id=init.id, site_id=device.site_id, device_id=device.id,
+        admin_person_id=admin_id, reason="signed_on_paper", scope="punch",
+        local_day=datetime.now(zone).date(), outstanding=[])
+    db.add(override)
+    await db.commit()
+    r = await client.post("/kiosk/station/timeclock/clock-in", headers=_auth(key),
+                          json={"serial": SERIAL, "person_id": str(pid),
+                                "learning_override_id": str(override.id)})
+    assert r.status_code == 200, r.text
+    [row] = await _overrides(db)
+    assert row.time_entry_id is None
+    log = await db.scalar(select(AuditLog).where(
+        AuditLog.action == "kiosk_clock_in", AuditLog.entity_id == r.json()["entry"]["id"]))
+    assert "learning_override_id" not in log.changes
+    assert "learning_override_rejected" not in log.changes
 
 
 async def test_day_override_suppresses_until_local_midnight(client, db, seeded_user):

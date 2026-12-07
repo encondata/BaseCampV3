@@ -494,6 +494,23 @@ async def test_schedule_put_validates_and_marks_the_timeline(client, db, seeded_
     assert datetime.fromisoformat(resp.json()["learning_send_at"]) == expected
 
 
+async def test_learning_off_initiatives_have_no_send_marker(
+        learning_off, client, db, seeded_user):
+    hdrs = await _manager(db, client)
+    move = await _move(db, start=_today() + timedelta(days=14))
+    db.add(LearningInviteSchedule(initiative_id=move.id, mode="scheduled",
+                                  sent_at=datetime.now(UTC) - timedelta(days=1),
+                                  late_adds=True))
+    await db.commit()
+    resp = await client.get("/initiatives", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    [item] = [i for i in resp.json() if i["id"] == str(move.id)]
+    assert item["learning_send_at"] is None
+    resp = await client.get(f"/initiatives/{move.id}", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["learning_send_at"] is None
+
+
 async def test_regenerate_revokes_old_code(client, db, seeded_user):
     start = _today() + timedelta(days=14)
     hdrs, move, [worker] = await _setup(db, client, start=start)
