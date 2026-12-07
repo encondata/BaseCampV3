@@ -1,7 +1,9 @@
 package com.serversherpa.kiosk.ui.screens.rolodex
 
 import android.provider.Settings
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 /** The Write NFC card dialog over a fake NFC reader: each step's words and buttons, and reader mode. */
 @RunWith(RobolectricTestRunner::class)
@@ -158,5 +161,39 @@ class NfcWriteDialogTest {
         compose.waitUntil(10_000) { dialogGone() }
         assertFalse(open)
         compose.waitUntilIdlingMain { !fake.reading }
+    }
+
+    /** A touch outside the dialog's window, as Android delivers one to a dialog. */
+    private fun touchOutside() {
+        compose.runOnUiThread {
+            val outside = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0)
+            ShadowDialog.getLatestDialog().dispatchTouchEvent(outside)
+            outside.recycle()
+        }
+        compose.waitForIdle()
+    }
+
+    /** The admin grips the phone with a card on its back: a stray touch outside the dialog leaves
+     *  it open (here while it waits, and with Overwrite armed). Back still closes it. */
+    @Test fun aTouchOutsideDoesNotCloseIt() {
+        val fake = FakeNfcCards(NfcState.ON)
+        show(fake)
+        compose.waitUntilIdlingMain { fake.reading }
+        touchOutside()
+        assertTrue("closed by a touch outside while waiting", open)
+        assertText(waiting)
+
+        fake.tap(FakeNfcCard(content = CardContent.Text("c-9")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("nfc-write-overwrite").performClick()
+        compose.waitForIdle()
+        assertText("Hold the same card to the phone again.")
+        touchOutside()
+        assertTrue("closed by a touch outside with Overwrite armed", open)
+        assertText("Hold the same card to the phone again.")
+
+        compose.runOnUiThread { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(10_000) { dialogGone() }
+        assertFalse(open)
     }
 }

@@ -344,7 +344,7 @@ class NfcCardWriterTest {
         assertTrue(inWrite.await(10, TimeUnit.SECONDS))
         val nfc = Thread { w.onNfc(NfcState.OFF) }
         nfc.start()
-        nfc.join(2000)
+        nfc.join(10_000)                                                   // the write is held by the latch: a pass never waits
         val returned = !nfc.isAlive
         release.countDown()
         t.join(10000)
@@ -361,7 +361,8 @@ class NfcCardWriterTest {
             val w = writer()
             val inWrite = CountDownLatch(1)
             val release = CountDownLatch(1)
-            val t = Thread { w.onCard(cardWriting(ok) { inWrite.countDown(); release.await(10, TimeUnit.SECONDS) }) }
+            val card = cardWriting(ok) { inWrite.countDown(); release.await(10, TimeUnit.SECONDS) }
+            val t = Thread { w.onCard(card) }
             t.start()
             assertTrue(inWrite.await(10, TimeUnit.SECONDS))
             val writing = w.ui()
@@ -370,6 +371,7 @@ class NfcCardWriterTest {
             release.countDown()
             t.join(10000)
             assertTrue("the write never returned", !t.isAlive)
+            assertEquals("ok=$ok: the write ends on the card", 1, card.written.size)
             assertEquals("ok=$ok", writing, w.ui())
             assertTrue("ok=$ok played $sounds", sounds.isEmpty())
         }

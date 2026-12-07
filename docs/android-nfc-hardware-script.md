@@ -8,7 +8,8 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 
 - A debug build of this branch on the Pixel. Kiosk Setup done on a test move, with the people list synced ("Sync now" or "Sync again" in Kiosk Setup). Signed in as an admin.
 - Two test workers on that move, each with a photo and a badge: worker A and worker B. Neither is clocked in.
-- Three blank NTAG213, NTAG215 or NTAG216 cards, labeled 1, 2 and 3 with a marker. A contactless bank card. Google Wallet set up on the Pixel, so a stray tap would show.
+- Three blank NTAG213, NTAG215 or NTAG216 cards, labeled 1, 2 and 3 with a marker. A contactless bank card.
+- If at hand, for step 34: a factory-blank MIFARE Ultralight EV1 or Ultralight C card that has never been written or formatted, labeled 4. These come without NDEF formatting, unlike NTAG213/215/216 cards, which come NDEF-formatted from the factory.
 - For block 3, a second phone with NFC set up as a Time Clock station for the same move, or the Pixel itself set up that way after block 2.
 - Launch the app only with the launcher's own intent: `adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.serversherpa.kiosk/.MainActivity`. Never run `adb shell monkey`: it turns the phone's auto-rotate on.
 - NFC is turned off and on by hand only, from the quick settings shade or Android's NFC settings page. Nothing on the phone is changed through adb. Never change rotation or any other system setting.
@@ -20,10 +21,10 @@ Source: the Testing section of `docs/superpowers/specs/2026-12-06-android-nfc-ti
 |---|---|---|---|---|
 | 1 | Home › Rolodex. Open worker A's page. | "Write NFC card" sits just left of "Edit" in the page header, on one line, and is enabled. No line about the badge below the header. |  | |
 | 2 | Tap "Write NFC card". | A dialog with rounded corners: "WRITE NFC CARD", then `<A>`, then "Hold a blank NFC card to the back of the phone." and "Cancel". |  | |
-| 3 | Hold card 1 to the back of the phone and keep it there. | "Writing… hold the card still." for a moment, then "Card written. Tapping it on the Time Clock now finds `<A>`." with "Done" (no "Cancel"). The app's good sound plays. No Android NFC sound, and no other app or Wallet opens. |  | |
+| 3 | Hold card 1 to the back of the phone and keep it there. | "Writing… hold the card still." may only flicker, or not show at all (the write takes a fraction of a second): not seeing it is not a fail. Then "Card written. Tapping it on the Time Clock now finds `<A>`." with "Done" (no "Cancel"). The app's good sound plays. No Android NFC sound, and no other app or Wallet opens. |  | |
 | 4 | Take card 1 away from the phone, then tap "Done". | The dialog closes; worker A's page is as it was. A card left on the phone after the dialog closes is handled by Android itself (its own sound or note, or nothing): that is expected, not a fail. |  | |
 | 5 | Tap "Write NFC card" again and hold card 1. | "This card is already `<A>`'s badge." with "Done". |  | Nothing is written: the card already holds the badge. |
-| 6 | Take card 1 away and tap "Done", then "Write NFC card" again, and hold the bank card. | "This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card." under "Hold a blank NFC card to the back of the phone.", with the not-found sound. Wallet does not open. Take the bank card away, then tap "Cancel". A card left on the phone after the dialog closes is Android's own, as in step 4: expected, not a fail. |  | |
+| 6 | Take card 1 away and tap "Done", then "Write NFC card" again, and hold the bank card. | "This kind of card can't be used. Use a blank NTAG213, NTAG215 or NTAG216 card." under "Hold a blank NFC card to the back of the phone.", with the app's not-found sound. No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. Take the bank card away, then tap "Cancel". A card left on the phone after the dialog closes is Android's own, as in step 4: expected, not a fail. |  | |
 
 ## Block 2. The Timeclock tile
 
@@ -36,8 +37,8 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 9 | Tap "Yes, that's me", then "Clock In". | Worker A is clocked in, as with a badge QR: "Do you need a new badge?" shows. Tap "My badge works", then "Done" on "You're All Set!". The tile goes Home. |  | |
 | 10 | Home › Timeclock again, then tap card 1 on Enter Your Name. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the tile a card is taken on Enter Your Name only. |
 | 11 | On "Is this you?" for worker A (tap card 1 on Enter Your Name), tap card 1 again. | Nothing changes, and no other app opens. Tap "No, search again". |  | |
-| 12 | On Enter Your Name, tap the bank card. | A red flash, the not-found sound and "We couldn't find that code.". Wallet does not open, and no payment sheet shows. |  | |
-| 13 | On Enter Your Name, tap blank card 2. | The same red flash, sound and "We couldn't find that code.". |  | |
+| 12 | On Enter Your Name, tap the bank card. | A red flash, the app's not-found sound and "We couldn't find that code.". No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. |  | |
+| 13 | On Enter Your Name, tap blank card 2. | The same red flash, sound and "We couldn't find that code.". No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. |  | |
 
 ## Block 3. A Time Clock station
 
@@ -46,8 +47,10 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 14 | On the Time Clock station, signed out and resting on Welcome, look at Welcome. | Unchanged: "Welcome!", "Scan Your QR Code" with "Scan your code with the reader", and "Enter Your Name" with "Type your name on screen". No new wording about tapping a card. |  | This branch does not change the Welcome copy. |
 | 15 | On Welcome, tap card 1. | "Is this you?" with worker A's photo and name. |  | |
 | 16 | Tap "Yes, that's me". | "Clock Out" is offered (worker A was clocked in at step 9). Clock out. After "Done" on "You're All Set!", the station is back on Welcome. |  | |
-| 17 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the not-found sound and "We couldn't find that code.". Wallet does not open. |  | |
+| 17 | On the station's Welcome, tap the bank card, then blank card 2. | Each gives the red flash, the app's not-found sound and "We couldn't find that code.". No Android NFC sound and no Android tag message (such as "No supported app for this NFC tag"); no other app opens. |  | |
 | 18 | On Welcome, tap "Enter Your Name", then tap card 1. | "Is this you?" for worker A. Tap "No, search again": back on "Enter Your Name". |  | On the station a card is taken on Welcome and on Enter Your Name only. |
+
+If the Pixel was the station: Home › Kiosk Setup › "Change setup", set it back up as a "Regular kiosk" on the test move, sync the people list ("Sync now" or "Sync again"), and sign in as an admin. A station's Home has no Rolodex, Timeclock tile or Scanning, which blocks 4 to 6 need.
 
 ## Block 4. Overwriting a card
 
@@ -83,3 +86,4 @@ The tile has no Welcome: Home › Timeclock opens straight on Enter Your Name, a
 | 31 | Rolodex › "+ New": create a test worker, then open their page. | "Write NFC card" shows but is off, with "This worker's badge isn't on this phone yet. Sync from Kiosk Setup, then try again." below the header. |  | Creates a worker on the test move. |
 | 32 | Kiosk Setup › "Sync again", then back to that worker's page. | "Write NFC card" is on and the line about the badge is gone. |  | |
 | 33 | On a phone without NFC (the MC2200): the Rolodex worker page, and the Timeclock tile. | No "Write NFC card" and no line about the badge. The Time Clock works by QR and name as before. |  | |
+| 34 | On the Pixel: Rolodex › worker A's page › "Write NFC card". Hold card 4 (the factory-blank MIFARE Ultralight EV1 or Ultralight C) and keep it there. Then take it away, tap "Done", go Home › Timeclock and tap card 4 on Enter Your Name. | "Card written. Tapping it on the Time Clock now finds `<A>`." with "Done", and the app's good sound. On the Timeclock tile: "Is this you?" for worker A. Tap "No, search again". |  | The only step that formats a card and reads it back through its pages: cards 1 to 3 come NDEF-formatted, so they never take that path. "Couldn't write the card. Hold it still against the phone and try again." here is a Fail, even if holding it again then says "This card is already `<A>`'s badge.". |

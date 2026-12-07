@@ -99,7 +99,9 @@ fun TimeclockFlowScreen(
     // A card tapped on the phone's NFC: read on the NFC thread, handed to the view model on the
     // main thread. Never onto the scan bus, so no other screen hears it. Stopping reader mode
     // doesn't wait for a callback already under way, so the hand-off runs only while this screen
-    // is still shown and resumed; a tap that arrives as it pauses or leaves is dropped.
+    // is still shown and resumed; a tap that arrives as it pauses or leaves is dropped. A card
+    // taken closes the camera sheet, as a camera scan does, so a card nobody owns shows its
+    // red flash and message rather than hiding them under the sheet.
     val context = LocalContext.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -109,13 +111,16 @@ fun TimeclockFlowScreen(
         val text = (card.content as? CardContent.Text)?.value
         mainExecutor.execute {
             val live = active.get() && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            if (live && takesInput) vm.onCard(text)
+            if (live && takesInput) {
+                camera = false
+                vm.onCard(text)
+            }
         }
     }
 
     // A full-screen dialog: it floats over the flow rather than replacing it. The sheet is a
-    // dialog, so reader mode and the scan bus still reach the flow under it: once a card or a
-    // scan moves the flow off Welcome / Enter Your Name, the sheet closes.
+    // dialog, so reader mode and the scan bus still reach the flow under it: a card taken closes
+    // it (above), and once a scan moves the flow off Welcome / Enter Your Name, the sheet closes.
     if (camera) CameraScanSheet(onScan = { container.scanBus.publish(it) }, onDismiss = { camera = false }, qrOnly = true)
     LaunchedEffect(typing) { if (!typing) camera = false }
 

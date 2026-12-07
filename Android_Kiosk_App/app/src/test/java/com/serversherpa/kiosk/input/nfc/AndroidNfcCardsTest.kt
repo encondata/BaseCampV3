@@ -27,7 +27,7 @@ import org.robolectric.annotation.Implements
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
-/** The real adapter over Robolectric's NFC: the on/off receiver, and writing a blank card. */
+/** The real adapter over Robolectric's NFC: the on/off receiver, and writing a card that is blank or NDEF-formatted. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [RealTagTechnology::class])
 class AndroidNfcCardsTest {
@@ -74,13 +74,13 @@ class AndroidNfcCardsTest {
         assertEquals(NfcState.OFF, cards.state.value)
     }
 
-    /** Taps [chip] in reader mode and returns the card the adapter made of it. */
-    private fun tap(chip: BlankNtag): NfcCard {
+    /** Taps [tag] in reader mode and returns the card the adapter made of it. */
+    private fun tap(tag: Tag): NfcCard {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val cards = AndroidNfcCards(app)
         var card: NfcCard? = null
         cards.start(activity) { card = it }
-        shadowOf(adapter()).dispatchTagDiscovered(chip.tag)
+        shadowOf(adapter()).dispatchTagDiscovered(tag)
         cards.stop(activity)
         return checkNotNull(card)
     }
@@ -91,7 +91,7 @@ class AndroidNfcCardsTest {
      *  format has to come from the pages: a blank card written well reports written. */
     @Test fun aBlankUltralightIsFormattedWrittenAndReadBackFromItsPages() {
         val chip = BlankNtag()
-        val card = tap(chip)
+        val card = tap(chip.tag)
         assertEquals(CardContent.Empty, card.content)
         assertTrue(card.writable)
         assertEquals(-1, card.capacity)
@@ -103,8 +103,114 @@ class AndroidNfcCardsTest {
 
     @Test fun aBlankUltralightWhosePagesReadBackSomethingElseIsNotWritten() {
         val chip = BlankNtag(keepsWrites = false)
-        assertFalse(tap(chip).write(badge))
+        assertFalse(tap(chip.tag).write(badge))
         assertTrue(chip.formatted)
+    }
+
+    /** A factory-blank NTAG213/215/216 comes NDEF-formatted (an empty NDEF message), so Android
+     *  finds it as Ndef: empty, writable, its NDEF size. The write and the read-back go through Ndef. */
+    @Test fun anNdefFormattedBlankIsEmptyWritableAndWrittenThroughNdef() {
+        val chip = NdefNtag()
+        val card = tap(chip.tag)
+        assertEquals(CardContent.Empty, card.content)
+        assertTrue(card.writable)
+        assertEquals(137, card.capacity)
+
+        assertTrue(card.write(badge))
+        assertEquals(listOf(badge), chip.writes)
+        assertTrue("the read-back went through Ndef", chip.reads > 0)
+    }
+
+    @Test fun anNdefCardThatReadsBackSomethingElseIsNotWritten() {
+        val chip = NdefNtag(keepsWrites = false)
+        assertFalse(tap(chip.tag).write(badge))
+        assertEquals(1, chip.writes.size)
+    }
+
+    @Test fun anNdefCardHoldingABadgeIsReadAsThatBadge() {
+        assertEquals(CardContent.Text("3f2c9a4e-5b1d-4c7a-9e2f-8d6b0a1c4e7f"), tap(NdefNtag(holding = badge).tag).content)
+    }
+
+    @Test fun aLockedNdefCardIsNotWritable() {
+        assertFalse(tap(NdefNtag(locked = true).tag).writable)
+    }
+}
+
+/**
+ * An NDEF-formatted NTAG213 (NFC-A, MifareUltralight and Ndef, as a factory-blank one is found:
+ * [holding] null is its empty NDEF message) behind a stand-in for Android's NFC service, the hidden
+ * `INfcTag`. ndefWrite keeps the message (each is recorded in [writes]) and ndefRead answers it;
+ * with [keepsWrites] false the card keeps what it held. [locked] marks it read-only.
+ */
+private class NdefNtag(
+    private val holding: NdefMessage? = null,
+    private val keepsWrites: Boolean = true,
+    locked: Boolean = false,
+) {
+    private var held: NdefMessage? = holding
+    val writes = mutableListOf<NdefMessage>()
+    var reads = 0
+        private set
+
+    private val service: Any = Proxy.newProxyInstance(INFC_TAG.classLoader, arrayOf(INFC_TAG)) { proxy, method, args ->
+        answer(proxy, method, args ?: emptyArray())
+    }
+
+    val tag: Tag = Tag::class.java
+        .getConstructor(
+            ByteArray::class.java, IntArray::class.java, Array<Bundle>::class.java,
+            Int::class.javaPrimitiveType, Long::class.javaPrimitiveType, INFC_TAG,
+        )
+        .newInstance(
+            byteArrayOf(0x04, 0x5A, 0x31, 0x22, 0x6B, 0x70, 0x11),
+            intArrayOf(NFC_A, MIFARE_ULTRALIGHT, NDEF),
+            arrayOf(
+                Bundle().apply { putShort("sak", 0); putByteArray("atqa", byteArrayOf(0x44, 0x00)) },
+                Bundle(),
+                Bundle().apply {
+                    holding?.let { putParcelable("ndefmsg", it) }
+                    putInt("ndefmaxlength", 137)
+                    putInt("ndefcardstate", if (locked) READ_ONLY else READ_WRITE)
+                    putInt("ndeftype", TYPE_2)
+                },
+            ),
+            1, 1L, service,
+        )
+
+    private fun answer(proxy: Any, method: Method, args: Array<out Any?>): Any? = when (method.name) {
+        "isTagUpToDate", "isNdef", "isPresent" -> true
+        "connect", "reconnect" -> SUCCESS
+        "ndefWrite" -> {
+            val message = args[1] as NdefMessage
+            writes += message
+            if (keepsWrites) held = message
+            SUCCESS
+        }
+        "ndefRead" -> {
+            reads++
+            held
+        }
+        "equals" -> proxy === args[0]
+        "hashCode" -> System.identityHashCode(proxy)
+        "toString" -> "NdefNtag"
+        else -> when (method.returnType) {
+            Int::class.javaPrimitiveType -> SUCCESS
+            Boolean::class.javaPrimitiveType -> false
+            else -> null
+        }
+    }
+
+    private companion object {
+        val INFC_TAG: Class<*> = Class.forName("android.nfc.INfcTag")
+        const val SUCCESS = 0
+
+        // TagTechnology's codes and Ndef's extras (hidden).
+        const val NFC_A = 1
+        const val NDEF = 6
+        const val MIFARE_ULTRALIGHT = 9
+        const val READ_ONLY = 1
+        const val READ_WRITE = 2
+        const val TYPE_2 = 2
     }
 }
 

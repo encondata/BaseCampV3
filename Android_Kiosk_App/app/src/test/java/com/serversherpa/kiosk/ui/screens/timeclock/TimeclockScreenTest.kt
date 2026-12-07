@@ -28,6 +28,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -98,6 +99,10 @@ class TimeclockScreenTest {
         compose.onNodeWithTag("tc-back").performClick()
         compose.waitUntil(5_000) { count("home page") > 0 }
         assertEquals(Routes.HOME, nav.currentDestination?.route)
+        // Leaving the tile releases reader mode (the route's lifecycle is its back-stack entry's).
+        compose.waitForIdle()
+        assertFalse("reader mode is off once the tile has gone Home", nfc.reading)
+        assertEquals(1, nfc.stops)
     }
 
     private fun count(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().size

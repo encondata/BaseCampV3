@@ -66,7 +66,9 @@ internal fun NfcWriteDialog(workerName: String, badgeUid: String, onDismiss: () 
     }
     val ui by writer.state.collectAsStateWithLifecycle()
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // The admin grips the phone with a card on its back, so a stray touch outside the dialog
+    // doesn't close it (and lose "Card written" or an armed Overwrite). Cancel, Done and Back do.
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
         Column(
             Modifier.fillMaxWidth().padding(16.dp).background(c.paper, RoundedCornerShape(16.dp)).padding(16.dp).testTag("nfc-write-dialog"),
         ) {

@@ -375,6 +375,20 @@ class TimeclockFlowScreenTest {
         compose.onNodeWithText("Torch off").assertDoesNotExist()            // and gone
     }
 
+    /** A card nobody owns tapped under the camera sheet closes it, as a camera scan of a
+     *  stranger's QR does, so the red flash and the message show rather than hiding under it. */
+    @Test fun aCardNobodyOwnsTappedUnderTheCameraClosesItAndSaysSo() {
+        val fake = FakeNfcCards(NfcState.ON)
+        val r = rig(nfc = fake, camera = true)
+        compose.onNodeWithContentDescription("Scan with the camera").performClick()
+        compose.onNodeWithText("Torch off").assertExists()                  // the sheet is up
+        fake.tap(FakeNfcCard(content = CardContent.Empty))
+        afterTap()
+        compose.onNodeWithText("Torch off").assertDoesNotExist()            // gone
+        compose.onNodeWithText("We couldn't find that code.").assertIsDisplayed()
+        assertEquals(TcStep.NAME, r.vm.state.value.step)
+    }
+
     /** The tap's callback runs on the NFC binder thread; the view model hears it only once the
      *  main thread runs the hand-off. */
     @Test fun aTapOnTheNfcThreadReachesTheViewModelOnTheMainThread() {
@@ -382,6 +396,7 @@ class TimeclockFlowScreenTest {
         val r = rig(nfc = fake)
         thread { fake.tap(FakeNfcCard(content = CardContent.Text("B-UID-1"))) }.join()
         assertEquals(TcStep.NAME, r.vm.state.value.step)                   // not yet: still queued
+        assertFalse("the view model heard the tap on the NFC thread", r.vm.state.value.looking)
         afterTap()
         assertEquals(TcStep.CONFIRM, r.vm.state.value.step)
     }
