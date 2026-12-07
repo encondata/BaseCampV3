@@ -46,7 +46,7 @@ import com.serversherpa.kiosk.ui.theme.LocalKioskColors
  * taps it isn't waiting for): dropping it mid-dialog would let Android hand a card still on the
  * phone to another app. NFC turned off offers Android's own NFC settings: the app never turns NFC
  * on itself. The writer is closed when the dialog closes, so a card the NFC thread hands in late,
- * or a write still under way, changes nothing and plays nothing. Each card and each button press
+ * or a write still under way, changes nothing and plays nothing. Each card, button press and Back
  * counts as activity for a signed-in Time Clock station ([LocalStationActivity]): the dialog is its
  * own window, so the root never sees a touch on it, and its cards never reach the scan bus.
  */
@@ -61,16 +61,18 @@ internal fun NfcWriteDialog(workerName: String, badgeUid: String, owners: Map<St
     DisposableEffect(writer) { onDispose { writer.close() } }
     // Cards come on the NFC thread, straight to the writer: it is thread-safe and does the blocking
     // write itself. The card's activity goes to the main thread, since its callers may write state.
+    // The activity is posted before the write, which blocks: a card tapped just before the return
+    // must count while its "Card written" is still to come.
     NfcReaderEffect(container.nfc) {
-        writer.onCard(it)
         mainExecutor.execute { activity() }
+        writer.onCard(it)
     }
     LaunchedEffect(writer) { container.nfc.state.collect { writer.onNfc(it) } }
     val ui by writer.state.collectAsStateWithLifecycle()
 
     // The admin grips the phone with a card on its back, so a stray touch outside the dialog
     // doesn't close it (and lose "Card written" or an armed Overwrite). Cancel, Done and Back do.
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { activity(); onDismiss() }, properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
         Column(
             Modifier.fillMaxWidth().padding(16.dp).background(c.paper, RoundedCornerShape(16.dp)).padding(16.dp).testTag("nfc-write-dialog"),
         ) {

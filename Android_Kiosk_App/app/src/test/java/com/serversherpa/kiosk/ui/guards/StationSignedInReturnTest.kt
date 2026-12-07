@@ -2,6 +2,8 @@ package com.serversherpa.kiosk.ui.guards
 
 import android.util.Log
 import android.view.KeyEvent
+import androidx.activity.ComponentDialog
+import org.robolectric.shadows.ShadowDialog
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -395,6 +397,18 @@ class StationSignedInReturnTest {
         openWriteNfcCard(nfc)
         restartsTheCount {
             compose.onNode(hasText("Cancel") and hasAnyAncestor(hasTestTag("nfc-write-dialog"))).performClick()
+            waitForGone("nfc-write-dialog")
+        }
+    }
+
+    /** Back closes the dialog from its own window, which MainActivity never sees: it counts. */
+    @Test fun backInTheWriteNfcCardDialogRestartsTheCount() {
+        val nfc = FakeNfcCards(NfcState.ON)
+        kiosk(nfc = nfc)
+        waitForHome()
+        openWriteNfcCard(nfc)
+        restartsTheCount {
+            compose.runOnUiThread { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
             waitForGone("nfc-write-dialog")
         }
     }

@@ -34,7 +34,7 @@ const val STATION_SIGNED_IN_RETURN_MS = 300_000L
  * While someone is signed in on a Time Clock station, [STATION_SIGNED_IN_RETURN_MS] with no
  * touch ([lastTouch]), no key or typed text (the container's `lastInput`: MainActivity notes every
  * key, focused or not; text fields note each change through [LocalStationActivity], and the Write
- * NFC card dialog each card and button press), no scan and no RFID burst signs them out and leaves
+ * NFC card dialog each card, button press and Back), no scan and no RFID burst signs them out and leaves
  * the station on Welcome, as the Time Clock tile does. Nothing is shown first. Other touches
  * inside a pop-up window aren't seen, as with the display's idle timer. Signed out, or on any
  * other kiosk, it does nothing ([StationIdleReturn] covers a signed-out station's pages).
