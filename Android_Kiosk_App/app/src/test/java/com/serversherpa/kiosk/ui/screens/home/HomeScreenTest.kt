@@ -140,6 +140,9 @@ class HomeScreenTest {
         }
         compose.setContent { CompositionLocalProvider(LocalAppContainer provides c) { KioskTheme { HomeScreen(rememberNavController()) } } }
         waitForStationHome()
+        // The setup state is its own read: the failed line on Asset Lookup shows it has landed, so
+        // the checks below see the failed setup, not the incomplete one the screen starts with.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Kiosk setup failed — open Kiosk Setup.").fetchSemanticsNodes().isNotEmpty() }
         for (tag in listOf("tile-SCAN", "tile-ENROLL", "tile-LABELS")) {
             compose.onNodeWithTag(tag).assertIsNotEnabled().assert(hasText(STATION_SCAN_LINE)).assert(!hasText("Kiosk setup failed — open Kiosk Setup."))
         }
