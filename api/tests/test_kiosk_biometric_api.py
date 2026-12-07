@@ -40,6 +40,7 @@ from serversherpa.services import biometric
 from serversherpa.services.auth import hash_refresh_token
 from serversherpa.services.password_policy import PasswordPolicy
 from tests.test_kiosk_pairing_api import _create, _poll
+from tests.test_kiosk_setup_api import _seed_scan_types, _seed_sites
 from tests.test_sites_api import login
 from tests.test_status_values_write import PW, _make
 from tests.test_system_admin_api import _admin
@@ -597,6 +598,49 @@ async def test_a_timeclock_station_enrolls_its_person(client, db, seeded_user, a
     assert new_key_id != old_key_id
     r = await _challenge_and_sign_in(client, attest.keys[-1])
     assert r.status_code == 200, r.text
+
+
+async def test_a_timeclock_station_enroll_rechecks_a_changed_station(client, db, seeded_user, attest):
+    """A nonce from a Time Clock station, then a Kiosk Setup before enroll: enroll re-reads the
+    station under its row lock, both ways."""
+    hdrs, _ = await _worker_on_phone(db, client)
+    db.expire_all()
+    await db.execute(update(Device).where(Device.serial == SERIAL)
+                     .values(station_type="timeclock", station_key_hash="ab" * 32))
+    await db.commit()
+    r = await _enroll_challenge(client, hdrs)
+    assert r.status_code == 200, r.text
+    nonce = r.json()["nonce"]
+    db.expire_all()                             # now a Label station
+    await db.execute(update(Device).where(Device.serial == SERIAL).values(station_type="label"))
+    await db.commit()
+    r = await _enroll(client, hdrs, nonce=nonce)
+    assert r.status_code == 403 and _code(r) == "not_personal_device"
+    assert attest.calls == []
+    db.expire_all()                             # a Time Clock station again
+    await db.execute(update(Device).where(Device.serial == SERIAL).values(station_type="timeclock"))
+    await db.commit()
+    r = await _enroll_challenge(client, hdrs)
+    assert r.status_code == 200, r.text
+    nonce2 = r.json()["nonce"]
+    # set up as a regular kiosk: the type cleared and the station key revoked
+    origin, _ = await _seed_sites(db)
+    active, *_ = await _seed_scan_types(db)
+    move = Initiative(name="Bio Setup Move", initiative_type="move", status="planned",
+                      origin_site_id=origin.id)
+    db.add(move)
+    await db.flush()
+    body = {"serial": SERIAL, "initiative_id": str(move.id), "site_id": str(origin.id),
+            "scan_status": active.key, "station_type": None}
+    await db.commit()
+    r = await client.post("/kiosk/setup", headers=hdrs, json=body)
+    assert r.status_code == 200, r.text
+    db.expire_all()
+    device = await db.scalar(select(Device).where(Device.serial == SERIAL))
+    assert device.station_type is None and device.station_key_hash is None
+    r = await _enroll(client, hdrs, nonce=nonce2)
+    assert r.status_code == 200, r.text
+    assert len(attest.calls) == 1
 
 
 @pytest.mark.parametrize("assigned", ["alice", None], ids=["someone_else", "nobody"])
