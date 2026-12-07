@@ -49,9 +49,13 @@ vi.mock('../lib/api', () => ({
   onSystemStatusRefresh: vi.fn(() => () => {}),
 }));
 
+type Apps = { wiki: boolean; kiosk: boolean; learn: boolean };
+const sys = vi.hoisted(() => ({
+  apps: { wiki: true, kiosk: true, learn: true } as Apps | undefined,
+}));
 vi.mock('../lib/systemStatusContext', () => ({
   useSystemStatus: () => ({
-    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null },
+    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null, apps: sys.apps },
     refresh: vi.fn(),
   }),
 }));
@@ -65,6 +69,7 @@ beforeEach(() => {
   }));
   auth.can = () => true;
   auth.global = true;
+  sys.apps = { wiki: true, kiosk: true, learn: true };
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -90,6 +95,7 @@ it('sits right after People with the five items in order', () => {
   ]);
   expect(section().items[0].end).toBe(true);
   expect(section().items.every((i) => i.resource === 'learning')).toBe(true);
+  expect(section().items.every((i) => i.app === 'learn')).toBe(true);
 });
 
 const learningAdmin = (resource: string) => resource === 'learning';
@@ -130,4 +136,29 @@ it('omits it for a worker', () => {
   auth.global = false;
   renderAt('/');
   expect(screen.queryByText('Learning')).toBeNull();
+});
+
+const learningLabels = ['Dashboard', 'Library', 'Packets', 'Assignment rules', 'Settings'];
+
+it('renders all five items when the environment runs Learning', () => {
+  auth.can = learningAdmin;
+  renderAt('/learning');
+  expect(screen.getByText('Learning')).toBeTruthy();
+  for (const label of learningLabels) {
+    expect(screen.getByRole('link', { name: label })).toBeTruthy();
+  }
+});
+
+it.each([
+  ['Learning is off', { wiki: true, kiosk: true, learn: false }],
+  ['the status names no apps', undefined],
+])('shows no Learning section or item when %s', (_case, apps) => {
+  sys.apps = apps;
+  auth.can = learningAdmin;
+  renderAt('/learning');
+  expect(screen.queryByText('Learning')).toBeNull();
+  for (const label of learningLabels) {
+    expect(screen.queryByRole('link', { name: label })).toBeNull();
+  }
+  expect(document.querySelector('a[href^="/learning"]')).toBeNull();
 });

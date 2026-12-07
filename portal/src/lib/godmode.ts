@@ -3,6 +3,7 @@
  *  permission on every request regardless of what the nav chooses to show. */
 
 import { canManageLearning, type Action } from './access';
+import type { PortalApp } from './systemStatus';
 
 export interface GodGatedItem {
   resource: string;
@@ -14,7 +15,7 @@ export interface GodGatedItem {
   minRank?: number;
   globalOnly?: boolean;
   /** A link to an optional app: hidden while the environment runs it off. */
-  app?: 'wiki' | 'kiosk' | 'devices';
+  app?: PortalApp;
 }
 
 export function isNavItemVisible(
@@ -23,7 +24,7 @@ export function isNavItemVisible(
   godMode: boolean,
   maxRank: number,
   isGlobal: boolean,
-  appOn: (app: 'wiki' | 'kiosk' | 'devices') => boolean = () => true,
+  appOn: (app: PortalApp) => boolean = () => true,
 ): boolean {
   if (item.app && !appOn(item.app)) return false;
   if (item.globalOnly && !isGlobal) return false;

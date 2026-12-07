@@ -99,6 +99,16 @@ vi.mock('../lib/api', async (importActual) => ({
   ...api,
 }));
 
+type Apps = { wiki: boolean; kiosk: boolean; learn: boolean };
+const sys = vi.hoisted(() => ({ apps: { wiki: true, kiosk: true, learn: true } as Apps | undefined }));
+vi.mock('../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({
+    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null, apps: sys.apps },
+    loaded: true,
+    refresh: vi.fn(),
+  }),
+}));
+
 // the Learning tab's own calls (its behavior is covered by InitiativeLearningTab.test.tsx)
 const learning = vi.hoisted(() => ({
   getInitiativeLearning: vi.fn(),
@@ -196,6 +206,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();   // jsdom has none; the Watch modal's ComboBox scrolls its active option
   auth.can = () => true;
   auth.maxRank = 0;
+  sys.apps = { wiki: true, kiosk: true, learn: true };
   prefs.list_view = 'expanded';
   prefs.list_prefs = {};
   api.getInitiative.mockResolvedValue(INITIATIVE);
@@ -339,6 +350,16 @@ it('tabs: ?tab= deep-links to a tab, and the Learning tab renders the learning p
 it('tabs: Learning is offered only to Learning managers', async () => {
   // workers:view and initiatives:view alone read nothing the Learning API allows
   auth.can = (resource: string) => resource !== 'learning' && resource !== 'wiki';
+  renderPage('learning');
+  await screen.findByRole('tab', { name: 'Overview' });
+  expect(screen.queryByRole('tab', { name: 'Learning' })).toBeNull();
+  // a deep link falls back to Overview
+  expect(screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true');
+  expect(learning.getInitiativeLearning).not.toHaveBeenCalled();
+});
+
+it('tabs: no Learning tab when the environment runs Learning off, even for a manager', async () => {
+  sys.apps = { wiki: true, kiosk: true, learn: false };
   renderPage('learning');
   await screen.findByRole('tab', { name: 'Overview' });
   expect(screen.queryByRole('tab', { name: 'Learning' })).toBeNull();

@@ -179,22 +179,22 @@ export default function App() {
                 <Route path="/people/external" element={<ProtectedRoute resource="users"><External /></ProtectedRoute>} />
                 <Route path="/people/time" element={<ProtectedRoute resource="dashboard"><TimeManagement /></ProtectedRoute>} />
                 <Route path="/learning" element={
-                  <ProtectedRoute learningManager><LearningDashboard /></ProtectedRoute>
+                  <ProtectedRoute app="learn" learningManager><LearningDashboard /></ProtectedRoute>
                 } />
                 <Route path="/learning/library" element={
-                  <ProtectedRoute learningManager><LearningLibrary /></ProtectedRoute>
+                  <ProtectedRoute app="learn" learningManager><LearningLibrary /></ProtectedRoute>
                 } />
                 <Route path="/learning/library/:documentId" element={
-                  <ProtectedRoute learningManager><LearningDocument /></ProtectedRoute>
+                  <ProtectedRoute app="learn" learningManager><LearningDocument /></ProtectedRoute>
                 } />
                 <Route path="/learning/packets" element={
-                  <ProtectedRoute learningManager><LearningPackets /></ProtectedRoute>
+                  <ProtectedRoute app="learn" learningManager><LearningPackets /></ProtectedRoute>
                 } />
                 <Route path="/learning/rules" element={
-                  <ProtectedRoute learningManager><LearningRules /></ProtectedRoute>
+                  <ProtectedRoute app="learn" learningManager><LearningRules /></ProtectedRoute>
                 } />
                 <Route path="/learning/settings" element={
-                  <ProtectedRoute learningManager><LearningSettings /></ProtectedRoute>
+                  <ProtectedRoute app="learn" learningManager><LearningSettings /></ProtectedRoute>
                 } />
                 <Route path="/stakeholders/clients" element={<ProtectedRoute resource="clients"><Clients /></ProtectedRoute>} />
                 <Route path="/stakeholders/clients/:id" element={

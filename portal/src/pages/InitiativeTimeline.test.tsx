@@ -27,6 +27,16 @@ vi.mock('../auth/AuthContext', () => ({
   useAuth: () => ({ can: () => true }),
 }));
 
+type Apps = { wiki: boolean; kiosk: boolean; learn: boolean };
+const sys = vi.hoisted(() => ({ apps: { wiki: true, kiosk: true, learn: true } as Apps | undefined }));
+vi.mock('../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({
+    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null, apps: sys.apps },
+    loaded: true,
+    refresh: vi.fn(),
+  }),
+}));
+
 const api = vi.hoisted(() => ({
   listInitiatives: vi.fn(),
   listInitiativeStatuses: vi.fn(),
@@ -94,6 +104,7 @@ beforeEach(() => {
   localStorage.clear(); // view/scale/type/status persist across renders — not across tests
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.setSystemTime(new Date(2026, 8, 8)); // Sep 8 2026
+  sys.apps = { wiki: true, kiosk: true, learn: true };
   api.listInitiativeStatuses.mockResolvedValue(STATUSES);
 });
 
@@ -792,6 +803,13 @@ it('words the marker as sent once the send time has passed', async () => {
   await renderPage([initiative({ learning_send_at: '2026-09-07T14:00:00Z' })]);
   expect(document.querySelector('.itl-learning-mark')?.getAttribute('title'))
     .toMatch(/^Learning invites sent /);
+});
+
+it('draws no marker when the environment runs Learning off, even with a learning send', async () => {
+  sys.apps = { wiki: true, kiosk: true, learn: false };
+  await renderPage([initiative({ learning_send_at: '2026-09-09T14:00:00Z' })]);
+  expect(screen.getByText('Denver DC migration', { selector: 'b' })).toBeTruthy();
+  expect(document.querySelector('.itl-learning-mark')).toBeNull();
 });
 
 it('draws no marker without a learning send, or when it falls outside the range', async () => {

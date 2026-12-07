@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 
 import { isNavItemVisible } from '../lib/godmode';
 import { DEFAULT_SYSTEM_STATUS, appOn } from '../lib/systemStatus';
+import type { PortalApp } from '../lib/systemStatus';
 import { NAV_SECTIONS } from './navSections';
 
 const apps = NAV_SECTIONS.find((s) => s.label === 'Apps')!.items;
@@ -33,14 +34,16 @@ it('the Devices link hides when its app is off or app_distribution view is missi
 
 it('an app that is off hides its link; unknown counts as on', () => {
   const off = { ...DEFAULT_SYSTEM_STATUS, apps: { wiki: false, kiosk: true, learn: true } };
-  const on = (a: 'wiki' | 'kiosk' | 'devices') => appOn(off, a);
+  const on = (a: PortalApp) => appOn(off, a);
   expect(isNavItemVisible(item('Wiki'), can, false, 100, true, on)).toBe(false);
   expect(isNavItemVisible(item('Kiosk'), can, false, 100, true, on)).toBe(true);
   expect(isNavItemVisible(item('Wiki'), can, false, 100, true, (a) => appOn(DEFAULT_SYSTEM_STATUS, a))).toBe(true);
   expect(isNavItemVisible(item('Wiki'), can, false, 100, true)).toBe(true);
 });
 
-it('appOn: only an explicit false is off', () => {
-  expect(appOn(DEFAULT_SYSTEM_STATUS, 'learn')).toBe(true);
+it('appOn: only an explicit false is off, except Learning, which needs an explicit true', () => {
+  expect(appOn(DEFAULT_SYSTEM_STATUS, 'learn')).toBe(false);
+  expect(appOn({ ...DEFAULT_SYSTEM_STATUS, apps: { wiki: true, kiosk: true, learn: true } }, 'learn')).toBe(true);
+  expect(appOn(DEFAULT_SYSTEM_STATUS, 'wiki')).toBe(true);
   expect(appOn({ ...DEFAULT_SYSTEM_STATUS, apps: { wiki: true, kiosk: false, learn: false } }, 'kiosk')).toBe(false);
 });

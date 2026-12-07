@@ -93,6 +93,7 @@ import {
 import { VirtualRows } from '../lib/virtualRows';
 import { naturalCompare } from '../lib/sites';
 import { formatMinutes } from '../lib/timeFormat';
+import { useLearningShown } from '../lib/useLearningShown';
 import { assetWatchName } from '../lib/watches';
 import StatusHover from '../components/StatusHover';
 import { useToast } from '../lib/notificationsContext';
@@ -111,7 +112,8 @@ const dateOnly = (iso: string | null) => (iso ? iso.slice(0, 10) : null);
  *  with project_plans:view. Learning is offered only to
  *  Learning managers: every call behind it is a manager call (the roster
  *  and summary refuse anyone else), so there is nothing a plain
- *  workers:view holder could read there. Edit (the initiative's fields,
+ *  workers:view holder could read there, and only where the environment
+ *  runs Learning (useLearningShown). Edit (the initiative's fields,
  *  Save and Archive) is offered only with initiatives:change. */
 const DETAIL_TABS = [
   { key: 'overview', label: 'Overview' },
@@ -329,8 +331,9 @@ export default function InitiativeDetail() {
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const canSeeLearning = useLearningAccess()('view');
+  const learningShown = useLearningShown();
   const canSeePlan = can('project_plans', 'view');
-  const tabs = DETAIL_TABS.filter((t) => (t.key !== 'learning' || canSeeLearning)
+  const tabs = DETAIL_TABS.filter((t) => (t.key !== 'learning' || (canSeeLearning && learningShown))
     && (t.key !== 'plan' || canSeePlan) && (t.key !== 'edit' || canChange));
   const tab: DetailTab = tabs.some((t) => t.key === tabParam)
     ? tabParam as DetailTab : 'overview';

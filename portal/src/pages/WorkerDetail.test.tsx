@@ -18,6 +18,17 @@ vi.mock('../auth/AuthContext', () => ({
   }),
 }));
 
+type Apps = { wiki: boolean; kiosk: boolean; learn: boolean };
+const sys = vi.hoisted(() => ({ apps: { wiki: true, kiosk: true, learn: true } as Apps | undefined }));
+vi.mock('../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({
+    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null,
+              email_enabled: false, apps: sys.apps },
+    loaded: true,
+    refresh: vi.fn(),
+  }),
+}));
+
 const workers = vi.hoisted(() => ({ getWorker: vi.fn() }));
 vi.mock('../lib/workers', async (importActual) => ({
   ...(await importActual<typeof import('../lib/workers')>()), ...workers,
@@ -63,6 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   auth.perms = new Set(['workers:view', 'workers:change', 'users:add']);
   auth.global = true;
+  sys.apps = { wiki: true, kiosk: true, learn: true };
   workers.getWorker.mockResolvedValue(WORKER);
 });
 afterEach(cleanup);
@@ -132,6 +144,16 @@ it('hides Print QR when the API withholds the badge uid', async () => {
 it('shows the Learning history panel for the worker', async () => {
   renderPage();
   expect((await screen.findByTestId('learning-history')).textContent).toBe('w1:Wes Worker');
+});
+
+it.each([
+  ['Learning is off', { wiki: true, kiosk: true, learn: false }],
+  ['the status names no apps', undefined],
+])('shows no Learning history panel when %s', async (_case, apps) => {
+  sys.apps = apps;
+  renderPage();
+  await screen.findByRole('heading', { level: 1, name: /Wes Worker/ });
+  expect(screen.queryByTestId('learning-history')).toBeNull();
 });
 
 it('shows no import provenance, even for an imported worker', async () => {

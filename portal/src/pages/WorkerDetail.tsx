@@ -27,6 +27,7 @@ import {
 import { statusChip as chip } from '../lib/chips';
 import { longDate } from '../lib/format';
 import { formatMinutes } from '../lib/timeFormat';
+import { useLearningShown } from '../lib/useLearningShown';
 import {
   getWorker, WORKER_BLACKLIST,
   type WorkerDetailItem, type WorkerLevelDef,
@@ -74,6 +75,7 @@ export default function WorkerDetailPage() {
   // server's _require_global), same as granting from People › External.
   const canGiveLogin = can('users', 'add') && scope?.global === true;
   const [grantOpen, setGrantOpen] = useState(false);
+  const learningShown = useLearningShown();
 
   const [worker, setWorker] = useState<WorkerDetailItem | null>(null);
   const [entries, setEntries] = useState<TimeEntryItem[] | null>(null);
@@ -360,7 +362,9 @@ export default function WorkerDetailPage() {
             </div>
           </div>
 
-          <LearningHistoryPanel personId={worker.person_id} personName={worker.display_name} />
+          {learningShown && (
+            <LearningHistoryPanel personId={worker.person_id} personName={worker.display_name} />
+          )}
 
           <div className="panel">
             <div className="panel-head">

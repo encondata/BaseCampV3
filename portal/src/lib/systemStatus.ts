@@ -25,10 +25,18 @@ export const DEFAULT_SYSTEM_STATUS: SystemStatus = {
 
 export type PortalApp = 'wiki' | 'kiosk' | 'learn' | 'devices';
 
+/** Whether the environment runs Learning. Fails closed: only an explicit
+ *  true is on, so Learning stays hidden until the status loads, and from an
+ *  older API that doesn't report apps. */
+export function learningOn(status: SystemStatus): boolean {
+  return status.apps?.learn === true;
+}
+
 /** Whether an optional app runs. Only an explicit false is off: until the
  *  status loads (or from an older API) every app counts as on, so links
- *  never vanish and come back. */
+ *  never vanish and come back. Learning is the exception (learningOn). */
 export function appOn(status: SystemStatus, app: PortalApp): boolean {
+  if (app === 'learn') return learningOn(status);
   return status.apps?.[app] !== false;
 }
 

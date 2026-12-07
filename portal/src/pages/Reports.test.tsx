@@ -17,7 +17,8 @@ vi.mock('../auth/AuthContext', () => ({
   }),
 }));
 vi.mock('../lib/systemStatusContext', () => ({
-  useSystemStatus: () => ({ status: { read_only: false, read_only_message: '', workers_paused: false, banner: null }, refresh: vi.fn() }),
+  useSystemStatus: () => ({ status: { read_only: false, read_only_message: '', workers_paused: false, banner: null,
+                                      apps: { wiki: true, kiosk: true, learn: true } }, refresh: vi.fn() }),
 }));
 const api = vi.hoisted(() => ({
   listReportDefinitions: vi.fn(), cloneReportDefinition: vi.fn(), updateReportDefinition: vi.fn(),
