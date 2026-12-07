@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  LEARN_NEEDS_WIKI, OPTIONAL_APPS, appsOn, appsProblem, formOfEnv, mailBody, mailProblem, parseDigests, switchApp,
-  type AppsMailForm,
+  LEARNING_LOCKED, LEARN_HINT, LEARN_LOCKED_NOTE, LEARN_NEEDS_WIKI, OPTIONAL_APPS, appsOn, appsProblem, formOfEnv,
+  mailBody, mailProblem, parseDigests, switchApp, type AppsMailForm,
 } from './appRules';
 
 const base: AppsMailForm = {
@@ -25,6 +25,20 @@ describe('apps', () => {
     expect(appsProblem({ ...base, apps: { ...base.apps, mailpit: false } }))
       .toBe('Mail goes to Mailpit unless SMTP is set up: turn Mailpit on, or choose SMTP.');
     expect(appsProblem(base)).toBe('');
+  });
+  it('once a deploy has started Learning, neither Learning nor the wiki can be off', () => {
+    expect(appsProblem({ ...base, apps: { ...base.apps, learn: false } }, true)).toBe(LEARNING_LOCKED);
+    expect(appsProblem({ ...base, apps: { ...base.apps, wiki: false, learn: false } }, true)).toBe(LEARNING_LOCKED);
+    expect(appsProblem({ ...base, apps: { ...base.apps, learn: false } }, false)).toBe('');
+    expect(appsProblem(base, true)).toBe('');
+  });
+  it("Learning's copy is fixed", () => {
+    expect(LEARN_NEEDS_WIKI).toBe('Learning needs the wiki: turn the wiki on, or turn Learning off.');
+    expect(LEARN_HINT).toBe("Learning covers the portal's Learning pages, the learner site, Learning emails and the kiosk's "
+      + "training step. It can be turned on later, but once a deploy starts it, it stays on.");
+    expect(LEARN_LOCKED_NOTE).toBe('Learning has been deployed here, so it stays on, and so does the wiki it needs.');
+    expect(LEARNING_LOCKED)
+      .toBe("Learning has been deployed on this environment, so it can't be turned off, and neither can the wiki.");
   });
 });
 

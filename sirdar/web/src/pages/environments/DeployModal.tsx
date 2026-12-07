@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAuth } from '@portal/auth/AuthContext';
 import ComboBox from '@portal/components/ComboBox';
 
+import { Toggle } from '../../components/AppsMail';
 import { useHostKeyTrust } from '../../components/useHostKeyTrust';
 import { arrowNav } from '../../lib/arrowNav';
 import { refProblem } from '../../lib/envRules';
@@ -20,8 +21,14 @@ import {
 
 type Mode = 'update' | 'reset';
 type Field = 'ref' | 'confirm' | 'snapshot' | 'form';
-/** vmSnapshot: null for an environment that doesn't choose (SSH, or a VM never deployed). */
-type Attempt = { mode: Mode; ref: string; confirm: string; snapshotId: string; vmSnapshot: boolean | null };
+/** vmSnapshot: null for an environment that doesn't choose (SSH, or a VM never deployed).
+ *  seedContent: the Update that turns Learning on, with Seed starter content ticked. */
+type Attempt = {
+  mode: Mode; ref: string; confirm: string; snapshotId: string; vmSnapshot: boolean | null; seedContent: boolean;
+};
+const SEED_HINT = 'Learning is new on this environment. Seeding loads Learning\'s sample documents and an "Everyone" rule '
+  + 'that gives the sample training to everyone added to an initiative from now on. It also reloads the label '
+  + "builder's stock fonts and templates, putting back any that were deleted.";
 const VM_SNAPSHOT: ['on' | 'off', string][] = [['on', 'On'], ['off', 'Off']];
 const MODES: [Mode, string, string][] = [
   ['update', 'Update', 'Keeps the data. Once the environment has been deployed, a database dump is taken first.'],
@@ -53,6 +60,8 @@ export default function DeployModal({ env, onStarted, onClose }: {
   // A deployed single-server VM environment snapshots its VM in step 0 unless turned off.
   const choosesVmSnapshot = onVmHost(env) && !bluegreen && env.current_sha !== null;
   const [vmSnapshot, setVmSnapshot] = useState<'on' | 'off'>('on');
+  // Off by default: the seed's "Everyone" rule reaches every initiative add from then on.
+  const [seedContent, setSeedContent] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -115,6 +124,9 @@ export default function DeployModal({ env, onStarted, onClose }: {
   const firstDeploy = env.current_sha === null
     && (!slotted || (env.active_slot === null && !(env.do?.slots ?? env.lan_slots ?? []).some((s) => s.sha)));
   const seeded = mode === 'update' && firstDeploy ? env.seed_snapshot : null;
+  // The Update that turns Learning on may seed starter content (the API's _seed_requested): learn runs, no deploy
+  // has started it yet, and no snapshot is restored.
+  const offersSeed = mode === 'update' && env.apps.includes('learn') && !env.learning_locked_at && !seeded;
 
   // Replays exactly the attempt that hit the host-key prompt, whatever the form says now.
   const run = async (attempt: Attempt) => {
@@ -128,7 +140,7 @@ export default function DeployModal({ env, onStarted, onClose }: {
       onStarted(await startDeployment(env.name, attempt.mode === 'reset'
         ? { mode: attempt.mode, git_ref: attempt.ref, confirm_name: attempt.confirm,
             ...(attempt.snapshotId ? { snapshot_id: attempt.snapshotId } : {}), ...vm }
-        : { mode: attempt.mode, git_ref: attempt.ref, ...vm }));
+        : { mode: attempt.mode, git_ref: attempt.ref, ...(attempt.seedContent ? { seed_content: true } : {}), ...vm }));
     } catch (err) {
       refocus.current = true;
       if (!hostKey.handle(err, env.target, attempt)) {
@@ -150,7 +162,7 @@ export default function DeployModal({ env, onStarted, onClose }: {
     if (restoring && !snapshotId) { setErrors({ snapshot: 'Choose a snapshot.' }); return; }
     if (reset && confirm !== env.name) { setErrors({ confirm: `Type ${env.name} to confirm.` }); return; }
     void run({ mode, ref: ref.trim(), confirm, snapshotId: restoring ? snapshotId : '',
-               vmSnapshot: choosesVmSnapshot ? vmSnapshot === 'on' : null });
+               vmSnapshot: choosesVmSnapshot ? vmSnapshot === 'on' : null, seedContent: offersSeed && seedContent });
   };
 
   return (
@@ -227,6 +239,12 @@ export default function DeployModal({ env, onStarted, onClose }: {
                     This first deploy restores the snapshot <b>{seeded.name}</b>: its database, files and sign-in keys.
                   </p>
                 )}
+              </div>
+            )}
+            {offersSeed && (
+              <div>
+                <Toggle label="Seed starter content" checked={seedContent} onChange={setSeedContent} />
+                <p className="page-hint">{SEED_HINT}</p>
               </div>
             )}
             {onVmHost(env) && !bluegreen && (

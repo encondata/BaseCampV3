@@ -12,6 +12,7 @@ vi.mock('@portal/lib/api', async (orig) => ({
 
 import { ApiError } from '@portal/lib/api';
 
+import { LEARNING_LOCKED, LEARN_NEEDS_WIKI } from './appRules';
 import * as sirdar from './sirdarApi';
 
 const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
@@ -177,12 +178,22 @@ it('every error code the deploy routes can return has its own message', () => {
   }
   for (const code of ['apps_invalid', 'mailpit_required', 'mail_invalid', 'smtp_host_invalid', 'smtp_port_invalid',
                       'smtp_username_invalid', 'smtp_password_invalid', 'smtp_from_invalid', 'secrets_not_allowed',
-                      'smtp_required_for_first_admin']) {
+                      'smtp_required_for_first_admin', 'learning_locked']) {
     expect(codes).toContain(code);                // deploy/apps.py, the create route, environments.py
   }
   const missing = codes
     .filter((c) => sirdar.errorText(new ApiError(400, c), '__none__') === '__none__');
   expect(missing).toEqual([]);
+});
+
+it("Learning: the lock and the seed rule have their sentences, and the form's rules share them", () => {
+  const text = (code: string) => sirdar.errorText(new ApiError(409, code, { code }), '__none__');
+  expect(text('learning_locked'))
+    .toBe("Learning has been deployed on this environment, so it can't be turned off, and neither can the wiki.");
+  expect(text('learning_locked')).toBe(LEARNING_LOCKED);
+  expect(text('learn_needs_wiki')).toBe(LEARN_NEEDS_WIKI);
+  expect(text('seed_content_not_allowed')).toBe('Starter content can be seeded only by the first deploy of an environment '
+    + 'that starts empty, or by the Update that turns Learning on.');
 });
 
 it('a production snapshot that can\'t be taken says to retry, not to untick', () => {

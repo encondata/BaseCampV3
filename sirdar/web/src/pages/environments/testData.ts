@@ -31,7 +31,7 @@ export const ENV: Environment = {
              svc('kiosk', 8090), svc('wiki', 8096), svc('spaces', 9000), svc('status', 8095), svc('mailpit', 8025)],
   secrets_set: { SS_ANTHROPIC_API_KEY: true, SS_DB_TESTING_PASSWORD: false, SS_SMTP_PASSWORD: false },
   seed_snapshot: null, first_admin: null, publish: false, managed_records: [],
-  apps: ['wiki', 'kiosk', 'status', 'mailpit'],
+  apps: ['wiki', 'kiosk', 'status', 'mailpit'], learning_locked_at: null,
   mail: { mode: 'mailpit', host: null, port: null, username: null, from_address: null, starttls: true, password_set: false },
   kiosk_signing_digests: [],
   slots: [], active_slot: null, auto_activate: false, retiring: false, do: null,

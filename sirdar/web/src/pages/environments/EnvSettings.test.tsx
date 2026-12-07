@@ -15,6 +15,8 @@ vi.mock('../../lib/sirdarApi', async (orig) => ({ ...(await orig<typeof import('
 
 import { ApiError } from '@portal/lib/api';
 
+import { LEARNING_LOCKED, LEARN_LOCKED_NOTE } from '../../lib/appRules';
+
 import EnvSettings from './EnvSettings';
 import { DEFAULTS, DO_ENV, ENV, ESXI_ENV, ESXI_TARGETS, LAN_ENV, PX_ENV, PX_NEW_ENV, PX_TARGETS, TARGETS } from './testData';
 
@@ -358,7 +360,31 @@ it('Apps & mail: an API refusal lands on its field', async () => {
   open();
   await userEvent.click(screen.getByLabelText('Status page'));
   await save();
-  expect(await screen.findByText('The learning site needs the wiki: turn the wiki on, or turn learning off.')).toBeTruthy();
+  expect(await screen.findByText('Learning needs the wiki: turn the wiki on, or turn Learning off.')).toBeTruthy();
+});
+
+it('Apps & mail: once a deploy has started Learning, Learning and the wiki stay on and say so', () => {
+  open({ ...ENV, apps: ['wiki', 'kiosk', 'learn', 'status', 'mailpit'], learning_locked_at: '2026-12-06T12:00:00Z' });
+  for (const label of ['Learning', 'Wiki']) {
+    const sw = screen.getByLabelText(label) as HTMLInputElement;
+    expect([sw.checked, sw.disabled], label).toEqual([true, true]);
+  }
+  expect((screen.getByLabelText('Kiosk') as HTMLInputElement).disabled).toBe(false);
+  expect(screen.getByText(LEARN_LOCKED_NOTE)).toBeTruthy();
+});
+
+it('Apps & mail: before any deploy starts Learning, Learning and the wiki can be turned off', () => {
+  open({ ...ENV, apps: ['wiki', 'kiosk', 'learn', 'status', 'mailpit'] });
+  for (const label of ['Learning', 'Wiki']) expect((screen.getByLabelText(label) as HTMLInputElement).disabled, label).toBe(false);
+  expect(screen.queryByText(LEARN_LOCKED_NOTE)).toBeNull();
+});
+
+it('Apps & mail: a learning_locked refusal lands on the apps', async () => {
+  api.updateEnvironment.mockRejectedValueOnce(new ApiError(409, 'learning_locked', { code: 'learning_locked' }));
+  open();
+  await userEvent.click(screen.getByLabelText('Status page'));
+  await save();
+  expect((await screen.findByText(LEARNING_LOCKED)).id).toBe('env-set-apps-error');
 });
 
 it('Apps & mail is locked while a deployment runs', () => {

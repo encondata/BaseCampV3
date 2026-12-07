@@ -144,6 +144,15 @@ it('starting empty offers Seed starter content, on by default', async () => {
   expect(set).toHaveBeenCalledWith({ seedContent: false });
 });
 
+it("the seed hint names Learning's sample documents only while Learning is on", () => {
+  renderStep();
+  expect(screen.getByText(/the label builder's fonts and templates, and Learning's sample documents\. Zebra's/)).toBeTruthy();
+  cleanup();
+  renderStep({ apps: { wiki: true, kiosk: true, learn: false, status: true, devices: true, mailpit: true } });
+  expect(screen.getByText(/the label builder's fonts and templates\. Zebra's/)).toBeTruthy();
+  expect(screen.queryByText(/sample documents/)).toBeNull();
+});
+
 it('a snapshot has nothing to seed', () => {
   renderStep({ dataMode: 'snapshot' });
   expect(screen.queryByLabelText('Seed starter content')).toBeNull();

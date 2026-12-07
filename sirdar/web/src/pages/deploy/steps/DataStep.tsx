@@ -219,7 +219,7 @@ export default function DataStep({ state, set, errors, ctx }: StepProps) {
             <Toggle label="Seed starter content" checked={state.seedContent} onChange={(v) => set({ seedContent: v })} />
             <p className="page-hint">
               The first deploy loads the label builder's fonts and templates
-              {state.apps.learn ? ', and the sample learning documents' : ''}. Zebra's TT0003M_.TTF still goes in by
+              {state.apps.learn ? ", and Learning's sample documents" : ''}. Zebra's TT0003M_.TTF still goes in by
               hand (Label builder › Fonts).
             </p>
           </div>

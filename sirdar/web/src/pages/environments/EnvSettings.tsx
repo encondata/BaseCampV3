@@ -45,7 +45,7 @@ const CODE_FIELD: Record<string, string> = {
   service_unknown: 'services', host_ip_managed: 'services', target_kind_locked: 'target',
   vm_cores_invalid: 'machine', vm_memory_invalid: 'machine', vm_disk_invalid: 'machine', vm_disk_shrink: 'machine',
   vm_keep_snapshots_invalid: 'machine',
-  apps_invalid: 'apps', mailpit_required: 'apps', learn_needs_wiki: 'apps', mail_invalid: 'mail',
+  apps_invalid: 'apps', mailpit_required: 'apps', learn_needs_wiki: 'apps', learning_locked: 'apps', mail_invalid: 'mail',
   smtp_host_invalid: 'mail', smtp_port_invalid: 'mail', smtp_username_invalid: 'mail', smtp_from_invalid: 'mail',
   smtp_password_invalid: 'mail', smtp_required_for_first_admin: 'mail', signing_digest_invalid: 'digests',
   smtp_password_without_smtp: 'secret:SS_SMTP_PASSWORD',
@@ -99,6 +99,8 @@ export default function EnvSettings({ env, targets, onSaved, onDeleteStarted }: 
   // A VM's or the droplets' service addresses are set by step 0 (the API's host_ip_managed).
   const managedAddr = onVm || cloud;
   const esxi = env.target_kind === 'esxi';
+  // A deploy has started Learning: Learning and the wiki stay on (the API's learning_locked).
+  const learnLocked = !!env.learning_locked_at;
   // The API's teardown needs both.
   const mayDelete = can('deploy', 'add') && can('deploy', 'change');
   const [form, setForm] = useState<Form>(() => fromEnv(env));
@@ -192,7 +194,7 @@ export default function EnvSettings({ env, targets, onSaved, onDeleteStarted }: 
       const used = editable(env).map((s) => Number(form.services[s.service].port));
       if (new Set(used).size !== used.length) e.services = "Two services can't use the same port.";
     }
-    put('apps', appsProblem(form));
+    put('apps', appsProblem(form, learnLocked));
     if (form.mailMode === 'smtp') put('mail', mailProblem(form));
     // Hidden while the kiosk is off: it can't block Save, and the stored digests stay.
     if (form.apps.kiosk) put('digests', parseDigests(form.digests).problem);
@@ -242,8 +244,8 @@ export default function EnvSettings({ env, targets, onSaved, onDeleteStarted }: 
       if (Number(form.keepVm) !== env.vm.keep_snapshots) vm.keep_snapshots = Number(form.keepVm);
       if (Object.keys(vm).length) patch.vm = vm;
     }
-    // Both in OPTIONAL_APPS order: the stored list may come back in any order.
-    const apps = appsOn(form.apps);
+    // Both in OPTIONAL_APPS order: the stored list may come back in any order. Locked, Learning and the wiki stay on.
+    const apps = appsOn(learnLocked ? { ...form.apps, learn: true, wiki: true } : form.apps);
     if (apps.join() !== appsOn(formOfEnv(env.apps, env.mail, [], SMTP_PORT).apps).join()) patch.apps = apps;
     const mail = mailBody(form, false);
     if (JSON.stringify(mail) !== JSON.stringify(mailBody(formOfEnv(env.apps, env.mail, [], SMTP_PORT), false))) {
@@ -389,7 +391,8 @@ export default function EnvSettings({ env, targets, onSaved, onDeleteStarted }: 
       {errors.services && <p className="form-error" role="alert">{errors.services}</p>}
 
       <h3 className="sirdar-sub">Apps &amp; mail</h3>
-      <AppToggles form={form} onChange={setAppsMail} error={errors.apps} errorId="env-set-apps-error" disabled={off} />
+      <AppToggles form={form} onChange={setAppsMail} error={errors.apps} errorId="env-set-apps-error" disabled={off}
+                  learnLocked={learnLocked} />
       {form.apps.kiosk && (
         <DigestsField id="env-set-digests" value={form.digests} error={errors.digests} disabled={off}
                       onChange={(v) => set('digests', v)} />
