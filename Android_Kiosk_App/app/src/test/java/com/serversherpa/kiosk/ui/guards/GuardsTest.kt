@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -149,8 +150,8 @@ class GuardsTest {
     /** A Time Clock station with its setup complete, on Home, with Scanning, RFID Enroll, Label
      *  Printing and Asset Lookup behind SetupGate. Each screen adds its route to [opened] once it
      *  shows, so a screen that showed before going back Home is caught. */
-    private fun stationGates(opened: MutableSet<String>, devMode: Boolean = false, start: String = Routes.HOME, lateCollector: Int? = null): () -> NavHostController {
-        val c = if (lateCollector == null) testContainer() else testContainer(dataStore = LateCollectorStore(lateCollector))
+    private fun stationGates(opened: MutableSet<String>, devMode: Boolean = false, start: String = Routes.HOME, staggered: Boolean = false): () -> NavHostController {
+        val c = if (staggered) testContainer(dataStore = StaggeredStore()) else testContainer()
         c.auth.completePair(fakeSession())
         runBlocking {
             c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
@@ -210,9 +211,10 @@ class GuardsTest {
      *  without a bounce Home first (the content composes). */
     @Test fun aStationInDeveloperModeOpensScanning() {
         val opened = mutableSetOf<String>()
-        // The seventh reader of the store (counting every reader the app and the gate start) is the
-        // gate's developer-mode one before the fix; it gets its first value late, as a slow disk read would.
-        val nav = stationGates(opened, devMode = true, start = Routes.SCAN, lateCollector = 6)   // the gate decides on its first read
+        // Each reader of the store gets its first value later than the one started before it, as
+        // slow disk reads would, so a gate that read developer mode on its own, after the setup,
+        // would decide on the setup alone and bounce Home. No reader's position matters.
+        val nav = stationGates(opened, devMode = true, start = Routes.SCAN, staggered = true)   // the gate decides on its first read
         compose.waitUntil(5_000) { compose.onAllNodesWithText("${Routes.SCAN} page").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         assertEquals(Routes.SCAN, nav().currentDestination?.route)
@@ -235,14 +237,15 @@ class GuardsTest {
         assertEquals(setOf(Routes.LABELS_PRINTER), opened)                    // Print Labels never showed
     }
 
-    /** A real store whose [late]th collector (counting from 0) sees its first value 600 ms after the rest. */
-    private class LateCollectorStore(private val late: Int) : DataStore<Preferences> {
+    /** A real store whose collectors see their first value in the order they started, [stepMs]
+     *  apart: collector n (counting from 0) waits n × [stepMs]. */
+    private class StaggeredStore(private val stepMs: Long = 100) : DataStore<Preferences> {
         private val real = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + SupervisorJob())) {
-            File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "late-${UUID.randomUUID()}.preferences_pb")
+            File(ApplicationProvider.getApplicationContext<Application>().cacheDir, "staggered-${UUID.randomUUID()}.preferences_pb")
         }
-        private var collectors = 0
+        private val collectors = AtomicInteger()
         override val data: Flow<Preferences> = flow {
-            if (collectors++ == late) delay(600)
+            delay(collectors.getAndIncrement() * stepMs)
             emitAll(real.data)
         }
         override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = real.updateData(transform)
