@@ -8,7 +8,8 @@ drain instead of waiting, so the worker and that request never wait on each
 other's locks.
 
 A `notification` row is re-checked when its time comes (the notification still
-exists, is unread and not hidden, decide_push() still queues it, and the person
+exists, its kind is on (not Learning while Learning is off: dropped unlogged),
+it is unread and not hidden, decide_push() still queues it, and the person
 still has a live phone); a failed check marks it `dropped` and it is never
 retried. A `clear` row goes out unchecked at normal priority. Per phone the
 outcomes are sent, token_dead (the registration is deleted), retry or fatal.
@@ -32,7 +33,7 @@ from serversherpa.db.models import Notification, PushOutbox, PushRegistration
 from serversherpa.notifications.company import load_company_settings
 from serversherpa.notifications.delivery_log import record
 from serversherpa.notifications.email import load_contact
-from serversherpa.notifications.kinds import kind_info
+from serversherpa.notifications.kinds import kind_info, kind_on
 from serversherpa.notifications.push import decide_push, live_registrations
 from serversherpa.push.fcm import FcmClient
 
@@ -129,6 +130,12 @@ async def _handle(db: AsyncSession, client: FcmClient, row: PushOutbox,
             if exists is not None:
                 return False      # being changed right now: the next drain
             await _drop(db, row, "deleted", now)
+            return True
+        if not kind_on(notification.kind):
+            # Learning while Learning is off: never sent, and unlogged, as
+            # mail/delivery.py skips Learning mail
+            await _end_snooze(db, row)
+            row.state, row.last_error, row.handled_at = "dropped", "learning_off", now
             return True
         info = kind_info(notification.kind)
         kind = notification.kind

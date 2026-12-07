@@ -83,6 +83,7 @@ from serversherpa.learning.models import (
 from serversherpa.learning.settings import SECTION as LEARNING_SETTINGS_SECTION
 from serversherpa.mail.outbox import LEARNING_TEMPLATES
 from serversherpa.notifications.kinds import KINDS, LEARNING_CATEGORY
+from serversherpa.notifications.summary import TEMPLATE as SUMMARY_TEMPLATE
 from serversherpa.wiki.files import enqueue
 from serversherpa.wiki.trash import storage_keys
 
@@ -90,6 +91,8 @@ logger = logging.getLogger(__name__)
 
 RAN_SECTION = "learning_ran"
 REPORT_TYPE = "learning_compliance"
+# a summary email not yet sent that bundles Learning items goes; a sent one stays
+UNSENT = ("queued", "sending")
 
 # the 15 Learning tables, children before parents
 LEARNING_TABLES = (
@@ -290,10 +293,14 @@ async def _collect(db: AsyncSession, ids: _Ids) -> None:
              Notification.payload["job_id"].astext.in_(_strs(ids.export_jobs))),
         and_(Notification.kind.in_(("report_ready", "report_failed")),
              Notification.payload["run_id"].astext.in_(_strs(ids.runs))))))
+    bundles_learning = select(NotificationLog.outbox_id).where(
+        NotificationLog.category == LEARNING_CATEGORY, NotificationLog.outbox_id.is_not(None))
     ids.outbox = await _ids(db, select(EmailOutbox.id).where(or_(
         EmailOutbox.template.in_(sorted(LEARNING_TEMPLATES)),
         EmailOutbox.kind.in_(learning_kinds),
-        EmailOutbox.notification_id.in_(ids.notices))))
+        EmailOutbox.notification_id.in_(ids.notices),
+        and_(EmailOutbox.template == SUMMARY_TEMPLATE, EmailOutbox.status.in_(UNSENT),
+             EmailOutbox.id.in_(bundles_learning)))))
 
 
 # Stage 3: the Delivery log, then held summary items.

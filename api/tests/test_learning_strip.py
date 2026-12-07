@@ -617,6 +617,41 @@ async def test_an_empty_database_has_nothing_to_strip(db, go_copy):
     assert await db.scalar(_count(WikiJob, WikiJob.kind == "purge")) == 0
 
 
+async def test_a_queued_summary_that_bundles_learning_items_goes(db, go_copy):
+    """A summary email not yet sent that bundles Learning items would still
+    go out: the strip removes it. A sent one stays (it went out while
+    Learning was on), and so does a queued one with no Learning items."""
+    person = Person(first_name="Pat", last_name="Tester", email="pat@test.example.com")
+    db.add(person)
+    await db.flush()
+    queued = _mail("notification_summary", person)
+    sending = _mail("notification_summary", person, status="sending")
+    sent = _mail("notification_summary", person, status="sent")
+    plain = _mail("notification_summary", person)
+    db.add_all([queued, sending, sent, plain])
+    await db.flush()
+
+    def summarized(outbox: EmailOutbox, kind: str, category: str) -> NotificationLog:
+        return NotificationLog(event="email_summarized", channel="email",
+                               person_id=person.id, outbox_id=outbox.id, kind=kind,
+                               category=category)
+
+    db.add_all([summarized(queued, "learning_overdue", "learning"),
+                summarized(queued, "wiki_comment", "wiki"),
+                summarized(sending, "learning_complete", "learning"),
+                summarized(sent, "learning_overdue", "learning"),
+                summarized(plain, "wiki_comment", "wiki")])
+    await db.commit()
+    kept = {sent.id, plain.id}
+    go_copy()
+
+    lines, code = await cli._learning_strip()
+
+    assert code == 0 and lines[0] == "Learning data removed:"
+    assert "  email_outbox: 2" in lines
+    assert set(await db.scalars(select(EmailOutbox.id))) == kept
+
+
 def test_a_failing_step_leaves_every_row(renderer, cli_db, go_copy, monkeypatch):  # noqa: F811
     _run(cli_db, _everything)
     before = _run(cli_db, _snapshot)

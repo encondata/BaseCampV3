@@ -32,6 +32,7 @@ from serversherpa.notifications import email as email_mod
 from serversherpa.notifications import summary as summary_mod
 from serversherpa.notifications.inbox import notify
 from serversherpa.notifications.summary import run_summaries_once
+from tests.conftest import LEARNING_OFF_APPS
 
 CHICAGO = ZoneInfo("America/Chicago")
 ADDRESS = "pat@test.example.com"
@@ -376,6 +377,33 @@ async def test_server_email_off_drops(db, email_on, clock, monkeypatch):
     assert await _skipped() == {(report.id, "email_not_set_up"),
                                 (comment.id, "email_not_set_up")}
     assert await _held(p) == []
+
+
+async def test_learning_off_drops_held_learning_items(db, email_on, clock, apps_env):
+    """A Learning item held while Learning was on never goes out once it is
+    off: it is dropped before the summary is built, and no line or log row
+    names it (mail/delivery.py skips Learning mail the same way)."""
+    p = await _person(db)
+    clock(FRIDAY_10PM)
+    learning = await notify(db, p.id, "learning_overdue", "Training overdue",
+                            link="/learning/my")
+    clock(FRIDAY_11PM)
+    await notify(db, p.id, "wiki_comment", "New comment", link="/wiki/page/2")
+    await db.commit()
+    assert {h.category for h in await _held(p)} == {"learning", "wiki"}
+    before = {e.id for e in await _log()}
+
+    apps_env(LEARNING_OFF_APPS)
+    assert await _sweep(clock, MONDAY_5AM) == 1
+    [mail] = await _outbox()
+    assert mail.subject == "Your notification summary (1)"
+    assert "New comment" in mail.text_body
+    for text in ("Learning", "Training overdue"):
+        assert text not in mail.text_body and text not in mail.html_body
+    assert await _held(p) == []
+    new = [e for e in await _log() if e.id not in before]
+    assert learning.id not in {e.notification_id for e in new}
+    assert "learning" not in {e.category for e in new}
 
 
 # ── robustness ──────────────────────────────────────────────────────
