@@ -54,4 +54,26 @@ class KioskDatabaseTest {
         assertEquals(OutboxStatus.ACCEPTED, db.outbox().all().first { it.clientScanId == "c1" }.toRow().status)
         db.outbox().delete(listOf("c1", "c2")); assertEquals(0, db.outbox().all().size)
     }
+
+    private fun person(id: String, badge: String?, tag: String?) =
+        PersonEntity(id, "N", null, null, null, rfidTag = tag, isWorker = true, hasAccount = false, badgeUid = badge)
+
+    @Test fun fillBadgeKeepsAStoredValueExactly() = runBlocking {
+        db.people().insertAll(listOf(person("p1", " b-1 ", " t-1 ")))
+        db.people().fillBadge("p1", "server-b", "server-t")
+        val row = db.people().get("p1")!!
+        assertEquals(" b-1 ", row.badgeUid)
+        assertEquals(" t-1 ", row.rfidTag)
+    }
+
+    @Test fun fillBadgeTreatsAnyWhitespaceOnlyValueAsBlank() = runBlocking {
+        db.people().insertAll(listOf(person("p1", "\t", "\n"), person("p2", null, " ")))
+        db.people().fillBadge("p1", "server-b", "server-t")
+        db.people().fillBadge("p2", "server-b", "server-t")
+        for (id in listOf("p1", "p2")) {
+            val row = db.people().get(id)!!
+            assertEquals("server-b", row.badgeUid)
+            assertEquals("server-t", row.rfidTag)
+        }
+    }
 }

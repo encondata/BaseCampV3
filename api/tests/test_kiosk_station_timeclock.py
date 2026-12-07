@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from serversherpa.db.models import (
-    AuditLog, Device, Initiative, Person, Site, TimeEntry, WorkerProfile,
+    AuditLog, Device, Initiative, Person, PersonRole, Site, TimeEntry, WorkerProfile,
 )
 from serversherpa.services import timeclock
 from tests.test_kiosk_station_key import SERIAL
@@ -221,6 +221,20 @@ async def test_station_sync_people_timeclock_without_move(client, db, seeded_use
     r = await client.get("/kiosk/station/sync/assets", headers=_auth(key),
                          params={"serial": SERIAL, "initiative_id": str(init.id)})
     assert r.status_code == 403 and r.json()["detail"] == {"code": "wrong_station_type"}
+
+
+async def test_station_sync_people_lists_a_worker_role_only_person(client, db, seeded_user):
+    _, _, key = await _timeclock_station(db)
+    person = Person(first_name="Role", last_name="Only")
+    db.add(person)
+    await db.flush()
+    db.add(PersonRole(person_id=person.id, role="worker"))
+    await db.commit()
+    r = await client.get("/kiosk/station/sync/people", headers=_auth(key),
+                         params={"serial": SERIAL})
+    assert r.status_code == 200, r.text
+    by_id = {p["id"]: p for p in r.json()["people"]}
+    assert by_id[str(person.id)]["is_worker"] is True
 
 
 async def test_station_sync_people_upload_key_needs_its_move(client, db, seeded_user):

@@ -90,7 +90,7 @@ fun BluetoothFixButton(fix: BluetoothFix, modifier: Modifier = Modifier, onBack:
 }
 
 /** Opens [intent], else Android's main Settings (a device without that screen). */
-private fun open(context: Context, intent: Intent) {
+internal fun open(context: Context, intent: Intent) {
     try {
         context.startActivity(intent)
     } catch (e: ActivityNotFoundException) {

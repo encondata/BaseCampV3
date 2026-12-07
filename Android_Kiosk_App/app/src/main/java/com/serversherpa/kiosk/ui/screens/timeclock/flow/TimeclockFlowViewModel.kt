@@ -2,6 +2,7 @@ package com.serversherpa.kiosk.ui.screens.timeclock.flow
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.ClockInIn
 import com.serversherpa.kiosk.core.model.ClockOutIn
@@ -45,20 +46,25 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Where the flow gets its people and its punches (kiosk/src/timeclock/backend.ts). The same
- * screens run in two places: on a signed-in kiosk ([SessionTcBackend]: the synced people in Room,
- * the kiosk's own session for status and punches) and on a signed-out Time Clock station (a
- * station backend under the station key). Both send the device's zone as `tz`. Implementations
- * throw [ApiError] on failure; the view model adds the read timeout, so they need not.
+ * screens run in two places: on a signed-in kiosk ([SessionTcBackend]: the kiosk's own session,
+ * with the people list kept in Room) and on a signed-out Time Clock station (a station backend
+ * under the station key). Both send the device's zone as `tz`. Implementations throw [ApiError]
+ * on failure; the view model adds the read timeout, so they need not.
  */
 interface TcBackend {
     suspend fun people(): List<KioskPersonRow>
+    /** The list already on the phone, to search while [people] is on its way (an empty one only
+     *  once that read fails); null when there is none to show. */
+    suspend fun savedPeople(): List<KioskPersonRow>? = null
     suspend fun status(personId: String): KioskTimeclockStatus
     suspend fun clockIn(personId: String): KioskTimeclockStatus
     suspend fun clockOut(personId: String): KioskTimeclockStatus
 }
 
-/** A signed-in kiosk: people from its local copy, status and punches on its session. A clock-in
- *  carries the kiosk's setup site and move, as the old Timeclock screen's did. */
+/** A signed-in kiosk: status and punches on its session. A clock-in carries the kiosk's setup
+ *  site and move, as the old Timeclock screen's did. The people list is the server's, and it
+ *  replaces the phone's people table, as a station's does; offline or refused, the phone keeps
+ *  the table it has. */
 class SessionTcBackend(
     private val db: KioskDatabase,
     private val api: KioskApi,
@@ -66,7 +72,20 @@ class SessionTcBackend(
     private val prefs: KioskPrefs,
     private val zone: () -> String = ::deviceZone,
 ) : TcBackend {
-    override suspend fun people(): List<KioskPersonRow> = db.people().all().map { it.toRow() }
+    override suspend fun people(): List<KioskPersonRow> {
+        val fetched = try {
+            api.syncPeople().people
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) {
+            return savedPeople()
+        }
+        db.withTransaction {
+            db.people().deleteAll()
+            db.people().insertAll(fetched.map { it.toEntity() })
+        }
+        return fetched
+    }
+    override suspend fun savedPeople(): List<KioskPersonRow> = db.people().all().map { it.toRow() }
     override suspend fun status(personId: String) = api.timeclockStatus(personId, zone())
     override suspend fun clockIn(personId: String): KioskTimeclockStatus {
         val setup = prefs.setupSelection.first()
@@ -100,7 +119,7 @@ data class TcUi(
     val looking: Boolean = false,
     /** A status re-read after a 409 is in flight. */
     val refreshing: Boolean = false,
-    /** Null until the first people read lands. */
+    /** Null until a people list lands (the saved one or the first read). */
     val rosterSize: Int? = null,
     val peopleFailed: Boolean = false,
 ) {
@@ -130,8 +149,9 @@ data class TcUi(
  * still have been recorded, and then the re-read shows it rather than a second punch going out.
  *
  * In KIOSK mode leaving (Done, idle, Back on Enter Your Name) emits on [exits] for the screen to
- * go Home; in STATION mode it returns to Welcome. The screen forwards scans ([onScan]), hardware
- * and on-screen keys ([onType], [onSearch]) and every touch or key ([onActivity]).
+ * go Home; in STATION mode it returns to Welcome. The screen forwards scans ([onScan]), NFC card
+ * taps ([onCard]), hardware and on-screen keys ([onType], [onSearch]) and every touch or key
+ * ([onActivity]).
  */
 class TimeclockFlowViewModel(
     val mode: TcMode,
@@ -139,8 +159,9 @@ class TimeclockFlowViewModel(
     private val flash: FlashController,
     private val sound: SoundPlayer?,
     appearance: Flow<Appearance>,
-    /** Emits when the people list should be read again: KIOSK when a sync finishes, STATION
-     *  while paused (a retry) or when a missing key arrives. */
+    /** Emits when the people list should be read again. KIOSK: a sync finished or its data was
+     *  cleared, so the saved table is re-read. STATION: paused (a retry) or a missing key
+     *  arrived, so the server is read. */
     peopleReloads: Flow<Unit> = emptyFlow(),
     scopeOverride: CoroutineScope? = null,
 ) : ViewModel() {
@@ -154,6 +175,9 @@ class TimeclockFlowViewModel(
     private var index: PeopleIndex<PersonEntity>? = null
     private var session = 0
     private var peopleRead = 0
+    private var peopleJob: Job? = null
+    /** Set while [leave] applies its Reset: a tile that is exiting does not read the people. */
+    private var exiting = false
     private var idleJob: Job? = null
     private var stepJob: Job? = null
     private var messageJob: Job? = null
@@ -162,7 +186,9 @@ class TimeclockFlowViewModel(
     init {
         scope.launch { appearance.collect { look = it } }
         loadPeople()
-        scope.launch { peopleReloads.collect { loadPeople() } }
+        // A station's reloads are server reads by their nature (a retry, a key that arrives); a
+        // kiosk's follow a sync, whose table is the one to show.
+        scope.launch { peopleReloads.collect { loadPeople(fromServer = mode == TcMode.STATION) } }
     }
 
     // ---- the reducer ----
@@ -185,8 +211,10 @@ class TimeclockFlowViewModel(
             else -> {}
         }
         val start = startStep(mode)
-        // Back at the start: read the people again, so a station running all day picks up new hires.
-        if (next == start && prev != start) loadPeople()
+        // Back at the start: read the people again, so a station running all day, and a tile that
+        // comes back to Enter Your Name, pick up new hires. One resting there reads them again when
+        // a card, code or name finds nobody ([notFound]).
+        if (next == start && prev != start && !exiting) loadPeople()
         val idle = next != start && next != TcStep.DONE
         if (!idle) { idleJob?.cancel(); idleJob = null } else if (idleJob == null) startIdle()
     }
@@ -198,20 +226,54 @@ class TimeclockFlowViewModel(
 
     // ---- people ----
 
-    private fun loadPeople() {
+    /** Reads the people. [fromServer] false (a sync finished or its data was cleared) re-reads the
+     *  saved table instead when the backend has one, so it never refills what a clear emptied. Only
+     *  one read runs: a new one cancels the last, so an older read can't replace a newer table. */
+    private fun loadPeople(fromServer: Boolean = true) {
         val mine = ++peopleRead
-        scope.launch {
+        peopleJob?.cancel()
+        peopleJob = scope.launch {
+            var saved: List<KioskPersonRow>? = null
+            var savedShown = false
             try {
-                val people = read { backend.people() }.map { it.toEntity() }
+                if (!fromServer) {
+                    val table = backend.savedPeople()
+                    if (mine != peopleRead) return@launch
+                    if (table != null) { usePeople(table); return@launch }
+                }
+                // Nothing to search yet: the list already on the phone goes in at once, and the
+                // read below replaces it. If that read then fails, the saved list stays, with no
+                // error. An empty one waits for the read, so no "No people" flashes up first.
+                if (index == null) {
+                    saved = backend.savedPeople()
+                    if (mine != peopleRead) return@launch
+                    if (!saved.isNullOrEmpty()) { usePeople(saved); savedShown = true }
+                }
+                val people = read { backend.people() }
                 if (mine != peopleRead) return@launch
-                val idx = buildPeopleIndex(people)
-                index = idx
-                _state.update { it.copy(rosterSize = people.size, peopleFailed = false, results = resultsFor(it.step, it.query, idx)) }
+                usePeople(people)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                if (mine == peopleRead) _state.update { it.copy(peopleFailed = true) }
+                if (mine != peopleRead || savedShown) return@launch
+                // A saved list not shown yet (an empty one) is shown now, as a read that fails at
+                // once shows it. Only a backend with none (a station), or a saved table that
+                // couldn't be read, says the list didn't load.
+                val table = saved
+                if (table != null) usePeople(table) else _state.update { it.copy(peopleFailed = true) }
             }
         }
+    }
+
+    private fun usePeople(rows: List<KioskPersonRow>) {
+        val people = rows.map { it.toEntity() }
+        val idx = buildPeopleIndex(people)
+        index = idx
+        _state.update { it.copy(rosterSize = people.size, peopleFailed = false, results = resultsFor(it.step, it.query, idx)) }
+        // "No one matches that name." gives way once a read lists someone for the name in the box
+        // (the read that miss started, say), so the list stands alone. A card's or a code's miss
+        // keeps its line: its box was cleared, so it lists nobody.
+        val ui = _state.value
+        if (ui.step == TcStep.NAME && ui.message == NO_NAME_MATCH && ui.results.isNotEmpty()) showMessage(null)
     }
 
     private fun resultsFor(step: TcStep, query: String, idx: PeopleIndex<PersonEntity>?): List<PersonEntity> =
@@ -284,6 +346,14 @@ class TimeclockFlowViewModel(
         if (hit != null) identify(hit) else notFound(NOT_FOUND, clear = true)
     }
 
+    /** A card tapped on the phone's NFC: [text] is its badge, or null when it holds none (a blank
+     *  card, a bank card). Taken where a scan is, as a scan; a card with no badge is not found. */
+    fun onCard(text: String?) {
+        val ui = _state.value
+        if (ui.looking || !typing(ui)) return
+        if (text.isNullOrBlank()) notFound(NOT_FOUND, clear = true) else onScan(text.trim())
+    }
+
     /** A tap on a search result. */
     fun pick(person: PersonEntity) {
         val ui = _state.value
@@ -291,10 +361,14 @@ class TimeclockFlowViewModel(
         identify(person)
     }
 
+    /** Nobody matched: the not-found flash, sound and [text]. The people are read again too (unless
+     *  a read is on its way), so the next try finds a worker added since the last read. When that
+     *  read lists someone for a name still in the box, [usePeople] takes the name's line away. */
     private fun notFound(text: String, clear: Boolean) {
         bad()
         if (clear) setQuery("")
         showMessage(text)
+        if (peopleJob?.isActive != true) loadPeople()
     }
 
     private fun identify(person: PersonEntity) {
@@ -361,7 +435,8 @@ class TimeclockFlowViewModel(
         quietJob?.cancel(); quietJob = null
         showMessage(null)
         _state.update { it.copy(query = "", results = emptyList(), looking = false, refreshing = false) }
-        apply(TcEvent.Reset)
+        exiting = mode == TcMode.KIOSK
+        try { apply(TcEvent.Reset) } finally { exiting = false }
         if (mode == TcMode.KIOSK) exitChannel.trySend(Unit)
     }
 

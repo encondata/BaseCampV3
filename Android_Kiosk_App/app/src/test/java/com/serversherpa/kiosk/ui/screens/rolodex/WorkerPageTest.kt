@@ -34,25 +34,43 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.NativeFontsSettled
+import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskPeopleSync
+import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.RolodexDetail
 import com.serversherpa.kiosk.core.model.RolodexJob
 import com.serversherpa.kiosk.core.model.RolodexList
 import com.serversherpa.kiosk.core.model.RolodexRow
 import com.serversherpa.kiosk.data.FakeKioskApi
+import com.serversherpa.kiosk.data.api.KioskJson
+import com.serversherpa.kiosk.data.db.KioskDatabase
+import com.serversherpa.kiosk.data.db.MetaEntity
+import com.serversherpa.kiosk.data.db.PersonEntity
+import com.serversherpa.kiosk.data.db.ROLODEX_META_KEY
 import com.serversherpa.kiosk.data.fakeSession
+import com.serversherpa.kiosk.input.nfc.CardContent
+import com.serversherpa.kiosk.input.nfc.FakeNfcCard
+import com.serversherpa.kiosk.input.nfc.FakeNfcCards
+import com.serversherpa.kiosk.input.nfc.NfcCards
+import com.serversherpa.kiosk.input.nfc.NfcState
+import com.serversherpa.kiosk.input.nfc.badgeText
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.shell.KioskShell
 import com.serversherpa.kiosk.ui.theme.KioskTheme
+import com.serversherpa.kiosk.waitUntilIdlingMain
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -101,14 +119,37 @@ class WorkerPageTest {
         status_color = "#178a4c", added_at = "2026-03-02T15:00:00Z",
     )
 
-    /** The Rolodex route inside the kiosk shell (16 dp gutters), with [row]'s page open; its detail is [detail]. */
-    private fun showPage(row: RolodexRow, detail: RolodexDetail, api: FakeKioskApi = FakeKioskApi()): FakeKioskApi {
+    /**
+     * The Rolodex route inside the kiosk shell (16 dp gutters), with [row]'s page open; its detail is
+     * [detail]. The phone's NFC is [nfc] (none unless told otherwise) and its people table [people].
+     */
+    private fun showPage(
+        row: RolodexRow, detail: RolodexDetail, api: FakeKioskApi = FakeKioskApi(),
+        nfc: NfcCards = FakeNfcCards(), people: List<PersonEntity> = emptyList(),
+    ): FakeKioskApi {
         api.apply {
             rolodexWorkersResult = { RolodexList("now", listOf(row)) }
             rolodexOptionsResult = { ROLODEX_OPTIONS }
             rolodexWorkerResult = { detail }
         }
-        val c = testContainer(api = api).also { it.auth.completePair(fakeSession(roles = listOf("admin"), maxRank = 60)) }
+        showRoute(admin(api, nfc, people))
+        waitFor("rolodex-row-${row.person_id}")
+        compose.onNodeWithTag("rolodex-row-${row.person_id}").performClick()
+        waitForText(detail.email!!)
+        return api
+    }
+
+    /** A signed-in admin's container over [api], with the phone's NFC [nfc] and [people] in its people table ([db] if given). */
+    private fun admin(
+        api: FakeKioskApi, nfc: NfcCards = FakeNfcCards(), people: List<PersonEntity> = emptyList(), db: KioskDatabase? = null,
+    ): AppContainer {
+        val c = testContainer(api = api, nfc = nfc, db = db).also { it.auth.completePair(fakeSession(roles = listOf("admin"), maxRank = 60)) }
+        runBlocking { c.db.people().insertAll(people) }
+        return c
+    }
+
+    /** Home, then the Rolodex route inside the kiosk shell, as the app routes it. */
+    private fun showRoute(c: AppContainer) {
         compose.setContent {
             CompositionLocalProvider(LocalAppContainer provides c) {
                 KioskTheme {
@@ -121,10 +162,6 @@ class WorkerPageTest {
                 }
             }
         }
-        waitFor("rolodex-row-${row.person_id}")
-        compose.onNodeWithTag("rolodex-row-${row.person_id}").performClick()
-        waitForText(detail.email!!)
-        return api
     }
 
     private fun waitFor(tag: String) =
@@ -519,5 +556,186 @@ class WorkerPageTest {
         compose.onNodeWithTag("edit-save").performScrollTo().performClick()
         compose.waitUntil(10_000) { api.rolodexUpdates.isNotEmpty() }
         assertEquals("""{"will_travel":false,"travel_region":null}""", api.rolodexUpdates.single().second.toString())
+    }
+
+    // ── Write NFC card ──
+
+    private val noBadge = "This worker's badge isn't on this phone yet. Connect to the internet, then try again."
+
+    /** Ann Abbott in the phone's people table, with [badge]. */
+    private fun abbottPerson(badge: String? = "b-1") =
+        PersonEntity("p-abbott", "Ann Abbott", "Ann", "Abbott", null, rfidTag = null, isWorker = true, hasAccount = false, badgeUid = badge)
+
+    /** The page reads the badge just after it opens: Write NFC card turns on once it has. */
+    private fun waitForNfcEnabled() =
+        compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("worker-nfc").assertIsEnabled() }.isSuccess }
+
+    /** Write NFC card sits just left of Edit, 8 dp from it on the same line, its label on one line, and Edit stays on the screen. */
+    private fun assertBesideEdit() {
+        val nfc = compose.onNodeWithTag("worker-nfc").fetchSemanticsNode().boundsInRoot
+        val edit = compose.onNodeWithTag("worker-edit").fetchSemanticsNode().boundsInRoot
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        assertEquals("the gap to Edit: $nfc, $edit", with(compose.density) { 8.dp.toPx() }, edit.left - nfc.right, 0.5f)
+        assertEquals("not on Edit's line: $nfc, $edit", edit.center.y, nfc.center.y, 0.5f)
+        assertEquals("the label wraps", 1, layoutOf("Write NFC card").lineCount)
+        assertTrue("Edit runs off the screen: $edit in $root", edit.right <= root.right)
+    }
+
+    /** A phone without NFC looks as it did: no button, and no word about badges. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun noNfcNoButton() {
+        showPage(abbott, rolodexDetail(abbott))                                  // no badge on the phone either
+        compose.onNodeWithTag("worker-edit").assertIsDisplayed()
+        compose.onNodeWithTag("worker-nfc").assertDoesNotExist()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+    }
+
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun nfcShowsTheButtonBesideEdit() {
+        showPage(abbott, rolodexDetail(abbott), nfc = FakeNfcCards(NfcState.ON), people = listOf(abbottPerson()))
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertTextEquals("Write NFC card")
+        waitForNfcEnabled()
+        assertBesideEdit()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+    }
+
+    @Config(qualifiers = "w1280dp-h800dp-land")
+    @Test fun nfcShowsTheButtonBesideEditInTheSplit() {
+        showPage(abbott, rolodexDetail(abbott), nfc = FakeNfcCards(NfcState.ON), people = listOf(abbottPerson()))
+        compose.onNodeWithTag("rolodex-search").assertIsDisplayed()              // the split view
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertTextEquals("Write NFC card")
+        waitForNfcEnabled()
+        assertBesideEdit()
+    }
+
+    /** NFC turned off: the button still shows; the dialog says how to turn it on. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun nfcOffStillShowsTheButton() {
+        showPage(abbott, rolodexDetail(abbott), nfc = FakeNfcCards(NfcState.OFF), people = listOf(abbottPerson()))
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed()
+        waitForNfcEnabled()
+    }
+
+    /**
+     * Ann Abbott's page with [person] in the people table, opened while the phone's database is
+     * held: the page is on screen and the badge read still on its way. Returns the gate to release it.
+     */
+    private fun showPageWhileTheBadgeIsRead(person: PersonEntity): QueryGate {
+        val gate = QueryGate()
+        val api = FakeKioskApi().apply {
+            rolodexWorkersResult = { RolodexList("now", listOf(abbott)) }
+            rolodexOptionsResult = { ROLODEX_OPTIONS }
+            rolodexWorkerResult = { rolodexDetail(abbott) }
+        }
+        showRoute(admin(api, FakeNfcCards(NfcState.ON), listOf(person), db = gate.database()))
+        waitFor("rolodex-row-p-abbott")
+        gate.hold()
+        compose.onNodeWithTag("rolodex-row-p-abbott").performClick()
+        waitForText(rolodexDetail(abbott).email!!)
+        compose.waitForIdle()
+        return gate
+    }
+
+    /** Neither the phone's people table nor the server's people list has the worker's badge. Said once the read has found none. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun noBadgeDisablesTheButtonAndSaysWhy() {
+        val gate = showPageWhileTheBadgeIsRead(abbottPerson(badge = null))
+        compose.onNodeWithText(noBadge).assertDoesNotExist()                   // not before the read
+        gate.release()
+        waitForText(noBadge)
+        compose.onNodeWithText(noBadge).assertIsDisplayed()
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithTag("worker-edit").assertIsEnabled()
+    }
+
+    /** While the badge is being read, Write NFC card shows, off, with no word about the badge; then it turns on. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun whileTheBadgeIsReadTheButtonWaitsWithoutAReason() {
+        val gate = showPageWhileTheBadgeIsRead(abbottPerson())
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+        assertBesideEdit()                                                       // the header doesn't move when it lands
+        gate.release()
+        waitForNfcEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+        assertBesideEdit()
+    }
+
+    /** Offline the page has what the list row knows, and the badge is the phone's own: writing still works. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun offlineStillWrites() {
+        val api = FakeKioskApi().apply {
+            rolodexWorkersResult = { throw ApiError(0, "network") }
+            rolodexWorkerResult = { throw ApiError(0, "network") }
+        }
+        val c = admin(api, FakeNfcCards(NfcState.ON), listOf(abbottPerson()))
+        val cache = RolodexCache("2026-10-22T20:42:00Z", listOf(abbott), ROLODEX_OPTIONS)
+        runBlocking { c.db.meta().put(MetaEntity(ROLODEX_META_KEY, KioskJson.encodeToString(RolodexCache.serializer(), cache))) }
+        showRoute(c)
+        waitFor("rolodex-row-p-abbott")
+        compose.onNodeWithTag("rolodex-row-p-abbott").performClick()
+        waitForText("Phone and email need a connection.")
+        compose.onNodeWithTag("worker-edit").assertIsNotEnabled()
+        compose.onNodeWithTag("worker-nfc").assertIsDisplayed()
+        waitForNfcEnabled()
+    }
+
+    /** A phone never set up (empty people table): the badge comes from the server's people list, so writing works. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun noKioskSetupStillWrites() {
+        val api = FakeKioskApi().apply { people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", badge_uid = "b-1"))) } }
+        showPage(abbott, rolodexDetail(abbott), api = api, nfc = FakeNfcCards(NfcState.ON))
+        waitForNfcEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+    }
+
+    /**
+     * A phone never set up: the badges' owners from the server's people list reach the dialog, so a
+     * card holding another worker's badge is named in the overwrite question.
+     */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun noKioskSetupNamesAnotherWorkersCard() {
+        val fake = FakeNfcCards(NfcState.ON)
+        val api = FakeKioskApi().apply {
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", badge_uid = "b-1"), KioskPersonRow("p-carter", "Ben Carter", badge_uid = "c-9"))) }
+        }
+        showPage(abbott, rolodexDetail(abbott), api = api, nfc = fake)          // an empty people table
+        waitForNfcEnabled()
+        compose.onNodeWithTag("worker-nfc").performClick()
+        waitFor("nfc-write-dialog")
+        compose.waitUntilIdlingMain { fake.reading }
+        val card = FakeNfcCard(content = CardContent.Text("C-9"))
+        fake.tap(card)
+        compose.waitForIdle()
+        compose.onNodeWithTag("nfc-write-text").assertTextEquals("This card is Ben Carter's badge. Write Ann Abbott's badge over it?")
+        assertTrue(card.written.isEmpty())
+    }
+
+    /** Not Edit's rules: writing a card changes nothing on the worker's record. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun notGatedOnEdit() {
+        showPage(abbott, rolodexDetail(abbott, canEdit = false), nfc = FakeNfcCards(NfcState.ON), people = listOf(abbottPerson()))
+        compose.onNodeWithTag("worker-edit").assertIsNotEnabled()
+        waitForNfcEnabled()
+        compose.onNodeWithText(noBadge).assertDoesNotExist()
+    }
+
+    /** The button opens the writer for this worker: their name, and their badge written to the card. */
+    @Config(qualifiers = "w360dp-h800dp")
+    @Test fun theButtonWritesThisWorkersBadge() {
+        val fake = FakeNfcCards(NfcState.ON)
+        showPage(abbott, rolodexDetail(abbott), nfc = fake, people = listOf(abbottPerson(badge = "B-1")))
+        waitForNfcEnabled()
+        compose.onNodeWithTag("worker-nfc").performClick()
+        waitFor("nfc-write-dialog")
+        compose.onNode(hasText("Ann Abbott") and hasAnyAncestor(hasTestTag("nfc-write-dialog"))).assertIsDisplayed()
+        compose.waitUntilIdlingMain { fake.reading }
+        val card = FakeNfcCard()
+        fake.tap(card)
+        compose.waitForIdle()
+        assertEquals("b-1", badgeText(card.written.single()))
+        compose.onNodeWithTag("nfc-write-done").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("nfc-write-dialog").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntilIdlingMain { !fake.reading }
     }
 }

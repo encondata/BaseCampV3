@@ -427,6 +427,14 @@ class InternetTestUiTest {
      * shows, and never on a Time Clock station's, where nobody is signed in.
      */
 
+    /** A container whose API is a fake: the signed-in Time Clock reads the server's people list
+     *  as it opens, and a test must not reach a real server. Call it first, before any setting. */
+    private fun useFakeApi() {
+        c.scope.cancel()
+        c.db.close()
+        c = testContainer(api = FakeKioskApi())
+    }
+
     /** The regular kiosk's Time Clock (KIOSK mode), signed in, with the Settings route to land on. */
     private fun showSignedInTimeClock() {
         c.auth.completePair(fakeSession())
@@ -444,6 +452,7 @@ class InternetTestUiTest {
     }
 
     @Test fun timeClockShowsTheChipWhileSignedInAndOn() {
+        useFakeApi()
         showSignedInTimeClock()
         assertEquals(0, count("Net test"))
 
@@ -458,6 +467,7 @@ class InternetTestUiTest {
     }
 
     @Test fun theTimeClockChipOpensDeveloperSettings() {
+        useFakeApi()
         runBlocking { c.internetTest.setEnabled(true) }
         showSignedInTimeClock()
         awaitText("Net test")
@@ -480,6 +490,7 @@ class InternetTestUiTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "w320dp-h533dp-hdpi")
     fun theTimeClockChipLeavesTheWordmarkAloneOnA320dpHandheld() {
+        useFakeApi()
         showSignedInTimeClock()
         val brand = layoutOf("ServerSherpa").size.width
         val tagline = layoutOf(TC_TAGLINE).size.width

@@ -19,7 +19,7 @@ open class FakeKioskApi : KioskApi {
     var setupOptionsResult: () -> SetupOptions = { SetupOptions() }
     var submitSetupResult: (KioskSetupIn) -> KioskSetupResult = { throw ApiError(500, "unknown_error") }
     var assets: () -> KioskAssetsSync = { KioskAssetsSync("i1", "Move", "now") }
-    var people: () -> KioskPeopleSync = { KioskPeopleSync("now") }
+    var people: suspend () -> KioskPeopleSync = { KioskPeopleSync("now") }
     var containers: () -> KioskContainersSync = { KioskContainersSync("i1", "now") }
     var trucks: () -> KioskTrucksSync = { KioskTrucksSync("i1", "now") }
     /** The raw /kiosk/sync/assets body; null encodes [assets]. */

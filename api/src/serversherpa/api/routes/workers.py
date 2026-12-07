@@ -30,7 +30,8 @@ from serversherpa.api.schemas import (
     WorkerProfileIn,
 )
 from serversherpa.api.worker_edits import (
-    apply_person_update, apply_profile_update, initiative_history, visible_workers_query,
+    active_worker_role_condition, apply_person_update, apply_profile_update,
+    initiative_history, visible_workers_query,
 )
 from serversherpa.db.models import (
     Partner,
@@ -65,8 +66,7 @@ async def _require_worker(db: AsyncSession, person_id: uuid.UUID) -> Person:
     has_role = await db.scalar(
         select(PersonRole.id).where(
             PersonRole.person_id == person_id,
-            PersonRole.role == "worker",
-            PersonRole.revoked_at.is_(None),
+            active_worker_role_condition(),
         ).limit(1))
     if has_role is None:
         raise _err(422, "not_a_worker")

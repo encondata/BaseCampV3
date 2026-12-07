@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskPersonRow
 import com.serversherpa.kiosk.core.model.RolodexDetail
 import com.serversherpa.kiosk.core.model.RolodexOptions
 import com.serversherpa.kiosk.core.model.RolodexPhotoOut
@@ -33,7 +34,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -90,6 +93,15 @@ data class RolodexUi(
     /** The list's error: no list to show, or the server refused it. */
     val listError: String? = null,
     val options: RolodexOptions = RolodexOptions(),
+    /**
+     * The selected worker's badge (Write NFC card): from the phone's people table, else the server's
+     * people list. Null until read, and when neither has it (offline, or no badge).
+     */
+    val badgeUid: String? = null,
+    /** Whose badge [badgeUid] is: the worker whose read has landed, null while it is on its way. Tells "no badge" from "not read yet". */
+    val badgeFor: String? = null,
+    /** Each known badge, trimmed and lowercased, to its worker's name: names another worker's card. Lands with [badgeUid]. */
+    val badgeOwners: Map<String, String> = emptyMap(),
 ) {
     /** The selected worker's list row: the page shows it offline, and before the detail lands. */
     val selectedRow: RolodexRow? get() = selectedId?.let { id -> rows.firstOrNull { it.person_id == id } }
@@ -146,16 +158,21 @@ internal fun levelChoices(options: RolodexOptions, detail: RolodexDetail): List<
 /**
  * The person in the local people table (the Time Clock's offline roster) as the Rolodex now has
  * them, so the Time Clock finds them before the next sync. The RFID tag and badge, which the
- * detail doesn't carry, are kept.
+ * detail doesn't carry, are kept; where the row has none (or no row yet), they come from
+ * [server], the worker's row in the server's people list, so their card works at once. A blank
+ * value counts as none.
  */
-internal suspend fun KioskDatabase.upsertWorker(d: RolodexDetail) = withTransaction {
+internal suspend fun KioskDatabase.upsertWorker(d: RolodexDetail, server: KioskPersonRow? = null) = withTransaction {
     val old = people().get(d.person_id)
     people().insertAll(listOf(PersonEntity(
         id = d.person_id, displayName = d.display_name, firstName = d.first_name, lastName = d.last_name,
-        preferredName = d.preferred_name, rfidTag = old?.rfidTag, isWorker = true, hasAccount = d.has_account,
-        badgeUid = old?.badgeUid, jobTitle = d.job_title, externalId = d.external_id,
+        preferredName = d.preferred_name, rfidTag = old?.rfidTag.present() ?: server?.rfid_tag.present(), isWorker = true, hasAccount = d.has_account,
+        badgeUid = old?.badgeUid.present() ?: server?.badge_uid.present(), jobTitle = d.job_title, externalId = d.external_id,
     )))
 }
+
+/** This value as given, or null when blank (spaces only): the one rule for a blank badge or tag counting as none. */
+private fun String?.present(): String? = this?.takeIf { it.isNotBlank() }
 
 /**
  * The Rolodex (spec §4.2–§4.3): the A–Z worker list with search and filters, the selected worker's
@@ -190,6 +207,14 @@ class RolodexViewModel(
     private var rows: List<RolodexRow> = emptyList()
     private var loadJob: Job? = null
     private var detailJob: Job? = null
+    /** The open worker's badge read: a newer one stops it, so a slow older read can't land last. */
+    private var badgeJob: Job? = null
+    /** Workers just created whose roster row still waits for their badge from the server's list (see [settlePeople]). */
+    private val pendingBadge = mutableSetOf<String>()
+    /** The server's people list for badges, held for this visit; null when not read, or once the read failed. Scope's thread only. */
+    private var heldPeople: Deferred<List<KioskPersonRow>?>? = null
+    /** The last list a held read gave, waited on or not: a later read that fails (a refresh offline) keeps it. Scope's thread only. */
+    private var lastPeople: List<KioskPersonRow>? = null
 
     init { load() }
 
@@ -204,8 +229,14 @@ class RolodexViewModel(
         }
     }
 
-    /** Reads the list from the server again (the refresh action). */
+    /**
+     * Reads the list from the server again (the refresh action), and the open worker's badge: the
+     * held server people list is dropped, so it is read again too. If that read fails, the last
+     * list a read gave is kept, so a badge already shown stays.
+     */
     fun refresh() {
+        heldPeople = null
+        _state.value.selectedId?.let(::readBadge)
         if (loadJob?.isActive == true) return
         loadJob = scope.launch { fetch() }
     }
@@ -244,9 +275,14 @@ class RolodexViewModel(
                 err?.status == 403 -> {
                     setIndex(emptyList())
                     deleteCache()
+                    // The server's people list goes too, with the badge read that might bring it back.
+                    badgeJob?.cancel()
+                    heldPeople = null
+                    lastPeople = null
+                    pendingBadge.clear()
                     _state.update {
                         project(it.copy(loading = false, offline = false, cachedAt = null, listError = rolodexErrorText(err.code),
-                            selectedId = null, detail = null, editing = null, error = null))
+                            selectedId = null, detail = null, editing = null, error = null, badgeUid = null, badgeFor = null, badgeOwners = emptyMap()))
                     }
                 }
                 else -> _state.update { it.copy(loading = false, listError = rolodexErrorText(err?.code)) }
@@ -267,8 +303,91 @@ class RolodexViewModel(
         if (s.editing != null && personId != null && personId != s.selectedId) return
         if (personId != null && personId == s.selectedId && (s.detail != null || s.detailLoading)) return
         detailJob?.cancel()
-        _state.update { it.copy(selectedId = personId, detail = null, editing = null, error = null, detailLoading = personId != null) }
-        if (personId != null) detailJob = scope.launch { loadDetail(personId) }
+        _state.update { it.copy(selectedId = personId, detail = null, editing = null, error = null, detailLoading = personId != null, badgeUid = null, badgeFor = null, badgeOwners = emptyMap()) }
+        if (personId != null) {
+            detailJob = scope.launch { loadDetail(personId) }
+            readBadge(personId)
+        }
+    }
+
+    /**
+     * Reads [personId]'s badge and every badge's owner, for Write NFC card. The phone's people table
+     * first (offline, no server call); a worker it has no badge for (never set up, or just made with
+     * + New) comes from the server's people list. Lands only while they are still the one open,
+     * and stops an earlier read (which might still be waiting on the network). A badge from the
+     * server also goes on the worker's row in the people table, with their RFID tag where the row
+     * has none, so their card works on the Time Clock at once; a worker the table doesn't have gets
+     * no row.
+     */
+    private fun readBadge(personId: String) {
+        badgeJob?.cancel()
+        badgeJob = scope.launch {
+            val phone = try { db.people().all() } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            val phoneBadges = phone.map { it.badgeUid to it.displayName }
+            val onPhone = phone.firstOrNull { it.id == personId }?.badgeUid.trimmedOrNull()
+            val server = if (onPhone != null) emptyList() else serverPeople(personId).orEmpty()
+            // The worker in the server's list, when it gives them a badge (never read when the phone has one).
+            val mine = server.firstOrNull { it.id == personId }?.takeIf { it.badge_uid.present() != null }
+            val badge = onPhone ?: mine?.badge_uid.trimmedOrNull()
+            // The server's name wins on the same badge.
+            val owners = ownersOf(phoneBadges + server.map { it.badge_uid to it.display_name })
+            _state.update { if (it.selectedId == personId) it.copy(badgeUid = badge, badgeFor = personId, badgeOwners = owners) else it }
+            if (mine != null) {
+                try { db.people().fillBadge(personId, mine.badge_uid, mine.rfid_tag.present()) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings it */ }
+            }
+        }
+    }
+
+    /**
+     * The server's people list (GET /kiosk/sync/people, which needs no Kiosk Setup), read once per
+     * visit: selects while it is on its way share the read, later ones reuse it, and a held list
+     * without [personId] (a worker made since) is read again. When the read fails, the last list
+     * a read gave (null if none has); the next select reads again. Held in memory: never copied
+     * into the people table (the move sync's; only one worker's missing badge and tag go there, by
+     * [readBadge], [save] and [settlePeople]'s fill for a worker just created) nor the list cache (it has no badges).
+     */
+    private suspend fun serverPeople(personId: String): List<KioskPersonRow>? {
+        val held = heldPeople
+        val people = (held ?: readPeople()).await()
+        if (held == null || people == null || people.any { it.id == personId }) return people ?: lastPeople
+        if (heldPeople === held) heldPeople = null
+        return (heldPeople ?: readPeople()).await() ?: lastPeople
+    }
+
+    /**
+     * Starts reading the server's people list and holds the read; a failed one gives null. The read
+     * is the scope's, not a waiting badge job's, so it settles ([settlePeople]) when it ends, whether
+     * anyone still waits on it or not.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun readPeople(): Deferred<List<KioskPersonRow>?> = scope.async {
+        try { read { api.syncPeople() }.people } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    }.also { read ->
+        heldPeople = read
+        // Runs where the read ends, on the scope's thread; at once if it has already ended. A
+        // cancelled read (the scope ending) has no list and counts as failed.
+        read.invokeOnCompletion { cause -> settlePeople(read, if (cause == null) read.getCompleted() else null) }
+    }
+
+    /**
+     * A server read that has ended, with its list ([people] null when it failed). Only while it is
+     * still the held read: its list becomes the last good one, and a failed read is dropped so the
+     * next select reads again. A read dropped meanwhile (a refresh) is not held, but a list it gave still
+     * fills a pending worker's badge; a refused list gives none (the 403 path clears the pending badges).
+     */
+    private fun settlePeople(read: Deferred<List<KioskPersonRow>?>, people: List<KioskPersonRow>?) {
+        // A worker just created gets their badge from any list that has them, even when the admin
+        // moved on and no badge job waits for this read.
+        if (people != null && pendingBadge.isNotEmpty()) {
+            for (row in people) {
+                if (row.badge_uid.present() == null || !pendingBadge.remove(row.id)) continue
+                scope.launch {
+                    try { db.people().fillBadge(row.id, row.badge_uid, row.rfid_tag.present()) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings it */ }
+                }
+            }
+        }
+        if (heldPeople !== read) return
+        if (people == null) heldPeople = null else lastPeople = people
     }
 
     private suspend fun loadDetail(personId: String) {
@@ -309,7 +428,8 @@ class RolodexViewModel(
     /**
      * Sends only the changed fields (cleared ones as null). A second tap while saving does nothing.
      * A failure keeps the form as typed and shows the spec's words; success updates the page, the
-     * list row, the offline copy and the Time Clock's roster.
+     * list row, the offline copy and the Time Clock's roster (with the badge and RFID tag from the
+     * last server people list read, where the roster has none; no new read).
      */
     fun save() {
         val s = _state.value
@@ -326,7 +446,9 @@ class RolodexViewModel(
                 // runs to its answer, and the roster gets the result.
                 val updated = withContext(NonCancellable) {
                     api.rolodexUpdate(detail.person_id, patch).also { saved ->
-                        try { db.upsertWorker(saved) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings it */ }
+                        // Read on the scope's thread, when the PATCH answers: the latest list a read gave.
+                        val server = lastPeople?.firstOrNull { it.id == saved.person_id }
+                        try { db.upsertWorker(saved, server) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings it */ }
                     }
                 }
                 replaceRow(updated.toRow())
@@ -366,13 +488,17 @@ class RolodexViewModel(
 
     /**
      * A worker just created: their page opens from the create's answer (no fetch), their row joins
-     * the list (no reload), the Time Clock's roster has them, and the offline copy follows.
+     * the list (no reload), the Time Clock's roster has them, and the offline copy follows. Their
+     * roster row gets its badge and RFID tag when [readBadge] reads them from the server, or from
+     * any later people list that has them (kept in [pendingBadge] until then).
      */
     private suspend fun openCreated(created: RolodexDetail) {
         try { db.upsertWorker(created) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the next people sync brings them */ }
         replaceRow(created.toRow())
         detailJob?.cancel()
-        _state.update { project(it.copy(selectedId = created.person_id, detail = created, detailLoading = false, editing = null, error = null)) }
+        _state.update { project(it.copy(selectedId = created.person_id, detail = created, detailLoading = false, editing = null, error = null, badgeUid = null, badgeFor = null, badgeOwners = emptyMap())) }
+        pendingBadge.add(created.person_id)
+        readBadge(created.person_id)
         writeCache()
     }
 
@@ -392,6 +518,13 @@ class RolodexViewModel(
     fun errorText(code: String?): String = rolodexErrorText(code)
 
     // ── helpers ──
+
+    /** A badge, trimmed; null when blank (by the same rule as [present]). */
+    private fun String?.trimmedOrNull(): String? = present()?.trim()
+
+    /** Each (badge, name), its badge trimmed and lowercased; people without a badge are left out. A later pair wins on the same badge. */
+    private fun ownersOf(people: List<Pair<String?, String>>): Map<String, String> =
+        people.mapNotNull { (badge, name) -> badge.trimmedOrNull()?.lowercase()?.let { it to name } }.toMap()
 
     private fun entry(row: RolodexRow) = Entry(row, sortKey(row), searchWords(row), sectionLetter(row.last_name))
 

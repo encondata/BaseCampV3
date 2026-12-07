@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -32,9 +34,14 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.input.camera.CameraScanSheet
+import com.serversherpa.kiosk.input.nfc.CardContent
+import com.serversherpa.kiosk.input.nfc.NfcReaderEffect
 import com.serversherpa.kiosk.ui.components.CameraIcon
 import com.serversherpa.kiosk.ui.components.LocalSledScanGuard
 import com.serversherpa.kiosk.ui.screens.timeclock.flow.TcStep
@@ -54,14 +61,16 @@ import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcColors
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.TcShell
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.VerifyBadge
 import com.serversherpa.kiosk.ui.screens.timeclock.screens.Welcome
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 /**
  * The guided time clock on screen, in either mode: the shell, the step's screen, and the inputs
  * the view model needs — scans from the [com.serversherpa.kiosk.input.ScanBus] (DataWedge and the
- * camera sheet), hardware keys on Welcome (a reader that types like a keyboard; on Enter Your Name
- * the search box is a real text field with the system keyboard), and every touch or key for the
- * idle countdown. Both typed routes go through [LocalSledScanGuard]. All state is the view model's.
+ * camera sheet), NFC card taps (the phone is held in reader mode while this is shown), hardware
+ * keys on Welcome (a reader that types like a keyboard; on Enter Your Name the search box is a
+ * real text field with the system keyboard), and every touch or key for the idle countdown. Both
+ * typed routes go through [LocalSledScanGuard]. All state is the view model's.
  *
  * Station mode (Task 4) passes [onSettings] for the gear on Welcome, and [paused] / [keyMissing]
  * when the station key is lapsed or missing; Welcome then takes nobody.
@@ -87,9 +96,33 @@ fun TimeclockFlowScreen(
     val catchesKeys by rememberUpdatedState(welcomeKeys)
 
     LaunchedEffect(vm) { container.scanBus.events.collect { if (takesInput) vm.onScan(it.value) } }
+    // A card tapped on the phone's NFC: read on the NFC thread, handed to the view model on the
+    // main thread. Never onto the scan bus, so no other screen hears it. Stopping reader mode
+    // doesn't wait for a callback already under way, so the hand-off runs only while this screen
+    // is still shown and resumed; a tap that arrives as it pauses or leaves is dropped. A card
+    // taken closes the camera sheet, as a camera scan does, so a card nobody owns shows its
+    // red flash and message rather than hiding them under the sheet.
+    val context = LocalContext.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val active = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) { onDispose { active.set(false) } }
+    NfcReaderEffect(container.nfc) { card ->
+        val text = (card.content as? CardContent.Text)?.value
+        mainExecutor.execute {
+            val live = active.get() && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (live && takesInput) {
+                camera = false
+                vm.onCard(text)
+            }
+        }
+    }
 
-    // A full-screen dialog: it floats over the flow rather than replacing it.
+    // A full-screen dialog: it floats over the flow rather than replacing it. The sheet is a
+    // dialog, so reader mode and the scan bus still reach the flow under it: a card taken closes
+    // it (above), and once a scan moves the flow off Welcome / Enter Your Name, the sheet closes.
     if (camera) CameraScanSheet(onScan = { container.scanBus.publish(it) }, onDismiss = { camera = false }, qrOnly = true)
+    LaunchedEffect(typing) { if (!typing) camera = false }
 
     BackHandler(enabled = ui.hasBack) { vm.back() }
 

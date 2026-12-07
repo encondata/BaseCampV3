@@ -69,6 +69,7 @@ from serversherpa.api.schemas import (
     KioskRolodexWorkerOut,
 )
 from serversherpa.api.worker_edits import (
+    active_worker_role_condition,
     apply_person_update,
     apply_profile_update,
     get_or_create_profile,
@@ -449,8 +450,8 @@ async def find_duplicates(
 
     # Pass 2: the match cards, for the matches only.
     is_worker = exists().where(
-        PersonRole.person_id == Person.id, PersonRole.role == "worker",
-        PersonRole.revoked_at.is_(None)).label("is_worker")
+        PersonRole.person_id == Person.id,
+        active_worker_role_condition()).label("is_worker")
     rows = (await db.execute(
         select(Person, is_worker, UserAccount.person_id, Partner.name)
         .outerjoin(UserAccount, UserAccount.person_id == Person.id)
@@ -602,9 +603,8 @@ async def update_rolodex_worker(
         if profile_data:
             await apply_profile_update(db, actor, person.id, profile_data, audit_extra=extra)
         else:
-            # /kiosk/sync/people reads the profile row as "is a worker", and
-            # the apps put a saved worker into the Time Clock's roster, so a
-            # save always leaves one (the portal's Add person makes none).
+            # A save always leaves a profile row (Active), as + New makes
+            # one; the portal's Add person makes none.
             await get_or_create_profile(db, person.id, actor.person.id)
         await db.commit()
     except IntegrityError as exc:
