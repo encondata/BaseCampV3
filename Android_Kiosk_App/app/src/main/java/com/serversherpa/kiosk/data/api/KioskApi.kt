@@ -124,6 +124,10 @@ interface KioskApi {
 
     suspend fun setupOptions(): SetupOptions
     suspend fun submitSetup(body: KioskSetupIn): KioskSetupResult
+    /** POST /kiosk/setup/clear: the server clears this kiosk's setup (move, site, scan type, any
+     *  station type and key). 404 device_not_found, 403 move_locked, 423 read-only. An older server
+     *  without the route answers 404 or 405. */
+    suspend fun clearSetup(serial: String)
     suspend fun syncAssets(initiativeId: String): KioskAssetsSync
     suspend fun syncPeople(): KioskPeopleSync
     suspend fun syncContainers(initiativeId: String): KioskContainersSync

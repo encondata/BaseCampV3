@@ -22,6 +22,7 @@ import com.serversherpa.kiosk.data.station.StationKeyStore
 import com.serversherpa.kiosk.data.station.StationStatus
 import com.serversherpa.kiosk.data.sync.Sync
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runCurrent
@@ -216,7 +217,8 @@ class KioskSetupViewModelTest {
 
     private class Rig(val vm: KioskSetupViewModel, val api: FakeKioskApi, val prefs: KioskPrefs, val keys: StationKeyStore, val bodies: MutableList<KioskSetupIn>, val events: MutableList<String>)
 
-    private fun kotlinx.coroutines.test.TestScope.rig(name: String, preKey: String? = null): Rig {
+    /** [saved] runs on the prefs before the ViewModel is made (a setup it opens on). */
+    private suspend fun kotlinx.coroutines.test.TestScope.rig(name: String, preKey: String? = null, saved: suspend (KioskPrefs) -> Unit = {}): Rig {
         val bodies = mutableListOf<KioskSetupIn>()
         val events = mutableListOf<String>()
         val api = FakeKioskApi().apply {
@@ -229,6 +231,7 @@ class KioskSetupViewModelTest {
             issueStationKeyResult = { events += "issue"; "tc-key-1" }
         }
         val prefs = KioskPrefs(PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "$name.preferences_pb") })
+        saved(prefs)
         val keys = StationKeyStore(MemorySecretStore())
         if (preKey != null) keys.put(preKey, ORIGIN)
         val sync = Sync(api, KioskDatabase.inMemory(ApplicationProvider.getApplicationContext()), backgroundScope)
@@ -236,6 +239,7 @@ class KioskSetupViewModelTest {
             api, prefs, Identity(prefs), sync, backgroundScope,
             station = StationStatus(keys, apiBase = { "https://api.example.com" }, io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler)),
             signInBeat = { events += "beat" }, signOut = { events += "signOut" },
+            onSetupCleared = { events += "setupCleared" },
         )
         return Rig(vm, api, prefs, keys, bodies, events)
     }
@@ -343,5 +347,79 @@ class KioskSetupViewModelTest {
         assertNull(r.keys.get(ORIGIN))
         assertNull(r.prefs.setupSelection.first()?.stationType)
         assertEquals(false, "signOut" in r.events)
+    }
+
+    // ---- Clear setup ----
+
+    /** A Time Clock station on its summary: set up, holding its key, with a portal clear's
+     *  "administrator cleared" notice still up. */
+    private suspend fun kotlinx.coroutines.test.TestScope.stationOnItsSummary(name: String): Rig {
+        val r = rig(name, preKey = "tc-key") { prefs ->
+            prefs.applySetupClear("pc1")
+            prefs.setSetupSelection(KioskSetupSelection(siteId = "s9", siteName = "Yard", siteRole = "other", stationType = "timeclock"))
+            prefs.setSetupState(SetupState.COMPLETE)
+        }
+        settle()
+        assertEquals(false, r.vm.state.value.wizardOpen)
+        return r
+    }
+
+    @Test fun clearSetupClearsTheServerThenThePhone() = runTest {
+        val r = stationOnItsSummary("x1")
+        // Server first: while the call is out, the phone still holds its key and its setup.
+        r.api.clearSetupResult = { r.events += "server key=${r.keys.get(ORIGIN)} type=${r.prefs.setupSelection.first()?.stationType}" }
+        var cleared = 0
+        r.vm.clearSetup { cleared++ }; settle()
+        assertEquals(listOf(Identity(r.prefs).get().serial), r.api.clearSetups)
+        assertEquals(listOf("server key=tc-key type=timeclock", "setupCleared"), r.events)
+        assertNull(r.keys.get(ORIGIN))
+        assertNull(r.prefs.setupSelection.first())
+        assertEquals(SetupState.INCOMPLETE, r.prefs.setupState.first())
+        assertEquals(false, r.prefs.setupClear.first()?.notice)
+        assertEquals(1, cleared)
+        assertEquals(false, r.vm.state.value.clearing)
+        assertNull(r.vm.state.value.clearError)
+        // The dropped setup restarts the wizard behind the trip Home, so a later visit starts fresh.
+        assertEquals(true, r.vm.state.value.wizardOpen)
+        assertEquals(0, r.vm.state.value.step)
+    }
+
+    @Test fun clearSetupFailureKeepsEverything() = runTest {
+        for (error in listOf(ApiError(404, "not_found"), ApiError(0, "network"), ApiError(403, "move_locked"))) {
+            val r = stationOnItsSummary("f${error.status}")
+            r.api.clearSetupResult = { throw error }
+            var cleared = 0
+            r.vm.clearSetup { cleared++ }; settle()
+            assertEquals(error.code, r.vm.state.value.clearError)
+            assertEquals(false, r.vm.state.value.clearing)
+            assertEquals("tc-key", r.keys.get(ORIGIN))
+            assertEquals("timeclock", r.prefs.setupSelection.first()?.stationType)
+            assertEquals(SetupState.COMPLETE, r.prefs.setupState.first())
+            assertEquals(true, r.prefs.setupClear.first()?.notice)
+            assertEquals(false, r.vm.state.value.wizardOpen)             // still the summary
+            assertEquals(emptyList<String>(), r.events)
+            assertEquals(0, cleared)
+            // Try again: this time the server answers.
+            r.api.clearSetupResult = { }
+            r.vm.clearSetup { cleared++ }; settle()
+            assertNull(r.vm.state.value.clearError)
+            assertEquals(1, cleared)
+            assertNull(r.prefs.setupSelection.first())
+        }
+    }
+
+    @Test fun clearSetupCallsTheServerOnce() = runTest {
+        val r = stationOnItsSummary("x2")
+        val answer = CompletableDeferred<Unit>()
+        r.api.clearSetupResult = { answer.await() }
+        var cleared = 0
+        r.vm.clearSetup { cleared++ }; settle()
+        assertEquals(true, r.vm.state.value.clearing)
+        r.vm.clearSetup { cleared++ }; settle()                        // a second tap while the first is out
+        answer.complete(Unit); settle()
+        assertEquals(1, r.api.clearSetups.size)
+        assertEquals(1, cleared)
+        assertEquals(listOf("setupCleared"), r.events)
+        assertEquals(false, r.vm.state.value.clearing)
     }
 }

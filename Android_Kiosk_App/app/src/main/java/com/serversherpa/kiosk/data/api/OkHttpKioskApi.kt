@@ -22,6 +22,7 @@ import com.serversherpa.kiosk.core.model.KioskRfidEnroll
 import com.serversherpa.kiosk.core.model.KioskRfidEnrollIn
 import com.serversherpa.kiosk.core.model.KioskScanBatchIn
 import com.serversherpa.kiosk.core.model.KioskScanBatchOut
+import com.serversherpa.kiosk.core.model.KioskSetupClearIn
 import com.serversherpa.kiosk.core.model.KioskSetupIn
 import com.serversherpa.kiosk.core.model.KioskSetupResult
 import com.serversherpa.kiosk.core.model.KioskSignOutIn
@@ -333,6 +334,11 @@ class OkHttpKioskApi(
 
     override suspend fun submitSetup(body: KioskSetupIn): KioskSetupResult =
         parse(authed { url(apiUrl("/kiosk/setup")).post(jsonBody(KioskSetupIn.serializer(), body)) }, KioskSetupResult.serializer())
+
+    override suspend fun clearSetup(serial: String) {
+        authed { url(apiUrl("/kiosk/setup/clear")).post(jsonBody(KioskSetupClearIn.serializer(), KioskSetupClearIn(serial))) }
+            .use { if (!it.isSuccessful) throw errorFrom(it) }
+    }
 
     override suspend fun syncAssets(initiativeId: String): KioskAssetsSync =
         KioskJson.decodeFromString(KioskAssetsSync.serializer(), assetsSyncRaw(initiativeId))

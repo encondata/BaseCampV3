@@ -3,15 +3,22 @@ package com.serversherpa.kiosk.ui.screens.setup
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,6 +42,7 @@ import com.serversherpa.kiosk.ui.theme.ChipTone
 import com.serversherpa.kiosk.ui.theme.FragmentMono
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KioskSetupScreen(nav: NavHostController) {
     val container = LocalAppContainer.current
@@ -45,6 +53,7 @@ fun KioskSetupScreen(nav: NavHostController) {
             station = container.station,
             signInBeat = { container.heartbeat.signInNow() },
             signOut = { container.logout() },
+            onSetupCleared = { container.internetTest.onSetupDropped() }, // INTERNET-TEST
         )
     }
     // A move-password session is locked to its move: no "No move" for it (KioskSetup.tsx).
@@ -55,6 +64,7 @@ fun KioskSetupScreen(nav: NavHostController) {
     val setupState by vm.setupState.collectAsStateWithLifecycle()
     val sync by container.sync.status.collectAsStateWithLifecycle()
     val setupClear by container.prefs.setupClear.collectAsStateWithLifecycle(initialValue = null)
+    var confirmClear by remember { mutableStateOf(false) }
 
     Column {
         PageHeader("Kiosk · Setup", "Kiosk setup")
@@ -74,10 +84,26 @@ fun KioskSetupScreen(nav: NavHostController) {
                     style = MaterialTheme.typography.bodyLarge)
                 SyncSection(sync, onSync = { vm.resync() })
             }
-            Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ui.clearError?.let { KioskToast("Couldn't clear the kiosk setup ($it). Try again.", error = true) }
+            // Wraps on a narrow phone (360 dp), so no button sits off-screen.
+            FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 MiniButton("Change setup", { vm.openWizard(true) })
+                MiniButton(if (ui.clearing) "Clearing…" else "Clear setup", { confirmClear = true }, enabled = !ui.clearing)
                 SolidButton("Go to home", { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } })
             }
+            if (confirmClear) AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("Clear setup?") },
+                text = { Text("This kiosk goes back to not set up: its move, site and scan type are cleared, and a Time Clock station stops being one. Unsent scans, your sign-in and fingerprint sign-in stay.") },
+                confirmButton = {
+                    TextButton({
+                        confirmClear = false
+                        // Home; the next feature tap goes through the setup gate to Kiosk Setup.
+                        vm.clearSetup { nav.navigate(Routes.HOME) { popUpTo(Routes.HOME) { inclusive = true } } }
+                    }) { Text("Clear setup", color = ChipTone.RED.text) }
+                },
+                dismissButton = { TextButton({ confirmClear = false }) { Text("Cancel") } },
+            )
             return@Column
         }
         Text(stepLabel(ui.step, ui.kind), fontFamily = FragmentMono, style = MaterialTheme.typography.labelSmall, color = c.textMute)

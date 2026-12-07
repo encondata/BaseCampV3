@@ -53,6 +53,8 @@ data class SetupUi(
     val submitting: Boolean = false, val submitError: String? = null,
     /** A Time Clock setup was saved but its station key didn't arrive: the error code. */
     val keyError: String? = null,
+    /** "Clear setup" is under way; the error code of its last failure. */
+    val clearing: Boolean = false, val clearError: String? = null,
 )
 
 private fun day(iso: String): String = try {
@@ -86,6 +88,8 @@ class KioskSetupViewModel(
     private val station: StationStatus? = null,
     private val signInBeat: suspend () -> Unit = {},
     private val signOut: suspend () -> Unit = {},
+    /** After "Clear setup" has cleared the phone. */
+    private val onSetupCleared: suspend () -> Unit = {},
 ) : ViewModel() {
     private val scope = scopeOverride ?: viewModelScope
     val selection: StateFlow<KioskSetupSelection?> = prefs.setupSelection.stateIn(scope, SharingStarted.Eagerly, null)
@@ -126,7 +130,7 @@ class KioskSetupViewModel(
 
     /** The wizard at its first step with nothing chosen. */
     private fun fresh(ui: SetupUi) = ui.copy(
-        wizardOpen = true, step = 0, kind = null, submitError = null, keyError = null,
+        wizardOpen = true, step = 0, kind = null, submitError = null, keyError = null, clearError = null,
         initiativeId = "", siteId = "", scanStatus = "", noMove = false, noSite = false, labelKind = "top",
     )
 
@@ -262,6 +266,34 @@ class KioskSetupViewModel(
             }
             _state.update { it.copy(submitting = false, wizardOpen = false) }
             signOut()
+        }
+    }
+
+    /**
+     * "Clear setup": the server clears this kiosk's setup first (POST /kiosk/setup/clear). Only
+     * once it has answered does the phone drop its station key, then its setup (state
+     * INCOMPLETE) and any "administrator cleared" banner, and run [onSetupCleared]; then
+     * [onCleared]. If the call fails, nothing on the phone changes and [SetupUi.clearError] holds
+     * its code. One at a time. The dropped setup restarts the wizard (see init) for a later visit.
+     */
+    fun clearSetup(onCleared: () -> Unit) {
+        if (_state.value.clearing) return
+        _state.update { it.copy(clearing = true, clearError = null) }
+        scope.launch {
+            try {
+                api.clearSetup(identity.get().serial)
+                // The key first, so the phone is never left holding a station key with no setup.
+                station?.drop()
+                prefs.clearSetup()
+                prefs.dismissSetupClearNotice()
+                onSetupCleared()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _state.update { it.copy(clearing = false, clearError = (e as? ApiError)?.code ?: "unknown_error") }
+                return@launch
+            }
+            _state.update { it.copy(clearing = false) }
+            onCleared()
         }
     }
 

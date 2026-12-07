@@ -18,6 +18,10 @@ open class FakeKioskApi : KioskApi {
     var pollResult: () -> PairPoll = { PairPoll(PairStatus.PENDING, null) }
     var setupOptionsResult: () -> SetupOptions = { SetupOptions() }
     var submitSetupResult: (KioskSetupIn) -> KioskSetupResult = { throw ApiError(500, "unknown_error") }
+    /** Suspending, so a test can hold a clear open (a double tap). Each call is recorded in `calls`
+     *  and its serial in [clearSetups] first, so a refused one still shows. */
+    var clearSetupResult: suspend (String) -> Unit = { throw ApiError(500, "unknown_error") }
+    val clearSetups = ArrayList<String>()
     var assets: () -> KioskAssetsSync = { KioskAssetsSync("i1", "Move", "now") }
     var people: suspend () -> KioskPeopleSync = { KioskPeopleSync("now") }
     var containers: () -> KioskContainersSync = { KioskContainersSync("i1", "now") }
@@ -62,6 +66,7 @@ open class FakeKioskApi : KioskApi {
     override suspend fun biometricForget(serial: String) { calls += "bioForget:$serial"; bioForgetResult(serial) }
     override suspend fun setupOptions() = setupOptionsResult().also { calls += "setupOptions" }
     override suspend fun submitSetup(body: KioskSetupIn) = submitSetupResult(body).also { calls += "submitSetup" }
+    override suspend fun clearSetup(serial: String) { calls += "clearSetup"; clearSetups += serial; clearSetupResult(serial) }
     override suspend fun syncAssets(initiativeId: String) = assets().also { calls += "syncAssets" }
     override suspend fun syncPeople() = people().also { calls += "syncPeople" }
     override suspend fun syncContainers(initiativeId: String) = containers().also { calls += "syncContainers" }

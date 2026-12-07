@@ -156,6 +156,7 @@ class RemovalGuardTest {
             "$APP/ui/screens/timeclock/screens/ConfirmPerson.kt" to 2,
             "$APP/ui/screens/timeclock/screens/TcShell.kt" to 2,
             "$APP/ui/screens/settings/DeveloperPanel.kt" to 2,
+            "$APP/ui/screens/setup/KioskSetupScreen.kt" to 1,
             "$APP/ui/shell/KioskShell.kt" to 4,
         )
 
