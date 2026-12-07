@@ -1,7 +1,8 @@
 import pytest
 from sqlalchemy import select, text
 
-from serversherpa.db.models import AuditLog, PersonRole, Role
+from serversherpa.db.models import AuditLog, PersonRole, Role, RolePermission
+from tests.conftest import LEARNING_OFF_APPS
 
 
 async def login_admin(client, db, seeded_user):
@@ -23,6 +24,14 @@ def full_matrix(*, workers_delete=True):
     m = {res: {a: a in grants.get(res, ()) for a in ACTIONS} for res in REGISTRY}
     m["workers"]["delete"] = workers_delete
     return m
+
+
+def shown_matrix(*, workers_delete=True):
+    """full_matrix over only the resources the access catalog shows — what
+    the role editor sends back with Learning off."""
+    from serversherpa.access.resources import shown_resources
+    m = full_matrix(workers_delete=workers_delete)
+    return {res: m[res] for res in shown_resources()}
 
 
 async def test_admin_edits_staff_matrix_and_audits(client, db, seeded_user):
@@ -116,3 +125,81 @@ async def test_clone_and_delete_custom_role(client, db, seeded_user):
     assert resp.status_code == 204
     resp = await client.delete("/access/roles/staff", headers=hdrs)
     assert resp.json()["detail"]["code"] == "system_role"
+
+
+# ── Learning off: the hidden role and resource can't be edited ──
+
+
+async def test_hidden_learning_role_and_resource_are_refused(
+        learning_off, client, db, seeded_user):
+    hdrs = await login_admin(client, db, seeded_user)
+    resp = await client.put("/access/roles/learning_admin/matrix", headers=hdrs,
+                            json={"matrix": shown_matrix()})
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "role_not_found"
+    resp = await client.patch("/access/roles/learning_admin", headers=hdrs,
+                              json={"totp_required": True})
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "role_not_found"
+    resp = await client.delete("/access/roles/learning_admin", headers=hdrs)
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "role_not_found"
+
+    for cells in ({"view": True}, {"view": False}):
+        m = {**shown_matrix(), "learning": cells}
+        resp = await client.put("/access/roles/staff/matrix", headers=hdrs,
+                                json={"matrix": m})
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == "unknown_resource"
+
+    resp = await client.put("/access/resources/learning/gates", headers=hdrs,
+                            json={"group_ids": []})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "unknown_resource"
+
+
+async def test_role_matrix_save_keeps_hidden_learning_grants(
+        apps_env, client, db, seeded_user):
+    apps_env("")
+    hdrs = await login_admin(client, db, seeded_user)
+    on = full_matrix()
+    assert on["learning"]["view"] is True
+    resp = await client.put("/access/roles/staff/matrix", headers=hdrs,
+                            json={"matrix": on})
+    assert resp.status_code == 200, resp.text
+
+    apps_env(LEARNING_OFF_APPS)
+    resp = await client.put("/access/roles/staff/matrix", headers=hdrs,
+                            json={"matrix": shown_matrix(workers_delete=False)})
+    assert resp.status_code == 200, resp.text
+    kept = await db.scalar(select(RolePermission).where(
+        RolePermission.role == "staff", RolePermission.resource == "learning",
+        RolePermission.action == "view"))
+    assert kept is not None
+    gone = await db.scalar(select(RolePermission).where(
+        RolePermission.role == "staff", RolePermission.resource == "workers",
+        RolePermission.action == "delete"))
+    assert gone is None
+    rows = list(await db.scalars(select(AuditLog).where(
+        AuditLog.action == "matrix.update")))
+    assert [r.changes for r in rows if r.changes["revoked"]] == [
+        {"granted": [], "revoked": ["workers:delete"]}]
+
+
+async def test_cloning_the_hidden_learning_role_is_refused(
+        learning_off, client, db, seeded_user):
+    hdrs = await login_admin(client, db, seeded_user)
+    resp = await client.post("/access/roles", headers=hdrs, json={
+        "source": "learning_admin", "name": "trainer", "label": "Trainer", "rank": 30})
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "role_not_found"
+    assert await db.get(Role, "trainer") is None
+
+    # cloning a shown role copies its stored grants, the hidden ones included
+    resp = await client.post("/access/roles", headers=hdrs, json={
+        "source": "staff", "name": "ops_lead", "label": "Ops lead", "rank": 45})
+    assert resp.status_code == 201, resp.text
+    copied = await db.scalar(select(RolePermission).where(
+        RolePermission.role == "ops_lead", RolePermission.resource == "learning",
+        RolePermission.action == "view"))
+    assert copied is not None

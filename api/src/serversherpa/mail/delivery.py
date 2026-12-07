@@ -5,7 +5,10 @@ sent; a send error → back to `queued` with backoff, `failed` after
 MAX_ATTEMPTS; SMTP not configured → `skipped`; notification mail no longer
 wanted when its time comes (read, hidden, decided, turned down:
 notifications/email.py recheck_before_send) → `skipped` with a reason. Each
-outcome is also a row in the delivery log (notifications/delivery_log.py).
+outcome is also a row in the delivery log (notifications/delivery_log.py),
+except one: Learning mail queued before Learning was turned off is `skipped`
+with `learning_off` and leaves no log row, so the Delivery log never shows
+Learning while it is off.
 Nothing raises out of a row. Logs carry the row id, template, attempt count,
 exception class and SMTP code — never the address (smtplib error text embeds
 addresses; the full text lives only in the last_error column, and a log row's
@@ -21,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import EmailOutbox
-from serversherpa.mail.outbox import email_enabled
+from serversherpa.mail.outbox import email_enabled, learning_mail_blocked
 from serversherpa.mail.transport import send_email
 from serversherpa.notifications.delivery_log import record
 from serversherpa.notifications.email import recheck_before_send
@@ -91,6 +94,12 @@ def _skip(db: AsyncSession, row: EmailOutbox, reason: str) -> None:
 
 async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
     now = datetime.now(UTC)
+    if learning_mail_blocked(row.template, row.kind):
+        # Not _skip(): that writes a delivery-log row.
+        row.status = "skipped"
+        row.skip_reason = "learning_off"
+        logger.info("email %s (%s) skipped — Learning is off", row.id, row.template)
+        return
     if not email_enabled():
         _skip(db, row, "email_not_set_up")
         logger.info("email %s (%s) skipped — SMTP not configured", row.id, row.template)

@@ -4,7 +4,7 @@
 import { Switch } from '@portal/components/Switch';
 
 import { arrowNav } from '../lib/arrowNav';
-import { OPTIONAL_APPS, switchApp, type AppsMailForm } from '../lib/appRules';
+import { LEARN_HINT, LEARN_LOCKED_NOTE, OPTIONAL_APPS, switchApp, type AppsMailForm } from '../lib/appRules';
 
 export function Toggle({ label, checked, onChange, disabled }: {
   label: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean;
@@ -62,19 +62,27 @@ type Change = (patch: Partial<AppsMailForm>) => void;
 /** Purelymail's SMTP submission server (STARTTLS on 587). */
 export const PURELYMAIL_SMTP = { smtpHost: 'smtp.purelymail.com', smtpPort: '587', smtpStarttls: true } as const;
 
-export function AppToggles({ form, onChange, error, errorId, disabled }: {
+export function AppToggles({ form, onChange, error, errorId, disabled, learnLocked }: {
   form: Pick<AppsMailForm, 'apps' | 'mailMode'>; onChange: Change; error?: string; errorId: string; disabled?: boolean;
+  /** A deploy has started Learning here: Learning and the wiki stay on. */
+  learnLocked?: boolean;
 }) {
   return (
     <>
       <p className="page-hint">API and Portal always run.</p>
       <div className="sirdar-flow-grid">
-        {OPTIONAL_APPS.map(([app, label]) => (
-          <Toggle key={app} label={label} checked={form.apps[app]} disabled={disabled || (app === 'learn' && !form.apps.wiki)}
-                  onChange={(v) => onChange(switchApp(form, app, v))} />
-        ))}
+        {OPTIONAL_APPS.map(([app, label]) => {
+          const kept = !!learnLocked && (app === 'learn' || app === 'wiki');
+          return (
+            <Toggle key={app} label={label} checked={kept || form.apps[app]}
+                    disabled={disabled || kept || (app === 'learn' && !form.apps.wiki)}
+                    onChange={(v) => onChange(switchApp(form, app, v))} />
+          );
+        })}
       </div>
-      {!form.apps.wiki && <p className="page-hint">The learning site needs the wiki, so it is off while the wiki is.</p>}
+      <p className="page-hint">{LEARN_HINT}</p>
+      {learnLocked ? <p className="page-hint">{LEARN_LOCKED_NOTE}</p>
+        : !form.apps.wiki && <p className="page-hint">Learning needs the wiki, so it is off while the wiki is.</p>}
       {error && <p className="form-error" id={errorId} role="alert">{error}</p>}
     </>
   );

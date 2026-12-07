@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resources import live_role_filter
 from serversherpa.db.models import Partner, Person, PersonRole, Role, WorkerLevel, WorkerProfile
 from serversherpa.services.move_password import KIOSK_MOVE_SOURCE
 from serversherpa.status.labels import status_labels
@@ -81,9 +82,11 @@ class _Known:
 
 
 def _grants_query():
+    # a hidden role (learning_admin while Learning is off) is inert: it
+    # neither prints nor makes its holder Staff
     return (select(PersonRole.person_id, Role.name, Role.label, Role.scope_anchor)
             .join(PersonRole, PersonRole.role == Role.name)
-            .where(PersonRole.revoked_at.is_(None)))
+            .where(PersonRole.revoked_at.is_(None), *live_role_filter()))
 
 
 async def _preload(db: AsyncSession, people: Sequence[Person], known: _Known) -> None:

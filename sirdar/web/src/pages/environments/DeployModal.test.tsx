@@ -330,3 +330,57 @@ it("Blue/Green: the seed line reads the LAN slots as DigitalOcean's", () => {
   open({ ...fresh, lan_slots: [{ ...fresh.lan_slots[0], sha: 'f00dbabe'.repeat(5) }, fresh.lan_slots[1]] });
   expect(screen.queryByText(/This first deploy restores the snapshot/)).toBeNull();
 });
+
+const SEED_HINT = 'Learning is new on this environment. Seeding loads Learning\'s sample documents and an "Everyone" rule '
+  + 'that gives the sample training to everyone added to an initiative from now on. It also reloads the label '
+  + "builder's stock fonts and templates, putting back any that were deleted.";
+const withLearn = (env: typeof ENV) => ({ ...env, apps: [...env.apps, 'learn'] });
+const seedToggle = () => screen.queryByLabelText('Seed starter content') as HTMLInputElement | null;
+
+it('the Update that turns Learning on offers Seed starter content, off by default', async () => {
+  const { onStarted } = open(withLearn(ENV));
+  expect(seedToggle()!.checked).toBe(false);
+  expect(screen.getByText(SEED_HINT)).toBeTruthy();
+  await userEvent.click(deployBtn());
+  await waitFor(() => expect(onStarted).toHaveBeenCalledWith(RUNNING));
+  expect(api.startDeployment).toHaveBeenCalledWith('uat', { mode: 'update', git_ref: 'main' });
+});
+
+it('ticking Seed starter content sends seed_content with the Update', async () => {
+  const { onStarted } = open(withLearn(ENV));
+  await userEvent.click(seedToggle()!);
+  await userEvent.click(deployBtn());
+  await waitFor(() => expect(onStarted).toHaveBeenCalledWith(RUNNING));
+  expect(api.startDeployment).toHaveBeenCalledWith('uat', { mode: 'update', git_ref: 'main', seed_content: true });
+});
+
+it('no seed choice once Learning is locked, without Learning, in Reset, or when the first deploy restores a snapshot', async () => {
+  open({ ...withLearn(ENV), learning_locked_at: '2026-12-06T12:00:00Z' });
+  expect(seedToggle()).toBeNull();
+  cleanup();
+  open(ENV);
+  expect(seedToggle()).toBeNull();
+  cleanup();
+  open({ ...withLearn(ENV), current_sha: null, status: 'new', seed_snapshot: { id: 's1', name: 'dev-2026-10-04' } });
+  expect(await screen.findByText(/This first deploy restores the snapshot/)).toBeTruthy();
+  expect(seedToggle()).toBeNull();
+  cleanup();
+  // Ticked, then Reset: the choice goes, and the reset sends no seed.
+  open(withLearn(ENV));
+  await userEvent.click(seedToggle()!);
+  await userEvent.click(screen.getByRole('radio', { name: 'Reset data' }));
+  expect(seedToggle()).toBeNull();
+  await userEvent.type(screen.getByLabelText('Type uat to confirm'), 'uat');
+  await userEvent.click(deployBtn());
+  await waitFor(() => expect(api.startDeployment).toHaveBeenCalledWith('uat', { mode: 'reset', git_ref: 'main', confirm_name: 'uat' }));
+});
+
+it.each([['DigitalOcean', DO_ENV], ['Blue/Green', LAN_ENV]])('%s: the Update that turns Learning on offers the seed too',
+  async (_, env) => {
+    const { onStarted } = open(withLearn(env));
+    expect(seedToggle()!.checked).toBe(false);
+    await userEvent.click(seedToggle()!);
+    await userEvent.click(deployBtn());
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith(RUNNING));
+    expect(api.startDeployment).toHaveBeenCalledWith(env.name, { mode: 'update', git_ref: 'main', seed_content: true });
+  });

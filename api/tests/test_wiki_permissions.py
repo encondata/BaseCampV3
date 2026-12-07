@@ -33,6 +33,7 @@ from serversherpa.wiki.permissions import (
     require_node_level,
     require_space_level,
 )
+from tests.conftest import LEARNING_OFF_APPS
 
 # ── fixtures / helpers ──────────────────────────────────────────────
 
@@ -275,6 +276,17 @@ def test_grant_matches_never_raises_on_malformed_ids():
     assert not grant_matches(p, "role", None)
     assert not grant_matches(p, "bogus", "staff")
     assert grant_matches(p, "person", str(p.person_id).upper())
+
+
+def test_a_grant_to_a_hidden_role_matches_nobody_with_learning_off(apps_env):
+    """Even a principal that names learning_admin among its roles: while
+    Learning is off a grant to it is inert; once on, it matches again."""
+    p = _principal(roles={"staff", "learning_admin"})
+    apps_env(LEARNING_OFF_APPS)
+    assert not grant_matches(p, "role", "learning_admin")
+    assert grant_matches(p, "role", "staff")
+    apps_env("")
+    assert grant_matches(p, "role", "learning_admin")
 
 
 async def test_malformed_uuid_grant_in_db_matches_nobody(db):

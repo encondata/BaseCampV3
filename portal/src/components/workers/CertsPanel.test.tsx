@@ -20,6 +20,16 @@ vi.mock('../../auth/AuthContext', () => ({
   }),
 }));
 
+type Apps = { wiki: boolean; kiosk: boolean; learn: boolean };
+const sys = vi.hoisted(() => ({ apps: { wiki: true, kiosk: true, learn: true } as Apps | undefined }));
+vi.mock('../../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({
+    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null, apps: sys.apps },
+    loaded: true,
+    refresh: vi.fn(),
+  }),
+}));
+
 const api = vi.hoisted(() => ({ apiFetch: vi.fn() }));
 const learning = vi.hoisted(() => ({ downloadCertificate: vi.fn() }));
 vi.mock('../../lib/learning', async (importActual) => ({
@@ -37,6 +47,7 @@ const jsonResponse = (body: unknown) => ({ ok: true, json: async () => body }) a
 
 afterEach(() => {
   auth.manager = true;
+  sys.apps = { wiki: true, kiosk: true, learn: true };
   cleanup();
   vi.clearAllMocks();
 });
@@ -114,5 +125,15 @@ it('shows the Learning chip but no certificate link to someone who is not a lear
   render(<CertsPanel personId="p1" personName="Wes Worker" onChanged={() => {}} />);
   await screen.findByText('Confidentiality');
   expect(screen.getAllByText('Learning')).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: 'Certificate' })).toBeNull();
+});
+
+it('shows neither the Learning chip nor the certificate link when the environment runs Learning off', async () => {
+  sys.apps = { wiki: true, kiosk: true, learn: false };
+  api.apiFetch.mockResolvedValue(jsonResponse(MIXED));
+  render(<CertsPanel personId="p1" personName="Wes Worker" onChanged={() => {}} />);
+  await screen.findByText('Confidentiality');
+  expect(screen.getByText('Forklift safety')).toBeTruthy();   // the certs themselves still list
+  expect(screen.queryByText('Learning')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Certificate' })).toBeNull();
 });

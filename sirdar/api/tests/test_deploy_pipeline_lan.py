@@ -99,6 +99,12 @@ async def test_the_first_deploy_builds_and_goes_live(db, lan, fake_runner, fake_
     assert all("port" in h for h in smoke.extravars["public_hosts"])
 
 
+async def test_an_update_locks_learning(db, lan, fake_runner, fake_publisher):
+    dep, _, env = await _load(await _run(db, lan, go_live=True))
+    assert dep.status == "succeeded"
+    assert env.learning_locked_at is not None
+
+
 async def test_the_next_deploy_goes_to_purple_and_waits(db, lan, fake_runner, fake_publisher):
     await _run(db, lan, go_live=True)
     fake_runner.requests.clear()

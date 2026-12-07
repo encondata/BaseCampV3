@@ -1033,6 +1033,40 @@ def test_seed_playbook_explains_an_old_checkout(tmp_path):
     assert calls == []
 
 
+# ---- Start services: what the Learning strip printed reaches the step's log ----
+
+STRIP_LINES = ("Learning data removed:", "  learning_assignments: 4",
+               "Stored files queued for deletion: 2")
+STRIP_REFUSED = ("This environment ran Learning, so its Learning data stays. "
+                 "Turn Learning back on in Sirdar.")
+STRIP_STOPPED_UP = "ss-stack: the Learning strip failed (see above), so nothing more starts"
+
+
+def _up(tmp_path: Path, body: str):
+    """up.yml with a stand-in ss-stack that runs `body` for `up <env_dir>`."""
+    env_dir, env = _target(tmp_path)
+    stack = _ss_stack(tmp_path, f'#!/bin/sh\n[ "$1 $2" = "up {env_dir}" ] || exit 2\n{body}')
+    result, _ = _play(tmp_path, "up.yml", {**_common(env_dir), "ss_stack": str(stack)}, env)
+    return result
+
+
+def test_up_shows_what_the_learning_strip_printed(tmp_path):
+    result = _up(tmp_path, "".join(f"echo '{line}'\n" for line in STRIP_LINES))
+    assert result.returncode == 0, result.stdout + result.stderr
+    for line in STRIP_LINES:
+        assert f'"{line}"' in result.stdout, result.stdout
+
+
+def test_up_shows_why_the_learning_strip_stopped_it(tmp_path):
+    """The strip refuses (its reason on stdout), so ss-stack up stops with
+    its own reason on stderr: the step still fails, and its log shows what
+    up printed, then ends with both lines, readably."""
+    result = _up(tmp_path, f"echo '{STRIP_REFUSED}'\necho '{STRIP_STOPPED_UP}' >&2\nexit 1\n")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert f'"{STRIP_REFUSED}"' in result.stdout, result.stdout
+    assert f"{STRIP_REFUSED} / {STRIP_STOPPED_UP}" in result.stdout, result.stdout
+
+
 # ---- whether a checkout knows the learning site and the Devices app (its ss-stack) ----
 
 PREDATES_LEARN = "This commit predates the learning site, so it runs without it."
@@ -1135,6 +1169,13 @@ PREDATES_DEVICES_SS_STACK = {"early-case-line": EARLY_CASE_SS_STACK,
                              "case-line": CASE_SS_STACK,
                              "optional-apps": OPTIONAL_APPS_SS_STACK}
 EVERY_APP = "wiki,kiosk,learn,status,devices,mailpit"
+HIDING_REFUSED = ("Learning is off, and this commit predates hiding it: it would still show "
+                  "Learning and send its emails. Deploy a newer commit.")
+# Every frozen form above: none has ss-stack's LEARNING_STRIP line, so none
+# hides Learning when it's off.
+PREDATES_HIDING_LEARNING = {"before-learn": OLD_SS_STACK, "early-case-line": EARLY_CASE_SS_STACK,
+                            "case-line": CASE_SS_STACK, "optional-apps": OPTIONAL_APPS_SS_STACK,
+                            "devices-db-line": DEVICES_DB_SS_STACK}
 
 
 def _ss_stack(tmp_path: Path, text: str) -> Path:
@@ -1158,8 +1199,25 @@ def _render(tmp_path: Path, apps: str, *, stack: str | None = None):
     return result, (env_dir / ".env").read_text()
 
 
+def _render_refused(tmp_path: Path, apps: str, stack: str):
+    """Render `apps` with `stack` as the checkout's ss-stack: the step fails
+    with the refusal and leaves the .env as it was."""
+    env_dir, env = _target(tmp_path)
+    before = (env_dir / ".env").read_text()
+    secret = "render-SECRET-0123abcd"
+    text = f"STACK_ENV=e2e\nSTACK_APPS={apps}\nPOSTGRES_PASSWORD={secret}\n"
+    extra = {**_common(env_dir), "env_file_b64": base64.b64encode(text.encode()).decode(),
+             "ss_stack": str(_ss_stack(tmp_path, stack))}
+    result, _ = _play(tmp_path, "render.yml", extra, env)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert HIDING_REFUSED in result.stdout
+    assert secret not in result.stdout + result.stderr
+    assert (env_dir / ".env").read_text() == before
+    return result
+
+
 @pytest.mark.parametrize("stack", list(KNOWS_LEARN.values()), ids=list(KNOWS_LEARN))
-@pytest.mark.parametrize("apps", ["wiki,learn,kiosk", "learn,wiki", "wiki,learn", "none"])
+@pytest.mark.parametrize("apps", ["wiki,learn,kiosk", "learn,wiki", "wiki,learn"])
 def test_render_keeps_learn_for_a_checkout_that_knows_it(tmp_path, apps, stack):
     result, written = _render(tmp_path, apps, stack=stack)
     assert f"STACK_APPS={apps}\n" in written
@@ -1169,7 +1227,8 @@ def test_render_keeps_learn_for_a_checkout_that_knows_it(tmp_path, apps, stack):
 @pytest.mark.parametrize("apps, kept", [("wiki,learn,kiosk", "wiki,kiosk"),
                                         ("learn,wiki", "wiki"),
                                         ("wiki,kiosk,learn", "wiki,kiosk"),
-                                        ("wiki,learn,kiosk,learn", "wiki,kiosk")])
+                                        ("wiki,learn,kiosk,learn", "wiki,kiosk"),
+                                        ("learn,devices", "none")])
 def test_render_drops_learn_for_a_checkout_from_before_it(tmp_path, apps, kept):
     """Roll back, Update or adopt to a commit whose ss-stack refuses learn:
     the .env runs without the learning site, and the step says so."""
@@ -1180,16 +1239,29 @@ def test_render_drops_learn_for_a_checkout_from_before_it(tmp_path, apps, kept):
     assert PREDATES_LEARN in result.stdout
 
 
+@pytest.mark.parametrize("stack", list(PREDATES_HIDING_LEARNING.values()),
+                         ids=list(PREDATES_HIDING_LEARNING))
 @pytest.mark.parametrize("apps", ["wiki,kiosk", "none"])
-def test_render_says_nothing_when_an_old_checkout_runs_no_learn(tmp_path, apps):
-    result, written = _render(tmp_path, apps, stack=OLD_SS_STACK)
-    assert f"STACK_APPS={apps}\n" in written
+def test_render_refuses_learning_off_for_a_checkout_that_predates_hiding_it(
+        tmp_path, apps, stack):
+    """Learning off on a commit whose ss-stack has no LEARNING_STRIP line:
+    it would still show Learning and send its emails, so the step stops
+    before it writes the .env, and drops no app."""
+    result = _render_refused(tmp_path, apps, stack)
     assert PREDATES_LEARN not in result.stdout
     assert PREDATES_DEVICES not in result.stdout
 
 
+@pytest.mark.parametrize("apps", ["wiki,kiosk", "none", "wiki,kiosk,status,devices,mailpit"])
+def test_render_runs_learning_off_on_a_checkout_that_hides_it(tmp_path, apps):
+    result, written = _render(tmp_path, apps)
+    assert f"STACK_APPS={apps}\n" in written
+    assert HIDING_REFUSED not in result.stdout
+    assert PREDATES_DEVICES not in result.stdout
+
+
 @pytest.mark.parametrize("stack", list(KNOWS_DEVICES.values()), ids=list(KNOWS_DEVICES))
-@pytest.mark.parametrize("apps", [EVERY_APP, "devices", "wiki,devices"])
+@pytest.mark.parametrize("apps", [EVERY_APP, "devices,wiki,learn", "wiki,learn,devices"])
 def test_render_keeps_devices_for_a_checkout_that_knows_it(tmp_path, apps, stack):
     result, written = _render(tmp_path, apps, stack=stack)
     assert f"STACK_APPS={apps}\n" in written
@@ -1200,8 +1272,8 @@ def test_render_keeps_devices_for_a_checkout_that_knows_it(tmp_path, apps, stack
 @pytest.mark.parametrize("stack", list(PREDATES_DEVICES_SS_STACK.values()),
                          ids=list(PREDATES_DEVICES_SS_STACK))
 @pytest.mark.parametrize("apps, kept", [(EVERY_APP, "wiki,kiosk,learn,status,mailpit"),
-                                        ("wiki,devices", "wiki"),
-                                        ("devices", "none")])
+                                        ("wiki,learn,devices", "wiki,learn"),
+                                        ("devices,learn,wiki", "learn,wiki")])
 def test_render_drops_devices_for_a_checkout_that_predates_it(tmp_path, apps, kept, stack):
     """Roll back, Update or Restore backup to a commit whose ss-stack
     refuses devices, or runs it but not as Sirdar deploys it: the .env runs
@@ -1220,9 +1292,11 @@ def test_render_drops_learn_and_devices_for_a_checkout_before_both(tmp_path):
     assert PREDATES_LEARN in result.stdout and PREDATES_DEVICES in result.stdout
 
 
-def _slot_smoke_asked(tmp_path: Path, stack: str | None) -> list[str]:
-    """Run slot_smoke.yml for api, learn and devices with `stack` as the
-    checkout's ss-stack (None: the real one); the names it tried."""
+def _slot_smoke(tmp_path: Path, stack: str | None, services: tuple[str, ...],
+                apps: list[str]):
+    """Run slot_smoke.yml for `services` in an environment running `apps`,
+    with `stack` as the checkout's ss-stack (None: the real one); (result,
+    the names it tried)."""
     _Answer.status, _Answer.seen = 200, []
     server = HTTPServer(("127.0.0.1", 0), _Answer)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1230,16 +1304,24 @@ def _slot_smoke_asked(tmp_path: Path, stack: str | None) -> list[str]:
         env_dir, env = _target(tmp_path)
         hosts = [{"service": service, "hostname": f"{service}.e2e.serversherpa.com",
                   "path": "/healthz" if service == "api" else "/"}
-                 for service in ("api", "learn", "devices")]
+                 for service in services]
         extra = {**_common(env_dir), "public_hosts": hosts, "slot_port": server.server_port,
-                 "slot_smoke_retries": 1, "slot_smoke_delay": 0}
+                 "slot_smoke_retries": 1, "slot_smoke_delay": 0, "env_apps": apps}
         if stack is not None:
             extra["ss_stack"] = str(_ss_stack(tmp_path, stack))
         result, _ = _play(tmp_path, "slot_smoke.yml", extra, env)
     finally:
         server.shutdown()
+    return result, [seen[0] for seen in _Answer.seen]
+
+
+def _slot_smoke_asked(tmp_path: Path, stack: str | None) -> list[str]:
+    """Run slot_smoke.yml for api, learn and devices, both apps running, with
+    `stack` as the checkout's ss-stack (None: the real one); the names it
+    tried."""
+    result, asked = _slot_smoke(tmp_path, stack, ("api", "learn", "devices"),
+                                ["learn", "devices"])
     assert result.returncode == 0, result.stdout + result.stderr
-    asked = [seen[0] for seen in _Answer.seen]
     assert "api.e2e.serversherpa.com" in asked
     return asked
 
@@ -1265,6 +1347,40 @@ def test_slot_smoke_keeps_devices_for_a_checkout_that_knows_it(tmp_path, stack):
     asked = _slot_smoke_asked(tmp_path, stack)
     assert "devices.e2e.serversherpa.com" in asked
     assert "learn.e2e.serversherpa.com" in asked
+
+
+# Activate runs only this step and the switch, so the slot smoke test asks
+# render.yml's Learning-off question of the slot's own checkout too.
+@pytest.mark.parametrize("stack", list(PREDATES_HIDING_LEARNING.values()),
+                         ids=list(PREDATES_HIDING_LEARNING))
+@pytest.mark.parametrize("apps", [["wiki", "kiosk"], []])
+def test_slot_smoke_refuses_learning_off_for_a_checkout_that_predates_hiding_it(
+        tmp_path, apps, stack):
+    """Learning off on a slot whose ss-stack has no LEARNING_STRIP line: it
+    would show Learning and send its emails once live, so the step stops
+    before it tries any name."""
+    result, asked = _slot_smoke(tmp_path, stack, ("api", "portal"), apps)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert HIDING_REFUSED in result.stdout
+    assert asked == []
+
+
+@pytest.mark.parametrize("apps", [["wiki", "kiosk"], [],
+                                  ["wiki", "kiosk", "status", "devices", "mailpit"]])
+def test_slot_smoke_runs_learning_off_on_a_checkout_that_hides_it(tmp_path, apps):
+    result, asked = _slot_smoke(tmp_path, None, ("api", "portal"), apps)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert HIDING_REFUSED not in result.stdout
+    assert "api.e2e.serversherpa.com" in asked
+
+
+@pytest.mark.parametrize("stack", list(PREDATES_HIDING_LEARNING.values()),
+                         ids=list(PREDATES_HIDING_LEARNING))
+def test_slot_smoke_runs_learning_on_for_a_checkout_that_predates_hiding_it(tmp_path, stack):
+    result, asked = _slot_smoke(tmp_path, stack, ("api", "learn"), ["wiki", "learn"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert HIDING_REFUSED not in result.stdout
+    assert "api.e2e.serversherpa.com" in asked
 
 
 # ---- LAN Blue/Green (phase 8b): the data VM, its dump and the slot smoke test ----

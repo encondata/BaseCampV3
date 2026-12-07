@@ -251,6 +251,25 @@ async def test_export_rows_full_shape(db, admin):
     assert b["roles"] == "worker"
 
 
+async def test_export_leaves_out_a_held_learning_admin_with_learning_off(
+        db, admin, learning_off):
+    """learning_admin is hidden while Learning is off: its holder keeps it,
+    but the roles column doesn't name it."""
+    held = await mk_worker(db, "Lee", "Learner")
+    db.add(PersonRole(person_id=held.id, role="learning_admin"))
+    await db.commit()
+    rows = {r["last_name"]: r for r in await bi.export_rows(db)}
+    assert rows["Learner"]["roles"] == "worker"
+
+
+async def test_export_names_a_learning_admin_with_learning_on(db, admin):
+    held = await mk_worker(db, "Lee", "Learner")
+    db.add(PersonRole(person_id=held.id, role="learning_admin"))
+    await db.commit()
+    rows = {r["last_name"]: r for r in await bi.export_rows(db)}
+    assert rows["Learner"]["roles"] == "learning_admin, worker"
+
+
 async def test_export_never_leaks_secrets(db, admin):
     from datetime import UTC, datetime
     p = await mk_worker(db, "Sec", "Ret", account=True)

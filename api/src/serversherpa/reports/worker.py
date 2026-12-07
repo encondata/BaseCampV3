@@ -25,6 +25,7 @@ from pathlib import PurePosixPath
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.config import learning_on
 from serversherpa.db.models import (
     Attachment, Initiative, Partner, Person, ReportDefinition, ReportRun,
 )
@@ -50,6 +51,11 @@ ERROR_MAX = 2000
 # reports whose file stays on the run: their data is gated, Files are not
 # (a project plan is project_plans:view data; Files need only attachments:view)
 NOT_ATTACHED = ("timesheet", "learning_compliance", "project_plan")
+LEARNING_REPORT = "learning_compliance"
+
+
+class _LearningOff(Exception):
+    """A Learning report's run while Learning is off: failed, never built."""
 
 
 def _finish(run: ReportRun, status: str, error: str | None = None) -> None:
@@ -121,8 +127,13 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
         initiative_name = await _timesheet_inbox_body(db, run, initiative)
     elif run.report_type == "learning_compliance" and initiative is None:
         initiative_name = "All initiatives"
+    # Learning off (switched without the strip): its report is never built
+    # and nobody hears about it
+    learning_off = run.report_type == LEARNING_REPORT and not learning_on()
     error: str | None = None
     try:
+        if learning_off:
+            raise _LearningOff
         module = get_module(run.report_type)
         kwargs = {"renderer": renderer} if renderer is not None else {}
         result = await asyncio.wait_for(module.build(db, run, **kwargs), RUN_TIMEOUT_SECONDS)
@@ -158,6 +169,8 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
         run.size_bytes = len(result.content)
         _finish(run, "completed")
         await db.commit()                   # a failure here is a failed run too
+    except _LearningOff:
+        error = "learning_off"
     except InitiativeUnavailable:
         error = "initiative_unavailable"
     except (SurveyGatherError, TimesheetTooLarge, ProjectPlanUnavailable,
@@ -185,6 +198,8 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
             if row is not None:
                 _finish(row, "failed", error)
                 await fin.commit()
+    if learning_off:
+        return status
     try:                                    # best-effort, and always last
         async with sessionmaker() as nb:
             row = await nb.get(ReportRun, run_id)

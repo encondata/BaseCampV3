@@ -42,3 +42,10 @@ it('maps a key to its label, and an unknown key to itself', () => {
   expect(categoryLabel('bulk_actions')).toBe('Bulk actions');
   expect(categoryLabel('bogus')).toBe('bogus');
 });
+
+it('categoriesFor leaves Learning out when Learning is off', () => {
+  expect(kinds.categoriesFor(true)).toBe(NOTIFICATION_CATEGORIES);
+  const off = kinds.categoriesFor(false);
+  expect(off.map((c) => c.key)).not.toContain('learning');
+  expect(off).toHaveLength(kinds.categoriesFor(true).length - 1);
+});

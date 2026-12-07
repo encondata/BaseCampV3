@@ -169,6 +169,25 @@ async def test_run_forever_runs_the_learning_sweep(db, monkeypatch):
     assert len(calls) == 1   # once on the first loop; the next is a minute away
 
 
+async def test_learning_off_the_worker_skips_the_learning_sweep(learning_off, db, monkeypatch):
+    from serversherpa.notifications import worker as worker_mod
+
+    calls = []
+
+    async def fake_learning(maker):
+        calls.append(maker)
+        return {"invites": 0, "reminders": 0, "overdue": 0, "errors": 0}
+
+    monkeypatch.setattr(worker_mod, "run_learning_once", fake_learning)
+    task = asyncio.create_task(run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.3)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert calls == []
+
+
 async def test_run_forever_runs_the_plan_reminder_sweep(db, monkeypatch, caplog):
     from serversherpa.notifications import worker as worker_mod
 

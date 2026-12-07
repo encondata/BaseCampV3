@@ -23,16 +23,17 @@ import {
   ApiError, listInboxPage, type InboxItem, type InboxPageQuery, type NotificationCategory,
 } from '../lib/api';
 import { leaveFor, resolveInboxLink } from '../lib/inboxLinks';
-import { NOTIFICATION_CATEGORIES } from '../lib/notificationKinds';
+import { categoriesFor } from '../lib/notificationKinds';
+import { useLearningShown } from '../lib/useLearningShown';
 import { useNotifications } from '../lib/notificationsContext';
 import { usePagedList } from '../lib/usePagedList';
 import '../styles/directory.css';
 import '../styles/profile.css';
 import '../styles/notifications.css';
 
-const CATEGORY_OPTIONS: ComboOption[] = [
+const categoryOptions = (learnOn: boolean): ComboOption[] => [
   { value: '', label: 'All categories' },
-  ...NOTIFICATION_CATEGORIES.map((c) => ({ value: c.key, label: c.label })),
+  ...categoriesFor(learnOn).map((c) => ({ value: c.key, label: c.label })),
 ];
 
 const loadErrorMsg = (err: unknown): string =>
@@ -55,6 +56,7 @@ function dayLabelOf(iso: string, now: Date): DayLabel {
 }
 
 export default function NotificationsInbox() {
+  const learnOn = useLearningShown();
   const { unreadCount, markRead, markUnread, hide, markAllRead, clearRead, refresh } = useNotifications();
   const navigate = useNavigate();
   const listRef = useRef<HTMLDivElement>(null);
@@ -222,7 +224,7 @@ export default function NotificationsInbox() {
                   onClick={() => setUnreadOnly(true)}>Unread</button>
         </div>
         <div className="notif-category">
-          <ComboBox ariaLabel="Category" options={CATEGORY_OPTIONS} value={category ?? ''}
+          <ComboBox ariaLabel="Category" options={categoryOptions(learnOn)} value={category ?? ''}
                     onChange={pickCategory} />
         </div>
         <div className="toolbar-right">

@@ -26,6 +26,7 @@ from sqlalchemy.orm import defer
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.config import learning_on
 from serversherpa.db.models import Initiative, InitiativePerson, Person
 from serversherpa.db.ordering import natural
 from serversherpa.learning import rules
@@ -333,7 +334,9 @@ async def assign_on_add(db: AsyncSession, initiative_id: uuid.UUID, person_id: u
     """Run right after the initiative_people row is added (and flushed, so
     the person's work type is visible to the rules), in the same
     transaction. When the initiative's invites already went out and late
-    adds are on, the newcomer is invited too."""
+    adds are on, the newcomer is invited too. Nothing with Learning off."""
+    if not learning_on():
+        return
     plan = await plan_for(db, person_id, initiative_id)
     created = await apply_plan(db, person_id, initiative_id, plan, actor_id=actor_id)
     if not created:
@@ -349,7 +352,8 @@ async def assign_on_add(db: AsyncSession, initiative_id: uuid.UUID, person_id: u
 async def cancel_for_removed(db: AsyncSession, initiative_id: uuid.UUID,
                              person_id: uuid.UUID) -> None:
     """The person left the initiative: cancel their open assignments for it
-    (signed ones stay as the record) and revoke its learning code."""
+    (signed ones stay as the record) and revoke its learning code. Runs
+    whatever the Learning switch says: it only keeps existing codes in step."""
     await db.execute(
         update(LearningAssignment)
         .where(LearningAssignment.person_id == person_id,

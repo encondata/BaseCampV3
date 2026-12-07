@@ -34,6 +34,7 @@ import {
 } from '../../lib/api';
 import { categoryLabel } from '../../lib/notificationKinds';
 import { useSystemStatus } from '../../lib/systemStatusContext';
+import { useLearningShown } from '../../lib/useLearningShown';
 import DataTable, { type DataTableColumn, type DataTableRow } from '../DataTable';
 import { Switch } from '../Switch';
 import SwitchGrid from './SwitchGrid';
@@ -94,6 +95,7 @@ function sameKinds(draft: ReadonlySet<string>, saved: readonly string[]): boolea
 }
 
 export default function NotificationDefaultsTab() {
+  const learnOn = useLearningShown();
   const { can } = useAuth();
   const canChange = can('notifications', 'change');
   const { status, loaded: statusLoaded } = useSystemStatus();
@@ -232,8 +234,9 @@ export default function NotificationDefaultsTab() {
           <DataTable ariaLabel="Critical notifications" columns={CRITICAL_COLUMNS} rows={criticalRows} />
         </div>
         <p className="nd-note">
-          Password reset requests and Quiz locked are never emailed, and project plan notices
-          send their own email under each plan's settings, so they aren't listed.
+          {learnOn ? 'Password reset requests and Quiz locked' : 'Password reset requests'} are
+          never emailed, and project plan notices send their own email under each plan's
+          settings, so they aren't listed.
         </p>
         {foot('critical', criticalDirty)}
       </section>

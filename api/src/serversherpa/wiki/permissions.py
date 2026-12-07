@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from serversherpa.access.resolver import resolve_access, resolve_access_many
+from serversherpa.access.resources import is_hidden_grant
 from serversherpa.db.models import (
     AccessGroup,
     AccessGroupMember,
@@ -182,13 +183,15 @@ def _as_uuid(value: str | uuid.UUID | None) -> uuid.UUID | None:
 
 def grant_matches(p: Principal, principal_type: str, principal_id: str | None) -> bool:
     """Does a grant to (principal_type, principal_id) cover this user? A
-    malformed or missing id never matches (and never raises)."""
+    malformed or missing id never matches (and never raises), nor does a
+    grant to a hidden role (learning_admin while Learning is off)."""
     if principal_type == "everyone":
         return True
     if principal_type == "internal":
         return p.is_internal
     if principal_type == "role":
-        return principal_id is not None and principal_id in p.roles
+        return (principal_id is not None and principal_id in p.roles
+                and not is_hidden_grant(principal_type, principal_id))
     if principal_type not in _UUID_PRINCIPALS:
         return False
     pid = _as_uuid(principal_id)

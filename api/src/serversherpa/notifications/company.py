@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.notifications.kinds import kind_info
+from serversherpa.notifications.kinds import category_on, kind_info
 from serversherpa.system.config_store import read_section
 
 SECTION = "notifications"
@@ -85,9 +85,11 @@ async def load_company_settings(db: AsyncSession) -> CompanySettings:
 def critical_eligible(kind: str) -> bool:
     """Whether an admin may mark this kind critical: it is registered, it is
     ever emailed (a critical notification is about skipping the wait for
-    email), and it is not account security (always critical already)."""
+    email), it is not account security (always critical already), and its
+    category is on (Learning's isn't while Learning is off)."""
     info = kind_info(kind)
-    return info is not None and info.email and info.category != SECURITY_CATEGORY
+    return (info is not None and info.email and info.category != SECURITY_CATEGORY
+            and category_on(info.category))
 
 
 def is_critical(kind: str, company: CompanySettings) -> bool:

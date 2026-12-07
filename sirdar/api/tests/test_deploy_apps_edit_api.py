@@ -1,9 +1,10 @@
 """PATCH apps, mail and the kiosk signing digests: checked as create checks
 them, refused while a deploy runs, the public names rebuilt (envfile's list
 on the LAN, the certificate's on DigitalOcean), and the next deploy renders
-them."""
+them. A Retry that wouldn't render a changed Learning switch is refused."""
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -11,6 +12,7 @@ from sqlalchemy import select
 from sirdar_api.config import get_settings
 from sirdar_api.db.models import AuditLog, Deployment, Environment, EnvironmentSecret
 from sirdar_api.deploy import environments, first_admins, pipeline, vault
+from sirdar_api.deploy.runner import RunResult
 
 from .api_helpers import auth_headers
 from .deploy_factories import (  # noqa: F401
@@ -263,6 +265,39 @@ async def test_digests_are_normalized_and_kept(client, db, target):
     assert resp.json()["kiosk_signing_digests"] == []
 
 
+LEARNING_OFF = [["wiki", "kiosk", "mailpit"], ["kiosk", "mailpit"]]
+
+
+async def _env(db) -> Environment:
+    return await db.scalar(select(Environment).where(Environment.name == "qa1")
+                           .execution_options(populate_existing=True))
+
+
+@pytest.mark.parametrize("apps", LEARNING_OFF)
+async def test_learning_and_the_wiki_stay_on_once_locked(client, db, target, apps):
+    h = await auth_headers(client, db)
+    await client.post(URL, headers=h, json=NEW)
+    env = await _env(db)
+    env.learning_locked_at = datetime.now(UTC)
+    await db.commit()
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": apps})
+    assert (resp.status_code, resp.json()["detail"]["code"]) == (409, "learning_locked")
+    assert (await _env(db)).apps == ["wiki", "kiosk", "learn", "status", "devices", "mailpit"]
+    # the other apps still change while learn and the wiki stay
+    resp = await client.patch(f"{URL}/qa1", headers=h,
+                              json={"apps": ["wiki", "learn", "mailpit"]})
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("apps", LEARNING_OFF)
+async def test_without_the_lock_learning_turns_off(client, db, target, apps):
+    h = await auth_headers(client, db)
+    await client.post(URL, headers=h, json=NEW)
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": apps})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["apps"] == apps
+
+
 async def test_nothing_changes_while_a_deploy_runs(client, db, target):
     h = await auth_headers(client, db)
     await client.post(URL, headers=h, json=NEW)
@@ -294,6 +329,88 @@ async def test_the_next_deploy_renders_the_new_apps_mail_and_digests(client, db,
     assert (values["STACK_APPS"], values["SS_SMTP_HOST"], values["SS_SMTP_PASSWORD"],
             values["SS_KIOSK_SIGNING_DIGESTS"]) == (
         "wiki,learn,status", "smtp.example.com", SMTP_PASSWORD, DIGEST)
+
+
+# ---- a Retry after Learning was switched ---------------------------------------------
+
+ON = ["wiki", "kiosk", "learn", "mailpit"]
+OFF = ["wiki", "kiosk", "mailpit"]
+
+
+async def _stopped_at_up(client, db, target, fake_runner, h, apps) -> str:
+    """qa1, created with `apps`, whose first Update stopped at step 10 (Start
+    services): Render config (step 4) wrote `apps` into its .env."""
+    await trust_fake(db, target)
+    target.overrides[f"{LS} main"] = f"{SHA}\trefs/heads/main\n"
+    await client.post(URL, headers=h, json={**NEW, "apps": apps})
+    fake_runner.results["up"] = RunResult(status="failed", rc=2)
+    resp = await client.post(f"{URL}/qa1/deployments", headers=h, json={"mode": "update"})
+    dep_id = resp.json()["id"]
+    await pipeline.wait(uuid.UUID(dep_id))
+    del fake_runner.results["up"]
+    dep = await db.get(Deployment, uuid.UUID(dep_id), populate_existing=True)
+    assert (dep.status, dep.failed_step, dep.apps) == ("failed", 10, apps)
+    return dep_id
+
+
+@pytest.mark.parametrize("before, after", [(ON, OFF), (OFF, ON)])
+async def test_a_retry_after_learning_was_switched_must_render_again(
+        client, db, target, fake_runner, before, after):
+    """A Retry that starts after Render config would run the .env written
+    before Learning was turned on or off: refused. One from Render config
+    writes the new setting."""
+    h = await auth_headers(client, db)
+    dep_id = await _stopped_at_up(client, db, target, fake_runner, h, before)
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": after})
+    assert resp.status_code == 200, resp.text
+    retry = f"/api/deploy/deployments/{dep_id}/retry"
+    for payload in ({}, {"from_step": 5}):
+        resp = await client.post(retry, headers=h, json=payload)
+        assert (resp.status_code, resp.json()) == (
+            409, {"detail": {"code": "learning_changed"}}), payload
+
+    fake_runner.requests.clear()
+    resp = await client.post(retry, headers=h, json={"from_step": 4})
+    assert resp.status_code == 201, resp.text
+    again_id = uuid.UUID(resp.json()["id"])
+    await pipeline.wait(again_id)
+    assert ("learn" in (await _render_values(fake_runner))["STACK_APPS"].split(",")) == (
+        "learn" in after)
+    again = await db.get(Deployment, again_id, populate_existing=True)
+    assert (again.status, again.apps) == ("succeeded", after)
+
+
+async def test_a_retry_with_learning_unchanged_carries_on(client, db, target, fake_runner):
+    h = await auth_headers(client, db)
+    dep_id = await _stopped_at_up(client, db, target, fake_runner, h, ON)
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": ["wiki", "learn", "mailpit"]})
+    assert resp.status_code == 200, resp.text
+    resp = await client.post(f"/api/deploy/deployments/{dep_id}/retry", headers=h, json={})
+    assert resp.status_code == 201, resp.text
+    again_id = uuid.UUID(resp.json()["id"])
+    await pipeline.wait(again_id)
+    again = await db.get(Deployment, again_id, populate_existing=True)
+    # it ran the .env its first attempt wrote
+    assert (again.start_step, again.status, again.apps) == (10, "succeeded", ON)
+
+
+async def test_a_retry_of_a_deployment_from_before_the_record_carries_on(
+        client, db, target, fake_runner):
+    """A deployment from before migration 0022 has no record of what it
+    rendered: its Retry runs as it always did, and so does the next one."""
+    h = await auth_headers(client, db)
+    dep_id = await _stopped_at_up(client, db, target, fake_runner, h, ON)
+    dep = await db.get(Deployment, uuid.UUID(dep_id))
+    dep.apps = None
+    await db.commit()
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": OFF})
+    assert resp.status_code == 200, resp.text
+    resp = await client.post(f"/api/deploy/deployments/{dep_id}/retry", headers=h, json={})
+    assert resp.status_code == 201, resp.text
+    again_id = uuid.UUID(resp.json()["id"])
+    await pipeline.wait(again_id)
+    again = await db.get(Deployment, again_id, populate_existing=True)
+    assert (again.start_step, again.apps) == (10, None)
 
 
 async def test_on_digitalocean_the_names_follow_the_certificate_list(db, secrets_key):

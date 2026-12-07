@@ -35,6 +35,8 @@ import {
   type CleanupDuplicatesOut,
   type CleanupGroupPreview,
 } from '../../lib/api';
+import { appOn, type PortalApp } from '../../lib/systemStatus';
+import { useSystemStatus } from '../../lib/systemStatusContext';
 import '../../styles/profile.css'; /* .btn-solid, .record-link */
 import '../../styles/initiatives.css'; /* .init-panel, .mini-btn */
 import '../../styles/settings.css'; /* .set-row, .switch */
@@ -54,7 +56,8 @@ interface GroupSpec {
   label: string;
   description: string;
   needsAge: boolean;
-  categories: { key: string; label: string }[];
+  /** `app`: an optional app's data, listed only while the environment runs it. */
+  categories: { key: string; label: string; app?: PortalApp }[];
 }
 
 const GROUPS: GroupSpec[] = [
@@ -65,7 +68,7 @@ const GROUPS: GroupSpec[] = [
       { key: 'sessions', label: 'Expired sessions' },
       { key: 'reset_links', label: 'Used or expired password-reset links' },
       { key: 'trusted_browsers', label: 'Expired or revoked trusted browsers' },
-      { key: 'learn_sessions', label: 'Expired or revoked learn sessions' },
+      { key: 'learn_sessions', label: 'Expired or revoked learn sessions', app: 'learn' },
     ],
   },
   {
@@ -417,6 +420,10 @@ function DuplicateFinder() {
 export default function CleanupTab({ onShowBackups }: { onShowBackups: () => void }) {
   const { can } = useAuth();
   const canChange = can('devtools', 'change');
+  const { status } = useSystemStatus();
+  const groups = GROUPS.map((g) => ({
+    ...g, categories: g.categories.filter((c) => !c.app || appOn(status, c.app)),
+  }));
 
   return (
     <>
@@ -427,7 +434,12 @@ export default function CleanupTab({ onShowBackups }: { onShowBackups: () => voi
         <button type="button" className="mini-btn" onClick={onShowBackups}>Go to Backups</button>
       </p>
 
-      {GROUPS.map((g) => <GroupCard key={g.key} spec={g} canChange={canChange} />)}
+      {/* keyed by its categories too: a card whose list changes (the status
+          loaded after it mounted) starts over with every toggle on */}
+      {groups.map((g) => (
+        <GroupCard key={`${g.key}:${g.categories.map((c) => c.key).join(',')}`}
+                   spec={g} canChange={canChange} />
+      ))}
 
       <DuplicateFinder />
     </>

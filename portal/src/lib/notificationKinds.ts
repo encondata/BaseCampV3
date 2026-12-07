@@ -24,6 +24,11 @@ export const NOTIFICATION_CATEGORIES: { key: NotificationCategory; label: string
   { key: 'security', label: 'Account security' },
 ];
 
+/** The categories to show: Learning drops out when the environment doesn't run it. */
+export function categoriesFor(learnOn: boolean): typeof NOTIFICATION_CATEGORIES {
+  return learnOn ? NOTIFICATION_CATEGORIES : NOTIFICATION_CATEGORIES.filter((c) => c.key !== 'learning');
+}
+
 export function categoryLabel(key: string): string {
   return NOTIFICATION_CATEGORIES.find((c) => c.key === key)?.label ?? key;
 }

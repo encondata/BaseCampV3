@@ -6,6 +6,7 @@ import { apiFetch } from '../../lib/api';
 import { longDateOf } from '../../lib/format';
 import { downloadCertificate } from '../../lib/learning';
 import { parseApiDay } from '../../lib/timeline';
+import { useLearningShown } from '../../lib/useLearningShown';
 import '../../styles/learning.css';   // .lrn-link
 
 interface Cert {
@@ -41,6 +42,8 @@ export default function CertsPanel({ personId, personName = 'worker', onChanged 
   const { can } = useAuth();
   // The certificate holds typed names and signatures: learning managers only.
   const canCertificate = useLearningAccess()('view');
+  // Neither the chip nor the certificate shows where the environment runs Learning off.
+  const learningShown = useLearningShown();
   const canAdd = can('workers', 'add');
   const canDelete = can('workers', 'delete');
   const [certs, setCerts] = useState<Cert[] | null>(null);
@@ -116,10 +119,10 @@ export default function CertsPanel({ personId, personName = 'worker', onChanged 
                 ].filter(Boolean).join(' · ')}
               </div>
             </div>
-            {c.source === 'learning' && (
+            {c.source === 'learning' && learningShown && (
               <span className="chip c-blue"><span className="dot" />Learning</span>
             )}
-            {c.source === 'learning' && canCertificate && (
+            {c.source === 'learning' && learningShown && canCertificate && (
               <button type="button" className="lrn-link" onClick={() => void certificate(c)}>
                 Certificate
               </button>

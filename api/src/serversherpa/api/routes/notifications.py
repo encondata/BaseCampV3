@@ -51,7 +51,7 @@ from serversherpa.notifications.company import (
     CompanySettings, Switches, critical_eligible, is_critical, load_company_settings,
 )
 from serversherpa.notifications.delivery_log import EVENTS
-from serversherpa.notifications.kinds import KINDS, kind_info
+from serversherpa.notifications.kinds import KINDS, category_on, kind_info, kind_on
 from serversherpa.notifications.live import get_hub, signal_inbox
 from serversherpa.notifications.push import on_read_or_hidden
 from serversherpa.notifications.requests import RequestError, decide_request
@@ -742,10 +742,11 @@ async def check_delivery(
     summary, or not sent) and why, the address, their switches for the
     category and where each comes from, their schedule, and whether the kind
     is critical. Writes nothing. For a kind the account owner always receives,
-    `owner_copy=false` models an admin's copy instead of the owner's. Super
-    admin and above."""
+    `owner_copy=false` models an admin's copy instead of the owner's. A kind
+    that is unregistered, or hidden (Learning's while Learning is off), is 422
+    `invalid_kind`. Super admin and above."""
     ensure_super_admin(actor)
-    if kind not in KINDS:
+    if kind not in KINDS or not kind_on(kind):
         raise _err(422, "invalid_kind")
     if await db.get(Person, person_id) is None:
         raise _err(404, "person_not_found")
@@ -757,14 +758,15 @@ def _kind_flags(company: CompanySettings) -> list[dict]:
     """Every registered kind in registry order with its flags: whether it is
     ever emailed, whether it is critical (account security always; any other
     kind once an admin marked it), whether that is locked (security), and what
-    a watch can do with it (watchable, the things it reaches, everywhere)."""
+    a watch can do with it (watchable, the things it reaches, everywhere).
+    Kinds whose category is off (Learning's while Learning is off) are left out."""
     return [{"kind": kind, "label": info.label, "category": info.category,
              "email": info.email, "owner_always": info.owner_always,
              "critical": is_critical(kind, company),
              "locked": info.category == SECURITY_CATEGORY,
              "watchable": info.watchable, "everywhere": info.everywhere,
              "reaches": list(info.reaches)}
-            for kind, info in KINDS.items()]
+            for kind, info in KINDS.items() if category_on(info.category)]
 
 
 @router.get("/kinds", response_model=list[NotificationKindOut])
@@ -794,10 +796,36 @@ def _stored_settings(company: CompanySettings) -> dict:
             "critical_kinds": [kind for kind in KINDS if kind in company.critical_kinds]}
 
 
+def _hidden_critical_kinds(stored: object) -> frozenset[str]:
+    """The stored critical marks a save keeps without showing them: kinds an
+    admin could mark (registered, emailed, not account security) whose category
+    is off (Learning's while Learning is off). Empty while every category is on."""
+    if not isinstance(stored, list):
+        return frozenset()
+    hidden = set()
+    for kind in stored:
+        info = kind_info(kind) if isinstance(kind, str) else None
+        if (info is not None and info.email and info.category != SECURITY_CATEGORY
+                and not category_on(info.category)):
+            hidden.add(kind)
+    return frozenset(hidden)
+
+
+def _shown_settings(stored: dict) -> dict:
+    """Stored settings (`_stored_settings`) without the categories and kinds
+    that are off, as the audit records them."""
+    return {"defaults": {category: pair for category, pair in stored["defaults"].items()
+                         if category_on(category)},
+            "critical_kinds": [kind for kind in stored["critical_kinds"] if kind_on(kind)]}
+
+
 def _settings_out(company: CompanySettings) -> NotificationSettingsOut:
+    """The settings as the API answers them: a category that is off (Learning
+    while Learning is off) is left out, though its stored default is kept."""
     stored = _stored_settings(company)
     return NotificationSettingsOut(
-        defaults={category: SwitchPair(**pair) for category, pair in stored["defaults"].items()},
+        defaults={category: SwitchPair(**pair) for category, pair in stored["defaults"].items()
+                  if category_on(category)},
         critical_kinds=stored["critical_kinds"],
         kinds=[NotificationKindSettingOut(**flags) for flags in _kind_flags(company)])
 
@@ -823,11 +851,15 @@ async def put_notification_settings(
     the whole settings. `defaults` merges per category; `critical_kinds`
     replaces the list (de-duplicated, in registry order). Admin and above.
     422 `invalid_category` for a default of a category that has none (account
-    security included), `invalid_kind` for a critical kind that is
-    unregistered, never emailed or account security. Frozen by read-only mode
-    like every other write."""
+    security included) or is off (Learning while Learning is off),
+    `invalid_kind` for a critical kind that is unregistered, never emailed,
+    account security or in a category that is off. What a category that is off
+    holds (its default, its kinds' critical marks) is kept as stored, and left
+    out of the answer and the audit row. Frozen by read-only mode like every
+    other write."""
     ensure_admin(actor)
-    if body.defaults is not None and not body.defaults.keys() <= set(CONFIGURABLE_CATEGORIES):
+    if body.defaults is not None and not body.defaults.keys() <= {
+            category for category in CONFIGURABLE_CATEGORIES if category_on(category)}:
         raise _err(422, "invalid_category")
     if body.critical_kinds is not None and not all(
             critical_eligible(kind) for kind in body.critical_kinds):
@@ -840,6 +872,9 @@ async def put_notification_settings(
                      .on_conflict_do_nothing(index_elements=[SystemConfig.section]))
     row = await db.get(SystemConfig, COMPANY_SECTION, with_for_update=True,
                        populate_existing=True)
+    # load_company_settings drops the marks of a category that is off; read them raw
+    hidden_marks = _hidden_critical_kinds(
+        row.data.get("critical_kinds") if isinstance(row.data, dict) else None)
 
     before = await load_company_settings(db)
     defaults = dict(before.defaults)
@@ -851,10 +886,12 @@ async def put_notification_settings(
         critical_kinds=(before.critical_kinds if body.critical_kinds is None
                         else frozenset(body.critical_kinds)))
 
-    old, new = _stored_settings(before), _stored_settings(after)
-    row.data = new
+    row.data = _stored_settings(CompanySettings(
+        defaults=after.defaults, critical_kinds=after.critical_kinds | hidden_marks))
     row.updated_at = datetime.now(UTC)
     row.updated_by = actor.person.id
+    old = _shown_settings(_stored_settings(before))
+    new = _shown_settings(_stored_settings(after))
     changes = {key: {"from": old[key], "to": new[key]} for key in new if old[key] != new[key]}
     if changes:
         audit(db, actor_id=actor.person.id, entity_type="system", entity_id=COMPANY_SECTION,

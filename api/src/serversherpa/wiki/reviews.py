@@ -30,6 +30,7 @@ from fastapi import HTTPException
 from sqlalchemy import Integer, and_, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resources import is_hidden_grant
 from serversherpa.db.models import (
     AccessGroupMember,
     PersonRole,
@@ -216,6 +217,8 @@ async def approver_ids(db: AsyncSession, node: WikiNode, *,
         if g.principal_type in ("internal", "everyone"):
             log.info("review approvers for node %s skip the %s manage grant (too broad)",
                      node.id, g.principal_type)
+        elif is_hidden_grant(g.principal_type, g.principal_id):
+            continue   # a hidden role (Learning off) grants nothing, so asks nobody
         elif g.principal_id is not None:
             by_type.setdefault(g.principal_type, set()).add(g.principal_id)
 

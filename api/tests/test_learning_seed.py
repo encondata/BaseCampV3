@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from typer.testing import CliRunner
 
-from serversherpa.cli import app
+from serversherpa.cli import EXIT_LEARNING_OFF, app
 from serversherpa.config import get_settings
 from serversherpa.db.models import WikiGrant, WikiNode, WikiPage, WikiPageAsset, WikiSpace
 from serversherpa.learning.models import (
@@ -317,3 +317,16 @@ def test_cli_refuses_an_unknown_actor_email(renderer, cli_db):  # noqa: F811
     result = runner.invoke(app, ["learning-seed", "--actor-email", "nobody@test.example.com"])
     assert result.exit_code == 2
     assert "No account" in result.output
+
+
+def test_learning_seed_refuses_when_learning_is_off(learning_off, cli_db):
+    result = runner.invoke(app, ["learning-seed"])
+    assert result.exit_code == EXIT_LEARNING_OFF
+    assert ("Learning is off for this environment (SS_APPS leaves out learn), so there is "
+            "nothing to seed.") in result.output
+
+    async def spaces():
+        async with cli_db()() as db:
+            return await db.scalar(select(func.count()).select_from(WikiSpace).where(
+                WikiSpace.key == "learning"))
+    assert asyncio.run(spaces()) == 0

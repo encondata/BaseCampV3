@@ -3,6 +3,8 @@ import { Navigate, useLocation } from 'react-router-dom';
 
 import { useAuth } from '../auth/AuthContext';
 import { canManageLearning } from '../lib/access';
+import { appOn, type PortalApp } from '../lib/systemStatus';
+import { useSystemStatus } from '../lib/systemStatusContext';
 import ForceChangePassword from './ForceChangePassword';
 
 /** `fallback`: where an account below `minRank` is sent instead of the
@@ -10,16 +12,23 @@ import ForceChangePassword from './ForceChangePassword';
  *  `learningManager`: the Learning pages' gate — learning:view or a global
  *  wiki:delete (canManageLearning), not a plain resource check.
  *  `globalOnly`: staff pages a client or partner login must not open by URL
- *  either (the nav already hides them; NavItem's flag of the same name). */
+ *  either (the nav already hides them; NavItem's flag of the same name).
+ *  `app`: an optional app's pages (NavItem's flag of the same name). While
+ *  the environment doesn't run it, nothing renders until the status loads,
+ *  then the user is sent home. */
 export default function ProtectedRoute({
-  children, resource, minRank, fallback, learningManager, globalOnly,
+  children, resource, minRank, fallback, learningManager, globalOnly, app,
 }: {
   children: ReactNode; resource?: string; minRank?: number; fallback?: string;
-  learningManager?: boolean; globalOnly?: boolean;
+  learningManager?: boolean; globalOnly?: boolean; app?: PortalApp;
 }) {
   const { status, mustChangePassword, can, maxRank, scope } = useAuth();
+  const { status: system, loaded: systemLoaded } = useSystemStatus();
   const location = useLocation();
 
+  if (app && !appOn(system, app)) {
+    return systemLoaded ? <Navigate to="/" replace /> : null;
+  }
   if (status === 'loading') {
     return null; // session restore in flight — brief, no flash of login page
   }

@@ -21,7 +21,7 @@ from sqlalchemy import update, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from serversherpa.api.deps import (
-    AuthContext, DbSession, ensure_super_admin, require_permission,
+    LEARNING_ROUTE, AuthContext, DbSession, ensure_super_admin, require_permission,
 )
 from serversherpa.api.routes.attachments import MAX_IMAGE_BYTES, _sniff_image
 from serversherpa.api.schemas import (
@@ -64,6 +64,9 @@ from serversherpa.system import env_file
 from serversherpa.system.registry import derive_status
 
 router = APIRouter(prefix="/system", tags=["system"])
+# The learning settings routes: app.create_app includes this router only
+# while Learning is on, and LEARNING_ROUTE 404s them if it goes off later.
+learning_router = APIRouter(prefix="/system", tags=["system"], dependencies=[LEARNING_ROUTE])
 
 _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40,
            "CRITICAL": 50}
@@ -245,7 +248,7 @@ async def put_security_config(
     return SecurityConfigOut(**data)
 
 
-@router.get("/learning", response_model=LearningSettingsOut)
+@learning_router.get("/learning", response_model=LearningSettingsOut)
 async def get_learning_settings(
     db: DbSession,
     actor: AuthContext = require_manager("view"),
@@ -253,7 +256,7 @@ async def get_learning_settings(
     return LearningSettingsOut(**await read_section(db, LEARNING_SECTION))
 
 
-@router.put("/learning", response_model=LearningSettingsOut)
+@learning_router.put("/learning", response_model=LearningSettingsOut)
 async def put_learning_settings(
     body: LearningSettingsIn,
     db: DbSession,

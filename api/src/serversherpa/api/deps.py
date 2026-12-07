@@ -15,7 +15,7 @@ from sqlalchemy.orm import joinedload
 
 from serversherpa.access.defaults import GATE_BYPASS_RANK, SUPER_ADMIN_RANK
 from serversherpa.access.resolver import AccessInfo, resolve_access
-from serversherpa.config import get_settings
+from serversherpa.config import get_settings, learning_on
 from serversherpa.db.engine import get_db
 from serversherpa.db.models import AuthSession, Device, Person, UserAccount
 from serversherpa.security.tokens import TokenError, decode_access_token
@@ -342,6 +342,19 @@ def require_permission(resource: str, action: str):
         return user
 
     return Depends(guard)
+
+
+async def learning_route() -> None:
+    """Router guard for every Learning route: with Learning off, a plain
+    404 `{"detail": "Not Found"}`, the same as an unknown path. An app built
+    with Learning off leaves these routers out (app.create_app); this
+    covers one built while Learning was on. Runs before any other
+    dependency of the route, so auth and validation never answer first."""
+    if not learning_on():
+        raise HTTPException(status_code=404)
+
+
+LEARNING_ROUTE = Depends(learning_route)
 
 
 def ensure_kiosk_data_allowed(actor: AuthContext) -> None:

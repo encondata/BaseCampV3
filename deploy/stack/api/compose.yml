@@ -1,7 +1,7 @@
-# The API, every worker, and the one-shot migrate job — one image, many
-# commands. All of them share one environment (x-ss-env) so a setting
-# can never differ between the API and a worker. URLs derive from
-# STACK_DOMAIN; secrets come from the env file.
+# The API, every worker, and the one-shot migrate and learning-strip jobs —
+# one image, many commands. All of them share one environment (x-ss-env)
+# so a setting can never differ between the API and a worker. URLs derive
+# from STACK_DOMAIN; secrets come from the env file.
 name: ss-${STACK_ENV:?set STACK_ENV}-api
 
 x-ss-env: &ss-env
@@ -91,6 +91,14 @@ services:
     profiles: ["jobs"]
     working_dir: /app/api
     command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+  # one-shot, run by `ss-stack up` right after migrate when STACK_APPS leaves
+  # out learn: deletes the Learning data a copied database brought in
+  learning-strip:
+    <<: *ss-service
+    profiles: ["jobs"]
+    command: ["serversherpa", "learning-strip"]
     restart: "no"
 
   api:

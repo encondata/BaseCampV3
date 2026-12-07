@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resources import shown_perms, shown_role_names
 from serversherpa.api.deps import (
     CurrentUser, DbSession, TotpActor, TotpChallengeOrUser, client_ip,
     raise_if_reused, rate_limit_ip, require_password_length,
@@ -157,12 +158,13 @@ def session_response(result: AuthResult, response: Response, totp: TotpStatusOut
         expires_in=get_settings().access_token_ttl_seconds,
         session_expires_at=result.session_expires_at,
         person=person_out(result.person),
-        roles=result.roles,
+        # no hidden (Learning-off) role or resource; the server checks the full map
+        roles=shown_role_names(result.roles),
         must_change_password=reason is not None,
         must_change_reason=reason,
         password_expires_at=expires_at(policy, result.account),
         preferences=UiPreferences.model_validate(result.account.ui_prefs or {}),
-        perms=result.access.perms,
+        perms=shown_perms(result.access.perms),
         max_rank=result.access.max_rank,
         scope=_scope_out(result.access),
         password_min_length=get_settings().password_min_length,
@@ -384,13 +386,14 @@ async def me(user: CurrentUser, db: DbSession) -> MeOut:
     reason = change_reason(policy, user.account, datetime.now(UTC))
     return MeOut(
         person=person_out(user.person),
-        roles=user.roles,
+        # no hidden (Learning-off) role or resource; the server checks the full map
+        roles=shown_role_names(user.roles),
         session_expires_at=user.session.expires_at,
         must_change_password=reason is not None,
         must_change_reason=reason,
         password_expires_at=expires_at(policy, user.account),
         preferences=UiPreferences.model_validate(user.account.ui_prefs or {}),
-        perms=user.access.perms,
+        perms=shown_perms(user.access.perms),
         max_rank=user.access.max_rank,
         scope=_scope_out(user.access),
         password_min_length=get_settings().password_min_length,

@@ -247,7 +247,7 @@ describe('learn, digests and seeding', () => {
   it('learning without the wiki is an Extras error; a bad digest too', () => {
     const ctx = flowCtx();
     expect(stepErrors('extras', ssh({ apps: { wiki: false, kiosk: true, learn: true, status: true, devices: true, mailpit: true } }), ctx).apps)
-      .toBe('The learning site needs the wiki: turn the wiki on, or turn learning off.');
+      .toBe('Learning needs the wiki: turn the wiki on, or turn Learning off.');
     expect(stepErrors('extras', ssh({ digests: 'nope' }), ctx).digests)
       .toBe('Each digest is a SHA-256: 64 hex characters, colons allowed.');
     expect(stepOfCode('learn_needs_wiki')).toBe('extras');

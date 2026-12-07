@@ -25,8 +25,10 @@ from serversherpa.reports import worker as report_worker
 from serversherpa.security.passwords import hash_password
 from serversherpa.services.storage import get_object, put_object
 
+from tests.test_learning_compliance_report import _definition as _learning_definition
 from tests.test_sites_api import login
 from tests.test_status_values_write import _make
+from tests.wiki_helpers import login_as
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 TEMPLATE_FIXTURE = (Path(__file__).resolve().parent / "fixtures"
@@ -573,3 +575,88 @@ async def test_scan_history_run_creation_rejects_unknown_format(client, db, seed
         "definition_id": str(d.id), "initiative_id": str(ini.id),
         "options": {"format": "csv"}, "notify": False})
     assert resp.status_code == 422 and resp.json()["detail"]["code"] == "invalid_options"
+
+
+# ── Learning off: the Learning compliance report answers as unknown ──
+
+async def _learning_report(client, db):
+    """The Learning compliance definition, and a signed-in admin's headers
+    and person id."""
+    d = await _learning_definition(db)
+    headers, person_id = await login_as(client, db, roles=("admin",))
+    return d, headers, person_id
+
+
+async def _learning_run(db, d, person_id) -> ReportRun:
+    run = ReportRun(definition_id=d.id, report_type="learning_compliance",
+                    requested_by=person_id, requested_rank=0)
+    db.add(run)
+    await db.commit()
+    return run
+
+
+async def _answers(client, method, urls, headers, body=None):
+    """(status, json) for each url, all sent the same way."""
+    kwargs = {"headers": headers} if body is None else {"headers": headers, "json": body}
+    out = []
+    for url in urls:
+        r = await client.request(method, url, **kwargs)
+        out.append((r.status_code, r.json()))
+    return out
+
+
+async def test_learning_off_definitions_leave_out_the_learning_report(learning_off, client, db):
+    _d, headers, _ = await _learning_report(client, db)
+    resp = await client.get("/reports/definitions", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert [x for x in resp.json() if x["report_type"] == "learning_compliance"] == []
+
+
+async def test_learning_off_a_run_of_the_learning_report_answers_like_an_unknown_definition(
+        learning_off, client, db):
+    d, headers, _ = await _learning_report(client, db)
+    [mine] = await _answers(client, "POST", ["/reports/runs"], headers,
+                            body={"definition_id": str(d.id)})
+    [unknown] = await _answers(client, "POST", ["/reports/runs"], headers,
+                               body={"definition_id": str(uuid4())})
+    assert mine == unknown
+    assert await db.scalar(select(ReportRun.id)) is None
+
+
+async def test_learning_off_clone_edit_and_delete_answer_like_an_unknown_definition(
+        learning_off, client, db):
+    d, headers, _ = await _learning_report(client, db)
+    unknown = uuid4()
+    for method, suffix, body in (("POST", "/clone", None),
+                                 ("PATCH", "", {"description": "Changed"}),
+                                 ("DELETE", "", None)):
+        mine, other = await _answers(
+            client, method, [f"/reports/definitions/{d.id}{suffix}",
+                             f"/reports/definitions/{unknown}{suffix}"], headers, body=body)
+        assert mine == other, (method, suffix)
+    await db.refresh(d)
+    assert d.description != "Changed" and d.archived_at is None
+    assert await db.scalar(select(ReportDefinition.id).where(ReportDefinition.id != d.id)) is None
+
+
+async def test_learning_off_learning_runs_are_left_out_of_history(learning_off, client, db):
+    d, headers, person_id = await _learning_report(client, db)
+    run = await _learning_run(db, d, person_id)
+    resp = await client.get("/reports/runs", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert [r for r in resp.json() if r["id"] == str(run.id)] == []
+    mine, unknown = await _answers(
+        client, "GET", [f"/reports/runs/{run.id}", f"/reports/runs/{uuid4()}"], headers)
+    assert mine == unknown
+
+
+async def test_learning_on_the_learning_report_and_its_runs_still_show(client, db):
+    d, headers, person_id = await _learning_report(client, db)
+    resp = await client.get("/reports/definitions", headers=headers)
+    assert resp.status_code == 200, resp.text
+    assert [x["id"] for x in resp.json()
+            if x["report_type"] == "learning_compliance"] == [str(d.id)]
+    run = await _learning_run(db, d, person_id)
+    seen = [r["id"] for r in (await client.get("/reports/runs", headers=headers)).json()]
+    assert str(run.id) in seen
+    assert (await client.get(f"/reports/runs/{run.id}", headers=headers)).status_code == 200

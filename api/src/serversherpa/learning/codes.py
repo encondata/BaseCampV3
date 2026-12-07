@@ -127,7 +127,8 @@ EXPIRY_FIELDS = frozenset({"scheduled_end", "real_end_at", "site_id", "destinati
 async def refresh_expiry(db: AsyncSession, initiative: Initiative) -> int:
     """Re-stamp the initiative's unrevoked codes with the expiry its dates
     give now, so moving the end day later doesn't leave codes that stop
-    early (and moving it sooner ends them sooner). Returns how many changed."""
+    early (and moving it sooner ends them sooner). Returns how many changed.
+    Runs whatever the Learning switch says: it only keeps existing codes in step."""
     expires_at = await _expires_at(db, initiative.id, datetime.now(UTC))
     result = await db.execute(
         update(LearningCode)

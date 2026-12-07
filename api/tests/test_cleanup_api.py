@@ -234,6 +234,18 @@ async def test_learn_sessions_revoked_and_expired_go_live_stays(client, db, seed
     assert left == [live_id]
 
 
+async def test_learning_off_cleanup_has_no_learn_sessions(learning_off, client, db, seeded_user):
+    hdrs = await _developer(db, client, seeded_user)
+    resp = await client.get("/devtools/cleanup/preview", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    signin = _by_key(resp.json()["groups"])["signin"]
+    assert [c["key"] for c in signin["categories"]] == [
+        "sessions", "reset_links", "trusted_browsers"]
+    resp = await _run(client, hdrs, "signin", ["learn_sessions"])
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == "unknown_category"
+
+
 async def test_only_the_selected_categories_run(client, db, seeded_user):
     pid = seeded_user.id
     old = _session(pid, expires=NOW - HOUR)

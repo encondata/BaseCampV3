@@ -1,13 +1,13 @@
 """After a cleanup succeeds (Delete's steps, the environment kept): reset it
-to never deployed. What a build recorded goes: the commit, the live slot,
-each slot's commit and smoke test, the droplets' and VMs' ids and learned
-addresses, DigitalOcean's step-0 addresses and bucket key, the VM snapshot
-records, and the pins for those addresses. A host key a fresh build
-delivers is made again, the first admin is pending again, and what the user
-set (sizes, static addresses, apps, mail, services' ports and names,
-secrets) stays. A saved SSH target's host and pin are the user's: never
-touched. Every write is in the caller's session; the caller audits and
-commits, so a failure leaves the environment as it was."""
+to never deployed. What a build recorded goes: the commit, the Learning
+lock, the live slot, each slot's commit and smoke test, the droplets' and
+VMs' ids and learned addresses, DigitalOcean's step-0 addresses and bucket
+key, the VM snapshot records, and the pins for those addresses. A host key
+a fresh build delivers is made again, the first admin is pending again, and
+what the user set (sizes, static addresses, apps, mail, services' ports and
+names, secrets) stays. A saved SSH target's host and pin are the user's:
+never touched. Every write is in the caller's session; the caller audits
+and commits, so a failure leaves the environment as it was."""
 
 import uuid
 from datetime import UTC, datetime
@@ -41,6 +41,7 @@ async def reset(db: AsyncSession, settings: Settings, env: Environment, *,
     """`actor_id`: who ran the cleanup, for the pin-forget audit rows."""
     now = datetime.now(UTC)
     env.current_sha, env.image_tag, env.active_slot = None, None, None
+    env.learning_locked_at = None        # never deployed: Learning may be turned off again
     env.updated_at = now
     saved = {cfg.host for _, cfg in targets.ssh_configs(settings)}
     if env.target_id == targets.DO_TARGET:

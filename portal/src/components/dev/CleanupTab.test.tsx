@@ -23,6 +23,16 @@ vi.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({ can: () => auth.canChange }),
 }));
 
+type Apps = { wiki: boolean; kiosk: boolean; learn: boolean };
+const sys = vi.hoisted(() => ({ apps: { wiki: true, kiosk: true, learn: true } as Apps | undefined }));
+vi.mock('../../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({
+    status: { read_only: false, read_only_message: '', workers_paused: false, banner: null, apps: sys.apps },
+    loaded: true,
+    refresh: vi.fn(),
+  }),
+}));
+
 const api = vi.hoisted(() => ({
   getCleanupPreview: vi.fn(),
   runCleanup: vi.fn(),
@@ -88,6 +98,7 @@ const confirmSpy = vi.fn();
 
 beforeEach(() => {
   auth.canChange = true;
+  sys.apps = { wiki: true, kiosk: true, learn: true };
   api.getCleanupPreview.mockReset().mockResolvedValue(previewOut());
   api.runCleanup.mockReset();
   api.getCleanupDuplicates.mockReset();
@@ -131,6 +142,38 @@ it('renders the three group cards with every category toggled on', () => {
       expect((c.getByRole('checkbox', { name: label }) as HTMLInputElement).checked).toBe(true);
     }
   }
+});
+
+it('offers the learn sessions toggle when the environment runs Learning', () => {
+  renderTab();
+  const toggle = within(card('Sign-in leftovers'))
+    .getByRole('checkbox', { name: 'Expired or revoked learn sessions' }) as HTMLInputElement;
+  expect(toggle.checked).toBe(true);
+});
+
+it.each([
+  ['Learning is off', { wiki: true, kiosk: true, learn: false }],
+  ['the status names no apps', undefined],
+])('offers no learn sessions toggle and never sends learn_sessions when %s', async (_case, apps) => {
+  sys.apps = apps;
+  // a preview from a server that still counts learn sessions must not bring the toggle back
+  api.getCleanupPreview.mockResolvedValue(previewOut({ learn_sessions: [5] }));
+  api.runCleanup.mockResolvedValue(runOut('signin', ['sessions']));
+  const { user } = renderTab();
+  const signin = within(card('Sign-in leftovers'));
+  expect(signin.queryByRole('checkbox', { name: 'Expired or revoked learn sessions' })).toBeNull();
+  expect(signin.getByRole('checkbox', { name: 'Expired sessions' })).toBeTruthy();
+
+  await user.click(signin.getByRole('button', { name: 'Preview' }));
+  await waitFor(() => expect(signin.getByText('3 rows')).toBeTruthy());
+  expect(signin.queryByText('Expired or revoked learn sessions')).toBeNull();
+  await user.click(signin.getByRole('button', { name: 'Delete selected' }));
+  await waitFor(() => expect(api.runCleanup).toHaveBeenCalledTimes(1));
+  expect(confirmSpy.mock.calls[0][0]).toContain('3 rows');
+  expect(confirmSpy.mock.calls[0][0]).not.toContain('8 rows');
+  const body = api.runCleanup.mock.calls[0][0];
+  expect(body.categories).toEqual(['sessions', 'reset_links', 'trusted_browsers']);
+  expect(body.categories).not.toContain('learn_sessions');
 });
 
 it('gives History and Deleted an "Older than" field of 90 and Sign-in none', () => {

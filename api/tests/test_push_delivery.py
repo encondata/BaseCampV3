@@ -20,6 +20,7 @@ from serversherpa.notifications import worker as worker_mod
 from serversherpa.notifications.inbox import notify
 from serversherpa.push.delivery import drain_push
 from serversherpa.push.fcm import FcmClient, SendResult
+from tests.conftest import LEARNING_OFF_APPS
 from tests.push_helpers import KIND, NOW, _admin, _company, _phone
 
 
@@ -148,6 +149,23 @@ async def test_quiet_hours_at_send_time_drops(db, fcm_on, clock):
     await db.refresh(row)
     assert row.state == "dropped"
     assert (await _events(db))[-1][:2] == ("push_dropped", "quiet_hours")
+
+
+async def test_learning_off_drops_a_queued_learning_push(db, fcm_on, clock, apps_env):
+    """A Learning push queued while Learning was on never goes out once it is
+    off: it is dropped, and no delivery-log row names it (mail/delivery.py
+    skips Learning mail the same way)."""
+    _, _, n, row = await _queued(db, clock)
+    n.kind = "learning_overdue"
+    await db.flush()
+    before = await _events(db)
+    apps_env(LEARNING_OFF_APPS)
+    client = FakeClient()
+    await drain_push(db, client, now=NOW)
+    assert client.calls == []
+    await db.refresh(row)
+    assert (row.state, row.last_error) == ("dropped", "learning_off")
+    assert await _events(db) == before
 
 
 async def test_token_dead_deletes_registration(db, fcm_on, clock):

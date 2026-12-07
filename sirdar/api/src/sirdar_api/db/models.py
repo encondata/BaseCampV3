@@ -246,6 +246,10 @@ class Environment(Base):
     # "npm"; NULL on DigitalOcean (its load balancer). NULL on the LAN reads
     # as "npm", what every environment made before 0018 used.
     proxy: Mapped[str | None]
+    # The Learning lock (migration 0022): when a deploy's Start services first
+    # ran learn here, or Adopt took it running. While set, learn and the wiki
+    # stay on (its Learning data is in the database); a cleanup clears it.
+    learning_locked_at: Mapped[datetime | None]
     created_by: Mapped[uuid.UUID | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
@@ -335,8 +339,9 @@ class Deployment(Base):
     go_live: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     # Fresh start (migration 0011): its plan has step 19, Create the first admin.
     first_admin: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
-    # Its plan ends with step 20, Seed starter content (migration 0015): a first
-    # Update that starts empty and asked for it. Retries keep it.
+    # Its plan ends with step 20, Seed starter content (migration 0015): an
+    # Update that asked for it, either the first one of an environment that
+    # starts empty or the one that turns Learning on. Retries keep it.
     seed_content: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     # LAN Blue/Green (migration 0012): its plan is a LAN Blue/Green plan;
     # `slot` and `go_live` mean what they mean on DigitalOcean.
@@ -344,6 +349,10 @@ class Deployment(Base):
     # Force delete (migration 0019, teardown only): a step that fails is
     # skipped, and the environment goes from Sirdar anyway. Retries keep it.
     force: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # The apps its Render config wrote into the host's .env (migration 0022):
+    # the environment's apps, or a retry's chain's when it starts after
+    # Render config. NULL on a deployment from before the record.
+    apps: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     previous_sha: Mapped[str | None]
     error: Mapped[str | None]
     actor_id: Mapped[uuid.UUID | None]

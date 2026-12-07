@@ -66,6 +66,7 @@ import {
   sortForTimeline, ticksFor, type CalendarSegment, type CalendarWeek, type TimelineBar,
   type TimelineRange, type TimelineScale,
 } from '../lib/timeline';
+import { useLearningShown } from '../lib/useLearningShown';
 import '../styles/directory.css';
 import '../styles/trucks.css'; // .pill-check — shared generic toolbar checkbox pill
 import '../styles/initiative-timeline.css';
@@ -817,7 +818,9 @@ function TimelineRow({
 }) {
   const { row, kind, bar, realBar } = drawn;
   const item = row.item;
-  const markPct = learningMarkFor(item.learning_send_at, range);
+  // no invites marker where the environment runs Learning off
+  const learningShown = useLearningShown();
+  const markPct = learningShown ? learningMarkFor(item.learning_send_at, range) : null;
   return (
     <div className={`itl-row ${row.isContext ? 'context' : ''}`}
          style={{ '--depth': row.depth } as CSSProperties}>

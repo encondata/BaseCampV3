@@ -6,7 +6,7 @@ from serversherpa.db.models import (
     AccessGroup, AccessGroupMember, PermissionOverride, Person, PersonRole,
     ResourceGroupGate, RolePermission,
 )
-from tests.test_access_roles_api import full_matrix, login_admin
+from tests.test_access_roles_api import full_matrix, login_admin, shown_matrix
 
 
 async def _staffer(db, first):
@@ -146,3 +146,23 @@ async def test_stale_role_permission_row_does_not_500(client, db, seeded_user):
     assert all("retired_thing" not in (f["resource"] for f in m["flips"])
                and "retired_thing" not in (k["resource"] for k in m["masked"])
                for m in body["members"])
+
+
+async def test_preview_with_learning_off_leaves_learning_out(
+        learning_off, client, db, seeded_user):
+    """Staff's stored learning:view grant is hidden, not revoked: a draft
+    without it previews no Learning change, and a draft naming it is refused."""
+    hdrs = await login_admin(client, db, seeded_user)
+    await _staffer(db, "Plain")
+    resp = await client.post("/access/roles/staff/matrix/preview", headers=hdrs,
+                             json={"matrix": shown_matrix(workers_delete=False)})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["granted"] == [] and body["revoked"] == ["workers:delete"]
+    assert all(f["resource"] != "learning" for m in body["members"] for f in m["flips"])
+    assert all(k["resource"] != "learning" for m in body["members"] for k in m["masked"])
+
+    resp = await client.post("/access/roles/staff/matrix/preview", headers=hdrs,
+                             json={"matrix": {**shown_matrix(), "learning": {"view": True}}})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "unknown_resource"

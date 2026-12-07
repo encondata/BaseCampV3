@@ -3,12 +3,14 @@ on PATH records every call, so these tests need no daemon."""
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
+import yaml
 
 from conftest import ENV_EXAMPLE, SS_STACK, STACK_DIR
 
@@ -47,6 +49,9 @@ case "$*" in
     printf 'api SS_ENV=%s\n' "${SS_ENV-unset}" >> "$DOCKER_LOG.mode" ;;
   *"/api/compose.yml run --rm migrate")
     printf 'migrate SS_ENV=%s\n' "${SS_ENV-unset}" >> "$DOCKER_LOG.mode" ;;
+  # the Learning strip (FAKE_FAIL_STRIP: it fails, as the CLI's EXIT_FAILED)
+  *" run --rm learning-strip")
+    [[ -n "${FAKE_FAIL_STRIP:-}" ]] && exit 6 ;;
   # SQL on stdin (the devices database): recorded, so a test can read it
   *"psql -U serversherpa -d serversherpa -v ON_ERROR_STOP=1 -q"|*" psql -v ON_ERROR_STOP=1 -q")
     cat >> "$DOCKER_LOG.sql"
@@ -944,8 +949,7 @@ def test_the_learning_site_needs_the_wiki(env_dir: Path, fake: dict[str, str],
     _apps(env_dir, SMTP + "STACK_APPS=kiosk,learn,status\n")
     out = run(fake, command, str(env_dir))
     assert out.returncode != 0
-    assert ("The learning site needs the wiki: turn the wiki on, or turn learning off."
-            in out.stderr)
+    assert "Learning needs the wiki: turn the wiki on, or turn Learning off." in out.stderr
     assert calls(fake) == []
 
 
@@ -1035,6 +1039,90 @@ def test_seed_takes_only_learning(env_dir: Path, fake: dict[str, str]) -> None:
     out = run(fake, "seed", str(env_dir), "--everything")
     assert out.returncode == 2
     assert calls(fake) == []
+
+
+# ---- Learning off (STACK_APPS leaves out learn) ----
+
+STRIP_FAILED = "the Learning strip failed (see above), so nothing more starts"
+SEED_REFUSED = ("Learning is off (STACK_APPS leaves out learn): run seed without --learning, "
+                "or turn Learning on.")
+
+
+@pytest.mark.parametrize("apps, api_up", [
+    ("wiki,kiosk,status", WAIT),
+    ("none", f"{WAIT} --scale wiki-worker=0 --scale wiki-export-worker=0"),
+], ids=["wiki,kiosk,status", "none"])
+def test_up_strips_learning_after_migrate_when_learning_is_off(
+        env_dir: Path, fake: dict[str, str], apps: str, api_up: str) -> None:
+    """A copied database's Learning data goes once the schema is current
+    (right after migrate) and before any app starts (the api stack is next)."""
+    _apps(env_dir, SMTP + f"STACK_APPS={apps}\n")
+    out = run(fake, "up", str(env_dir))
+    assert out.returncode == 0, out.stderr
+    c = calls(fake)
+    migrate = c.index(dc(env_dir, "api", "run --rm migrate"))
+    assert c[migrate + 1:migrate + 3] == [dc(env_dir, "api", "run --rm learning-strip"),
+                                          dc(env_dir, "api", api_up)]
+    assert sum("learning-strip" in call for call in c) == 1
+
+
+@pytest.mark.parametrize("line", [
+    pytest.param("STACK_APPS=\n", id="empty"),
+    pytest.param("", id="no-line"),
+    pytest.param(SMTP + "STACK_APPS=wiki,learn\n", id="wiki-learn"),
+    pytest.param("STACK_APPS=wiki,kiosk,learn,status,devices,mailpit\n", id="every-app"),
+])
+def test_up_never_strips_with_learning_on(env_dir: Path, fake: dict[str, str],
+                                          line: str) -> None:
+    _apps(env_dir, line)
+    out = run(fake, "up", str(env_dir))
+    assert out.returncode == 0, out.stderr
+    c = calls(fake)
+    assert dc(env_dir, "api", "run --rm migrate") in c
+    assert not any("learning-strip" in call for call in c)
+
+
+def test_a_failing_strip_stops_up(env_dir: Path, fake: dict[str, str]) -> None:
+    _apps(env_dir, SMTP + "STACK_APPS=wiki,kiosk,status\n")
+    out = run({**fake, "FAKE_FAIL_STRIP": "1"}, "up", str(env_dir))
+    assert out.returncode != 0
+    assert STRIP_FAILED in out.stderr
+    c = calls(fake)
+    assert c[-2:] == [dc(env_dir, "api", "run --rm migrate"),
+                      dc(env_dir, "api", "run --rm learning-strip")]
+    for stack in ("api", "web", "devices", "status"):
+        assert not any(f"/{stack}/compose.yml up " in call for call in c), stack
+
+
+def test_seed_learning_refused_when_learning_is_off(env_dir: Path,
+                                                    fake: dict[str, str]) -> None:
+    _apps(env_dir, SMTP + "STACK_APPS=wiki,kiosk,status\n")
+    out = run(fake, "seed", str(env_dir), "--learning")
+    assert out.returncode != 0
+    assert SEED_REFUSED in out.stderr
+    assert calls(fake) == []
+    # plain seed (label fonts and templates) still runs
+    out = run(fake, "seed", str(env_dir))
+    assert out.returncode == 0, out.stderr
+    assert calls(fake) == [dc(env_dir, "api", f"exec -T api serversherpa {c}")
+                           for c in ("seed-label-fonts", "seed-label-templates")]
+
+
+def test_the_strip_marker_names_the_cli_command_and_the_compose_job() -> None:
+    """Sirdar reads the LEARNING_STRIP= line as "this checkout hides
+    Learning"; the name on it is what up runs, so it must be both the API's
+    CLI command and the api stack's one-off job that runs it."""
+    import typer
+    from serversherpa import cli
+
+    names = re.findall(r"^LEARNING_STRIP=([a-z-]+)$", SS_STACK.read_text(), re.MULTILINE)
+    assert len(names) == 1, names
+    name = names[0]
+    assert name in typer.main.get_command(cli.app).commands
+    job = yaml.safe_load((STACK_DIR / "api" / "compose.yml").read_text())["services"][name]
+    assert job["command"] == ["serversherpa", name]
+    assert job["profiles"] == ["jobs"]
+    assert job["restart"] == "no"
 
 
 # ---- the devices service (STACK_APPS: devices) ----

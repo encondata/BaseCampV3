@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
+from serversherpa.access.resources import hidden_roles, is_hidden_grant, split_hidden_grants
 from serversherpa.api.routes.wiki.deps import WikiContext, space_by_key
 from serversherpa.api.routes.wiki.errors import err
 from serversherpa.api.routes.wiki.schemas import (
@@ -29,6 +30,7 @@ from serversherpa.api.routes.wiki.schemas import (
     SpacePatchIn,
 )
 from serversherpa.api.routes.wiki.serialize import space_out
+from serversherpa.config import learning_on
 from serversherpa.db.models import (
     AccessGroup,
     Client,
@@ -40,6 +42,7 @@ from serversherpa.db.models import (
     WikiGrant,
     WikiSpace,
 )
+from serversherpa.learning import LEARNING_SPACE_KEY
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.wiki import reviews, space_settings, spaces
 from serversherpa.wiki.permissions import AccessIndex, principal_labels, require_space_level
@@ -99,6 +102,8 @@ async def create_space(body: SpaceCreateIn, ctx: WikiContext) -> SpaceOut:
         raise err(422, "bad_key",
                    message="Key must be 2-40 lowercase letters, digits, or "
                            "hyphens, starting with a letter or digit.")
+    if key == LEARNING_SPACE_KEY and not learning_on():
+        raise err(422, "key_reserved", message="That key is reserved. Choose another.")
     if await space_by_key(ctx.db, key):
         raise err(409, "key_taken")
 
@@ -199,6 +204,7 @@ async def _space_grants(db, space: WikiSpace) -> list[WikiGrant]:
 
 
 async def _grants_out(db, grants: list[WikiGrant]) -> list[GrantOut]:
+    grants = [g for g in grants if not is_hidden_grant(g.principal_type, g.principal_id)]
     labels = await principal_labels(db, grants)
     return [
         GrantOut(
@@ -220,7 +226,9 @@ async def _principal_exists(db, principal_type: str, principal_id: str | None) -
     if principal_type in ("everyone", "internal"):
         return principal_id is None
     if principal_type == "role":
-        return bool(principal_id) and await db.get(Role, principal_id) is not None
+        # a hidden role (learning_admin while Learning is off) can't be granted
+        return (bool(principal_id) and principal_id not in hidden_roles()
+                and await db.get(Role, principal_id) is not None)
     model = _UUID_PRINCIPAL_MODELS.get(principal_type)
     if model is None or not principal_id:
         return False
@@ -250,19 +258,23 @@ async def put_space_grants(key: str, body: GrantsPutIn, ctx: WikiContext) -> Gra
     space = await require_space_level(ctx.ix, await space_by_key(ctx.db, key), "manage")
     reject_duplicate_principals(body.grants)
 
-    for g in body.grants:
+    # The editor never sees grants to a hidden role, so the stored ones stay
+    # as they are (one sent back is ignored); only the others are replaced.
+    _kept, replaced, grants = split_hidden_grants(
+        await _space_grants(ctx.db, space), body.grants)
+
+    for g in grants:
         if not await _principal_exists(ctx.db, g.principal_type, g.principal_id):
             raise err(422, "bad_principal",
                        principal_type=g.principal_type, principal_id=g.principal_id)
 
-    has_manager = any(g.level == "manage" for g in body.grants)
+    has_manager = any(g.level == "manage" for g in grants)
     if not has_manager and not ctx.principal.is_admin:
         raise err(422, "no_manager")
 
-    existing = await _space_grants(ctx.db, space)
     before = [{"principal_type": g.principal_type, "principal_id": g.principal_id,
-              "level": g.level} for g in existing]
-    for g in existing:
+              "level": g.level} for g in replaced]
+    for g in replaced:
         await ctx.db.delete(g)
     await ctx.db.flush()
 
@@ -270,11 +282,11 @@ async def put_space_grants(key: str, body: GrantsPutIn, ctx: WikiContext) -> Gra
     new_rows = [
         WikiGrant(space_id=space.id, principal_type=g.principal_type,
                   principal_id=g.principal_id, level=g.level, created_by=actor_id)
-        for g in body.grants
+        for g in grants
     ]
     ctx.db.add_all(new_rows)
     after = [{"principal_type": g.principal_type, "principal_id": g.principal_id,
-             "level": g.level} for g in body.grants]
+             "level": g.level} for g in grants]
 
     audit(ctx.db, actor_id=actor_id, entity_type="wiki_grant",
           entity_id=str(space.id), action="replace",
@@ -351,7 +363,7 @@ async def list_principals(
                 for person in rows]
 
     if principal_type == "role":
-        stmt = select(Role)
+        stmt = select(Role).where(Role.name.not_in(hidden_roles()))
         if query:
             stmt = stmt.where(or_(Role.name.ilike(like), Role.label.ilike(like)))
         stmt = stmt.order_by(Role.label, Role.name).limit(20)

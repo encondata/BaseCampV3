@@ -15,6 +15,7 @@ import uuid
 from fastapi import APIRouter
 from sqlalchemy import select
 
+from serversherpa.access.resources import is_hidden_grant, split_hidden_grants
 from serversherpa.api.routes.wiki.deps import WikiContext
 from serversherpa.api.routes.wiki.errors import err
 from serversherpa.api.routes.wiki.schemas import (
@@ -47,6 +48,7 @@ async def _own_grants(db, node: WikiNode) -> list[WikiGrant]:
 
 
 async def _node_grants_out(db, node_id: uuid.UUID, grants: list[WikiGrant]) -> list[GrantOut]:
+    grants = [g for g in grants if not is_hidden_grant(g.principal_type, g.principal_id)]
     labels = await principal_labels(db, grants)
     return [
         GrantOut(
@@ -66,7 +68,7 @@ def _effective_out(rows: list[EffectiveGrantRow]) -> list[EffectiveGrant]:
             source=EffectiveGrantSource(
                 kind=r.source_kind, node_id=r.source_node_id, title=r.source_title),
         )
-        for r in rows
+        for r in rows if not is_hidden_grant(r.principal_type, r.principal_id)
     ]
 
 
@@ -92,19 +94,27 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
     node = await require_node_level(ctx.ix, await ctx.db.get(WikiNode, node_id), "manage")
     reject_duplicate_principals(body.grants or [])
 
-    for g in (body.grants or []):
+    # The node's own grants to a hidden role (learning_admin while Learning
+    # is off) aren't shown, so they stay as stored whatever the save says
+    # (one sent back is ignored); only the others are replaced.
+    kept, replaced, sent = split_hidden_grants(
+        await _own_grants(ctx.db, node), body.grants or [])
+    kept_by_key = {(g.principal_type, g.principal_id): g for g in kept}
+
+    for g in sent:
         if not await _principal_exists(ctx.db, g.principal_type, g.principal_id):
             raise err(422, "bad_principal",
                        principal_type=g.principal_type, principal_id=g.principal_id)
 
     before_inherit = node.inherit_permissions
-    existing = await _own_grants(ctx.db, node)
     before_grants = [{"principal_type": g.principal_type, "principal_id": g.principal_id,
-                      "level": g.level} for g in existing]
+                      "level": g.level} for g in replaced]
+    # kept hidden grants this save raises, with the level each had before
+    raised: list[tuple[WikiGrant, str]] = []
 
     if body.grants is not None:
         # an explicit grant list always replaces the node's own set
-        new_grant_specs = [(g.principal_type, g.principal_id, g.level) for g in body.grants]
+        new_grant_specs = [(g.principal_type, g.principal_id, g.level) for g in sent]
     elif body.inherit is False and before_inherit is True:
         # breaking inheritance without an explicit list: copy the current
         # EFFECTIVE set (deduped, highest level per principal) so nothing
@@ -115,13 +125,21 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
             key = (row.principal_type, row.principal_id)
             if key not in best or level_rank(row.level) > level_rank(best[key]):
                 best[key] = row.level
-        new_grant_specs = [(ptype, pid, level) for (ptype, pid), level in best.items()]
+        new_grant_specs = []
+        for (ptype, pid), level in best.items():
+            own = kept_by_key.get((ptype, pid))
+            if own is None:
+                new_grant_specs.append((ptype, pid, level))
+            elif level_rank(level) > level_rank(own.level):
+                # a kept hidden grant never drops below what the node inherited
+                raised.append((own, own.level))
+                own.level = level
     else:
         # inherit unchanged, or restored to true: the node's own grants
         # (additive again once inherit is back on) are kept as they are
-        new_grant_specs = [(g.principal_type, g.principal_id, g.level) for g in existing]
+        new_grant_specs = [(g.principal_type, g.principal_id, g.level) for g in replaced]
 
-    for g in existing:
+    for g in replaced:
         await ctx.db.delete(g)
     await ctx.db.flush()
 
@@ -145,8 +163,14 @@ async def put_node_permissions(node_id: uuid.UUID, body: NodePermissionsPutIn,
         raise err(422, "would_lock_out",
                   "This change would remove your own manage access to this page.")
 
+    # A kept hidden grant the save left alone isn't named; one it raised,
+    # or one it copied in from the inherited set, is.
+    before_grants += [{"principal_type": g.principal_type, "principal_id": g.principal_id,
+                       "level": was} for g, was in raised]
     after_grants = [{"principal_type": ptype, "principal_id": pid, "level": level}
                     for ptype, pid, level in new_grant_specs]
+    after_grants += [{"principal_type": g.principal_type, "principal_id": g.principal_id,
+                      "level": g.level} for g, _ in raised]
     audit(ctx.db, actor_id=actor_id, entity_type="wiki_grant", entity_id=str(node.id),
           action="node_permissions",
           changes={"inherit": [before_inherit, body.inherit],

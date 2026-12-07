@@ -37,10 +37,11 @@ back and Restore VM snapshot have no DigitalOcean plan. 19 Renew certificate
 is Sirdar's backup renewal, a job of its own (renewals.py).
 
 20 Seed starter content (seed.yml: `ss-stack seed`, label fonts and
-templates, and the Learning space when learn runs) ends a first Update that
-starts empty and asked for it (deployments.seed_content). Step numbers are
-unique in a plan and 11–19 are taken, so it runs last: after Create the first
-admin and after any publish, slot smoke test or switch.
+templates, and the Learning space when learn runs) ends an Update that asked
+for it (deployments.seed_content): the first one of an environment that
+starts empty, or the one that turns Learning on. Step numbers are unique in
+a plan and 11–19 are taken, so it runs last: after Create the first admin
+and after any publish, slot smoke test or switch.
 
 A LAN Blue/Green environment (vm and bluegreen; ESXi or Proxmox, a data VM
 and two app VMs) has plans of its own too. Update is 0 Prepare VM (the data

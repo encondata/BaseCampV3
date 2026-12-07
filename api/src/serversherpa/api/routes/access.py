@@ -13,7 +13,9 @@ from serversherpa.access.copy import MODES, PARTS, apply_copy, plan_copy
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.effective import effective_cells
 from serversherpa.access.resolver import can_touch_rank
-from serversherpa.access.resources import ACTIONS, REGISTRY
+from serversherpa.access.resources import (
+    ACTIONS, hidden_resources, hidden_roles, shown_resources, shown_role_names,
+)
 from serversherpa.api.deps import AuthContext, DbSession, require_permission
 from serversherpa.db.models import (
     AccessGroup, AccessGroupMember, PermissionOverride, Person, PersonRole,
@@ -47,8 +49,12 @@ async def summary(
     db: DbSession,
     _actor: AuthContext = require_permission("access", "view"),
 ) -> dict:
-    roles = (await db.scalars(select(Role).order_by(
-        Role.rank.desc(), natural(Role.name)))).all()
+    # Learning off: no `learning` resource, row, gate or count, and no
+    # learning_admin role; what is stored for them stays as it is
+    shown = shown_resources()
+    roles = (await db.scalars(select(Role)
+                              .where(Role.name.not_in(hidden_roles()))
+                              .order_by(Role.rank.desc(), natural(Role.name)))).all()
     matrices = await _role_matrices(db)
     member_counts = dict((await db.execute(
         select(PersonRole.role, func.count(func.distinct(PersonRole.person_id)))
@@ -66,19 +72,22 @@ async def summary(
     gates: dict[str, list[str]] = {}
     for res, gid in (await db.execute(
         select(ResourceGroupGate.resource, ResourceGroupGate.group_id))).all():
-        gates.setdefault(res, []).append(str(gid))
+        if res in shown:
+            gates.setdefault(res, []).append(str(gid))
 
     n_members = (await db.execute(
         select(func.count(func.distinct(PersonRole.person_id)))
-        .where(PersonRole.revoked_at.is_(None)))).scalar_one()
+        .where(PersonRole.revoked_at.is_(None),
+               PersonRole.role.not_in(hidden_roles())))).scalar_one()
     n_overrides = (await db.execute(
-        select(func.count()).select_from(PermissionOverride))).scalar_one()
+        select(func.count()).select_from(PermissionOverride)
+        .where(PermissionOverride.resource.not_in(hidden_resources())))).scalar_one()
     security = await read_section(db, SECURITY_SECTION)
 
     def matrix_for(name: str) -> dict:
         m = matrices.get(name, {})
         return {res: {a: m.get(res, {}).get(a, False) for a in ACTIONS}
-                for res in REGISTRY}
+                for res in shown}
 
     return {
         # the site's two-factor master switch: role/group "Require 2FA"
@@ -91,7 +100,7 @@ async def summary(
             {"id": r.id, "label": r.label, "developer_only": r.developer_only,
              "always_viewable": r.always_viewable,
              "gated_by": gates.get(r.id, [])}
-            for r in REGISTRY.values()],
+            for r in shown.values()],
         "roles": [
             {"name": r.name, "label": r.label or r.name, "color": r.color,
              "description": r.description, "rank": r.rank,
@@ -125,7 +134,7 @@ async def effective(
     eff = await effective_cells(db, person_id)
     return {
         "person_id": str(person_id), "display_name": person.display_name,
-        "roles": eff.access.role_names, "max_rank": eff.access.max_rank,
+        "roles": shown_role_names(eff.access.role_names), "max_rank": eff.access.max_rank,
         "groups": [{"id": str(gid), "name": name} for gid, name in eff.groups],
         "scope": eff.scope,
         "cells": eff.cells,
@@ -147,7 +156,7 @@ async def _load_role_for_edit(
     db: DbSession, actor: AuthContext, name: str,
 ) -> Role:
     role = await db.get(Role, name)
-    if role is None:
+    if role is None or name in hidden_roles():
         raise _err(404, "role_not_found")
     if not can_touch_rank(actor.access.max_rank, role.rank):
         raise _err(403, "rank_too_low")
@@ -159,7 +168,11 @@ async def _validated_matrix_edit(
 ) -> tuple[Role, set[tuple[str, str]], set[tuple[str, str]]]:
     """Guards shared by the matrix PUT and its preview: role editable at the
     actor's rank, not a role the actor holds, known cells, developer-only
-    and access:view locks. Returns (role, before, desired)."""
+    and access:view locks. Returns (role, before, desired).
+
+    A hidden resource (Learning while it's off) is refused like an unknown
+    one, and `before` leaves its stored grants out, so a save neither
+    revokes nor audits them: they stay as they are."""
     role = await _load_role_for_edit(db, actor, name)
     if role.name in actor.roles:
         # rank alone doesn't catch this: an actor can outrank a role they
@@ -168,18 +181,20 @@ async def _validated_matrix_edit(
         # Scoped to matrix edits only — deleting a role you hold is a
         # different (and already-guarded) operation, see delete_role.
         raise _err(403, "cannot_edit_own_role")
+    shown = shown_resources()
     for res, actions in body.matrix.items():
-        if res not in REGISTRY:
+        if res not in shown:
             raise _err(422, "unknown_resource")
         for a, on in actions.items():
             if a not in ACTIONS:
                 raise _err(422, "unknown_action")
-            if on and REGISTRY[res].developer_only and name != "developer":
+            if on and shown[res].developer_only and name != "developer":
                 raise _err(422, "developer_only_resource")
     if not body.matrix.get("access", {}).get("view", False):
         raise _err(422, "access_view_locked")
     before = {(rp.resource, rp.action) for rp in await db.scalars(
-        select(RolePermission).where(RolePermission.role == name))}
+        select(RolePermission).where(RolePermission.role == name,
+                                     RolePermission.resource.not_in(hidden_resources())))}
     desired = {(res, a) for res, actions in body.matrix.items()
                for a, on in actions.items() if on}
     return role, before, desired
@@ -261,7 +276,7 @@ async def preview_matrix(
     # A stale role_permissions row can name a resource or action the registry
     # no longer knows; such a cell has no effective value to compare, so it is
     # left out of the diff entirely rather than raising a KeyError below.
-    known = {(res, a) for res in REGISTRY for a in ACTIONS}
+    known = {(res, a) for res in shown_resources() for a in ACTIONS}
     granted_cells = (desired - before) & known
     revoked_cells = (before - desired) & known
     changed = granted_cells | revoked_cells
@@ -321,7 +336,7 @@ async def clone_role(
     actor: AuthContext = require_permission("access", "change"),
 ) -> dict:
     source = await db.get(Role, body.source)
-    if source is None:
+    if source is None or body.source in hidden_roles():
         raise _err(404, "role_not_found")
     if not can_touch_rank(actor.access.max_rank, body.rank):
         raise _err(403, "rank_too_low")
@@ -508,7 +523,7 @@ async def set_gates(
     db: DbSession,
     actor: AuthContext = require_permission("access", "change"),
 ) -> dict:
-    if resource not in REGISTRY:
+    if resource not in shown_resources():
         raise _err(422, "unknown_resource")
     if resource in NOT_GATEABLE:
         raise _err(422, "resource_not_gateable")
@@ -549,7 +564,8 @@ async def get_overrides(
         raise _err(403, "not_your_record")
     out: dict = {}
     for o in await db.scalars(select(PermissionOverride).where(
-            PermissionOverride.person_id == person_id)):
+            PermissionOverride.person_id == person_id,
+            PermissionOverride.resource.not_in(hidden_resources()))):
         out.setdefault(o.resource, {})[o.action] = o.allow
     return {"person_id": str(person_id), "overrides": out}
 
@@ -568,10 +584,11 @@ async def put_overrides(
     if not can_touch_rank(actor.access.max_rank,
                           await _target_max_rank(db, person_id)):
         raise _err(403, "rank_too_low")
+    shown = shown_resources()
     for res, actions in body.overrides.items():
-        if res not in REGISTRY:
+        if res not in shown:
             raise _err(422, "unknown_resource")
-        if REGISTRY[res].developer_only:
+        if shown[res].developer_only:
             raise _err(422, "developer_only_resource")
         for a in actions:
             if a not in ACTIONS:
@@ -579,12 +596,21 @@ async def put_overrides(
 
     desired = {(res, a): v for res, actions in body.overrides.items()
                for a, v in actions.items() if v is not None}
+    n_shown = len(desired)
+    # The editor only sees shown resources, so the person's stored overrides
+    # on hidden ones (Learning while it's off) go back in unchanged: never
+    # deleted, never in the audit row.
+    hidden = hidden_resources()
+    if hidden:
+        desired |= {(o.resource, o.action): o.allow for o in await db.scalars(
+            select(PermissionOverride).where(PermissionOverride.person_id == person_id,
+                                             PermissionOverride.resource.in_(hidden)))}
     changes = await apply_overrides(db, actor_id=actor.person.id,
                                     person_id=person_id, desired=desired)
     audit(db, actor_id=actor.person.id, entity_type="person",
           entity_id=str(person_id), action="override.set", changes=changes)
     await db.commit()
-    return {"person_id": str(person_id), "overrides": len(desired)}
+    return {"person_id": str(person_id), "overrides": n_shown}
 
 
 # One copy plans and applies per target; the cap keeps a single request

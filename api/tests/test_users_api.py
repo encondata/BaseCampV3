@@ -325,3 +325,30 @@ async def test_create_account_404_unknown_person(client, seeded_user):
         headers={"Authorization": f"Bearer {token}"}, json=ACCOUNT_BODY)
     assert resp.status_code == 404
     assert resp.json()["detail"]["code"] == "person_not_found"
+
+
+# ── Learning off: the learning_admin role is hidden and can't be given ──
+
+
+async def test_list_users_hides_learning_admin_with_learning_off(
+        learning_off, client, seeded_user, db):
+    lee = await _add_user(db, first="Lee", last="Learner",
+                          email="lee@test.example.com", role="staff")
+    db.add(PersonRole(person_id=lee.id, role="learning_admin"))
+    await db.commit()
+    token = await _token(client)
+    resp = await client.get("/users", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200, resp.text
+    row = next(u for u in resp.json() if u["login_email"] == "lee@test.example.com")
+    assert row["roles"] == ["staff"]
+
+
+async def test_create_user_refuses_learning_admin_with_learning_off(
+        learning_off, client, seeded_user, db):
+    headers = await login_admin(client, db, seeded_user)
+    resp = await client.post("/users", headers=headers,
+                             json={**CREATE_BODY, "roles": ["learning_admin"]})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "unknown_role"
+    listing = (await client.get("/users", headers=headers)).json()
+    assert not any(u["login_email"] == "nina@test.example.com" for u in listing)

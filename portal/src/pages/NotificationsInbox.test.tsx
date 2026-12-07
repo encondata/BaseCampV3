@@ -27,6 +27,11 @@ const ctx = vi.hoisted(() => ({
 }));
 vi.mock('../lib/notificationsContext', () => ({ useNotifications: () => ctx }));
 
+const learn = vi.hoisted(() => ({ on: true }));
+vi.mock('../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({ status: { apps: { learn: learn.on } }, loaded: true, refresh: () => {} }),
+}));
+
 const api = vi.hoisted(() => ({
   listInboxPage: vi.fn(),
   approveMembershipRequest: vi.fn(() => Promise.resolve()),
@@ -188,6 +193,17 @@ it('All | Unread is a pressed-state segmented control; Unread asks for unread on
 
   await user.click(all);
   await waitFor(() => expect(lastQuery()).toMatchObject({ unreadOnly: false }));
+});
+
+it('the category picker leaves Learning out when Learning is off', async () => {
+  learn.on = false;
+  const user = userEvent.setup();
+  renderPage();
+  await user.click(screen.getByRole('combobox', { name: 'Category' }));
+  const labels = within(document.querySelector('.combo-menu') as HTMLElement).getAllByRole('button').map((b) => b.textContent);
+  expect(labels).not.toContain('Learning');
+  expect(labels).toHaveLength(12);
+  learn.on = true;
 });
 
 it('the category picker is the house dropdown: All categories plus the twelve, and a pick filters the server', async () => {

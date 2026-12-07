@@ -157,6 +157,8 @@ def test_the_playbook_greps_cover_learn_devices_and_the_commands():
     for playbook, command in (("data.yml", "data"), ("dump.yml", "hba"),
                               ("first_admin.yml", "admin"), ("seed.yml", "seed")):
         assert any(p == playbook and f"{command})" in argv[-2] for p, _, argv in greps), playbook
+    assert {p for p, _, argv in greps if "LEARNING_STRIP" in argv[-2]} == {"render.yml",
+                                                                           "slot_smoke.yml"}
 
 
 def test_every_ss_stack_grep_is_one_these_tests_can_run():
@@ -186,6 +188,30 @@ def test_the_devices_grep_finds_only_the_devices_db_line():
                            capture_output=True, text=True).stdout.splitlines()
     assert found == ["DEVICES_DB=serversherpa_devices"]
     for line in OLDER_DEVICES_LINES:
+        rc = subprocess.run(["grep", "-qE", argv[-2]], input=line, text=True,
+                            check=False).returncode
+        assert rc == 1, line
+
+
+# The lines the frozen older ss-stacks in test_deploy_playbooks.py are known
+# by (the case lines, the OPTIONAL_APPS list, the DEVICES_DB line), verbatim.
+# None of those commits hides Learning, so the Learning-off grep must not
+# find them.
+OLDER_STACK_LINES = ("      wiki|kiosk|status|mailpit) ;;\n",
+                     "      wiki|kiosk|learn|status|mailpit) ;;\n",
+                     *OLDER_DEVICES_LINES,
+                     "DEVICES_DB=serversherpa_devices\n")
+
+
+def test_the_learning_off_grep_is_render_s_and_slot_smoke_s_and_finds_only_its_marker():
+    marker = [(p, argv) for p, _, argv in _stack_greps() if "LEARNING_STRIP" in argv[-2]]
+    assert [p for p, _ in marker] == ["render.yml", "slot_smoke.yml"]
+    assert marker[0][1] == marker[1][1], marker
+    argv = marker[0][1]
+    found = subprocess.run(["grep", "-E", argv[-2], str(STACK / "ss-stack")], check=False,
+                           capture_output=True, text=True).stdout.splitlines()
+    assert found == ["LEARNING_STRIP=learning-strip"]
+    for line in OLDER_STACK_LINES:
         rc = subprocess.run(["grep", "-qE", argv[-2]], input=line, text=True,
                             check=False).returncode
         assert rc == 1, line

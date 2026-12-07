@@ -60,3 +60,5 @@ device's current move (the general set when it has none). Without a known
 serial it falls back to the session's move lock (a move-password sign-in);
 an unlocked person session (email and password, or Link with phone) checks
 the general set only, so it won't warn about a move's training.
+With Learning off, the status answer has no `learning` block, so this step
+never shows.

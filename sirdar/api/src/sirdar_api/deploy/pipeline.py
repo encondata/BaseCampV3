@@ -347,7 +347,8 @@ async def create_deployment(db: AsyncSession, env: Environment, *, mode: str, gi
     Activate names its slot (DoEnvError slot_required), and any slot given is
     orange or purple (slot_invalid).
 
-    seed_content: its plan ends with step 20 Seed starter content (an Update that starts empty).
+    seed_content: its plan ends with step 20 Seed starter content (an Update
+    that starts empty, or the one that turns Learning on).
 
     force: a Force delete (teardown only, never with a snapshot): every step
     runs, a step that fails is skipped, and the environment goes anyway."""
@@ -404,6 +405,8 @@ async def create_deployment(db: AsyncSession, env: Environment, *, mode: str, gi
         if snap.status != wanted:
             raise snapshots.SnapshotError("snapshot_not_ready")
     previous_sha, dump_path = env.current_sha, None
+    # The apps Render config writes into the host's .env (Deployment.apps).
+    apps: list[str] | None = list(env.apps)
     if retry_of is not None:
         # A retry carries on its chain's first attempt: the commit to roll back
         # to and the pre-deploy dump taken before anything changed (a later
@@ -414,6 +417,10 @@ async def create_deployment(db: AsyncSession, env: Environment, *, mode: str, gi
             # ...and its VM snapshot from before anything changed (step 0 keeps it).
             if vm_snapshot is None:
                 vm_snapshot = parent.vm_snapshot
+            # ...and, starting after Render config, the .env it wrote.
+            if any(step.key == "render" for step in plan) \
+                    and start_step > STEPS_BY_KEY["render"].number:
+                apps = parent.apps
     dep = Deployment(environment_id=env.id, mode=mode, git_ref=git_ref, sha=sha,
                      status="running", start_step=start_step, retry_of=retry_of,
                      previous_sha=previous_sha, actor_id=actor_id,
@@ -421,7 +428,8 @@ async def create_deployment(db: AsyncSession, env: Environment, *, mode: str, gi
                      dump_path=dump_path, publish=publish, vm=vm,
                      take_vm_snapshot=take_vm_snapshot, vm_snapshot=vm_snapshot,
                      cloud=cloud, slot=slot, go_live=go_live, first_admin=first_admin,
-                     bluegreen=bluegreen, seed_content=seed_content, force=force)
+                     bluegreen=bluegreen, seed_content=seed_content, force=force,
+                     apps=apps)
     try:
         async with db.begin_nested():
             db.add(dep)
@@ -995,6 +1003,9 @@ async def _prepare(db: AsyncSession, env: Environment, dep: Deployment, settings
         step_vars["dump"] = {"data_new": not await lan_slots.ran(db, env)}
     # Step 20: the Learning space only where the learning site and the wiki run.
     step_vars["seed"] = {"seed_learning": "learn" in env.apps and "wiki" in env.apps}
+    # Step 13: with Learning off, refuse a slot whose commit predates hiding
+    # it (Activate runs no render).
+    step_vars["slot_smoke"] = {"env_apps": list(env.apps or ())}
     env_b64 = base64.b64encode(app_env.text.encode()).decode()
     folder = envfile.env_dir(env.name)
     if dep.bluegreen:
@@ -1649,6 +1660,11 @@ async def _run(deployment_id: uuid.UUID) -> None:
                             await _seeded_failed(deployment_id, env_id)
                         return
                     step.status, step.finished_at = "succeeded", _now()
+                    if step.key == "up" and "learn" in env.apps \
+                            and env.learning_locked_at is None:
+                        # Learning runs here now and writes its data: it stays
+                        # on (committed with the step).
+                        env.learning_locked_at = _now()
                     if step.key in ("provision", "do_prepare"):
                         # The commit step 0 resolved on the VM, and its VM snapshot.
                         if result.data.get("sha"):

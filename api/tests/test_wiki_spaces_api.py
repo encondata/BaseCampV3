@@ -1,15 +1,17 @@
 """HTTP tests for /wiki/me, /wiki/spaces (+ grants), and /wiki/principals —
 Task 3 of the wiki API: spaces, grants, and principal search."""
+import json
 import uuid
 
 import pytest
 from sqlalchemy import select
 
 from serversherpa.db.models import (
-    AccessGroup, AccessGroupMember, AuditLog, Client, Partner, Person, WikiGrant, WikiNode,
-    WikiPage, WikiPageVersion,
+    AccessGroup, AccessGroupMember, AuditLog, Client, Partner, Person, Role, WikiGrant,
+    WikiNode, WikiPage, WikiPageVersion,
 )
 from serversherpa.wiki.content import EMPTY_DOC
+from tests.conftest import LEARNING_OFF_APPS
 from tests.wiki_helpers import login_as
 
 
@@ -553,3 +555,149 @@ async def test_the_same_principal_twice_in_one_grant_list_is_a_422(client, db):
                             json={"inherit": False, "grants": twice})
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"]["code"] == "duplicate_principal"
+
+
+async def test_learning_admin_is_no_wiki_principal_with_learning_off(learning_off, client, db):
+    headers, _ = await login_as(client, db, roles=("staff",))
+    assert (await _create_space(client, headers, key="roles-space")).status_code == 201
+
+    assert await _principals(client, headers, "role", "learning") == []
+    assert "learning_admin" not in {p["id"] for p in await _principals(client, headers, "role")}
+
+    resp = await client.put("/wiki/spaces/roles-space/grants", headers=headers, json={
+        "grants": [{"principal_type": "role", "principal_id": "learning_admin",
+                    "level": "manage"}]})
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == "bad_principal"
+
+
+def _grant_in(g):
+    """A GrantOut as the grants editor sends it back (GrantIn's fields)."""
+    return {k: g[k] for k in ("principal_type", "principal_id", "level")}
+
+
+async def _learning_admin_space_grants(db, space_id):
+    return list(await db.scalars(select(WikiGrant).where(
+        WikiGrant.space_id == space_id, WikiGrant.node_id.is_(None),
+        WikiGrant.principal_type == "role", WikiGrant.principal_id == "learning_admin")))
+
+
+async def test_space_grant_save_keeps_a_hidden_learning_admin_grant(apps_env, client, db):
+    apps_env("")
+    headers, staff_id = await login_as(client, db, roles=("staff",))
+    created = await _create_space(client, headers, key="kept-space")
+    assert created.status_code == 201
+    space_id = created.json()["id"]
+    resp = await client.put("/wiki/spaces/kept-space/grants", headers=headers, json={"grants": [
+        {"principal_type": "person", "principal_id": str(staff_id), "level": "manage"},
+        {"principal_type": "role", "principal_id": "learning_admin", "level": "edit"}]})
+    assert resp.status_code == 200, resp.text
+
+    apps_env(LEARNING_OFF_APPS)
+    got = (await client.get("/wiki/spaces/kept-space/grants", headers=headers)).json()
+    assert [(g["principal_type"], g["principal_id"]) for g in got["grants"]] == [
+        ("person", str(staff_id))]
+
+    # saving exactly what GET returned keeps the hidden grant
+    resp = await client.put("/wiki/spaces/kept-space/grants", headers=headers,
+                            json={"grants": [_grant_in(g) for g in got["grants"]]})
+    assert resp.status_code == 200, resp.text
+    assert all(g["principal_type"] != "role" for g in resp.json()["grants"])
+    kept = await _learning_admin_space_grants(db, space_id)
+    assert [g.level for g in kept] == ["edit"]
+
+    # so does changing the shown grants
+    resp = await client.put("/wiki/spaces/kept-space/grants", headers=headers, json={"grants": [
+        *[_grant_in(g) for g in got["grants"]],
+        {"principal_type": "internal", "principal_id": None, "level": "view"}]})
+    assert resp.status_code == 200, resp.text
+    assert {g["principal_type"] for g in resp.json()["grants"]} == {"person", "internal"}
+    assert len(await _learning_admin_space_grants(db, space_id)) == 1
+
+    # the saves made with Learning off don't name it
+    rows = list(await db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "wiki_grant", AuditLog.entity_id == space_id,
+        AuditLog.action == "replace").order_by(AuditLog.at)))
+    assert len(rows) == 3
+    assert all("learning_admin" not in json.dumps(r.changes) for r in rows[1:])
+
+
+# ── Learning off: a held learning_admin grants nothing in the wiki ───
+
+
+async def test_a_held_learning_admin_opens_no_wiki_with_learning_off(apps_env, client, db):
+    """learning_admin carries wiki:view and the global anchor. While Learning
+    is off, someone holding it beside a worker-level role answers exactly
+    as without it: no wiki at all beside a role with none, and no internal
+    space beside a worker's own wiki:view."""
+    bare = Role(name=f"bare_{uuid.uuid4().hex[:6]}", description="test-only",
+                rank=10, scope_anchor="self")
+    db.add(bare)
+    await db.commit()
+    apps_env("")
+    staff, _ = await login_as(client, db, roles=("staff",))
+    created = await _create_space(client, staff, key="all-staff", default_access="internal")
+    assert created.status_code == 201
+
+    apps_env(LEARNING_OFF_APPS)
+    plain_bare, _ = await login_as(client, db, roles=(bare.name,))
+    held_bare, _ = await login_as(client, db, roles=(bare.name, "learning_admin"))
+    plain_worker, _ = await login_as(client, db, roles=("worker",))
+    held_worker, _ = await login_as(client, db, roles=("worker", "learning_admin"))
+
+    for plain, held, path in ((plain_bare, held_bare, "/wiki/me"),
+                              (plain_worker, held_worker, "/wiki/spaces/all-staff")):
+        without = await client.get(path, headers=plain)
+        assert without.status_code in (403, 404), (path, without.text)
+        got = await client.get(path, headers=held)
+        assert (got.status_code, got.json()) == (without.status_code, without.json()), path
+
+    apps_env("")
+    assert (await client.get("/wiki/me", headers=held_bare)).status_code == 200
+    assert (await client.get("/wiki/spaces/all-staff", headers=held_worker)).status_code == 200
+
+
+async def test_a_space_grant_to_learning_admin_opens_nothing_with_learning_off(
+        apps_env, client, db):
+    apps_env("")
+    owner, owner_id = await login_as(client, db, roles=("staff",))
+    created = await _create_space(client, owner, key="la-only", default_access="private")
+    assert created.status_code == 201
+    resp = await client.put("/wiki/spaces/la-only/grants", headers=owner, json={"grants": [
+        {"principal_type": "person", "principal_id": str(owner_id), "level": "manage"},
+        {"principal_type": "role", "principal_id": "learning_admin", "level": "view"}]})
+    assert resp.status_code == 200, resp.text
+    held, _ = await login_as(client, db, roles=("staff", "learning_admin"))
+    plain, _ = await login_as(client, db, roles=("staff",))
+
+    async def keys(headers):
+        resp = await client.get("/wiki/spaces", headers=headers)
+        assert resp.status_code == 200, resp.text
+        return {s["key"] for s in resp.json()}
+
+    assert (await client.get("/wiki/spaces/la-only", headers=held)).status_code == 200
+    assert "la-only" in await keys(held)
+    without = await client.get("/wiki/spaces/la-only", headers=plain)
+    assert without.status_code != 200
+    assert "la-only" not in await keys(plain)
+
+    apps_env(LEARNING_OFF_APPS)
+    got = await client.get("/wiki/spaces/la-only", headers=held)
+    assert (got.status_code, got.json()) == (without.status_code, without.json())
+    assert "la-only" not in await keys(held)
+
+    apps_env("")
+    assert (await client.get("/wiki/spaces/la-only", headers=held)).status_code == 200
+
+
+async def test_the_learning_key_is_reserved_while_learning_is_off(apps_env, client, db):
+    headers, _ = await login_as(client, db, roles=("admin",))
+    apps_env(LEARNING_OFF_APPS)
+    for key in ("learning", "Learning "):
+        resp = await _create_space(client, headers, key=key, name="Learning")
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": {
+            "code": "key_reserved", "message": "That key is reserved. Choose another."}}
+    apps_env("")
+    resp = await _create_space(client, headers, key="learning", name="Learning")
+    assert resp.status_code == 201, resp.text

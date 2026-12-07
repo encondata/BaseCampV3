@@ -13,11 +13,13 @@ import { type ReactNode } from 'react';
 
 import { ADMIN_RANK } from '../lib/access';
 import { devicesUrl, kioskUrl, wikiUrl } from '../lib/appLinks';
+import type { PortalApp } from '../lib/systemStatus';
 
 /** `href` marks a link to another app (the kiosk, the wiki): it opens in a
  *  new tab instead of routing; `to` then only serves as the item key. An
- *  empty `resource` means every signed-in user sees the item. */
-export interface NavItem { to: string; label: string; resource: string; icon: ReactNode; godOnly?: boolean; minRank?: number; globalOnly?: boolean; learningManager?: boolean; end?: boolean; href?: string; app?: 'wiki' | 'kiosk' | 'devices' }
+ *  empty `resource` means every signed-in user sees the item. `app` hides
+ *  the item while the environment runs that app off (appOn). */
+export interface NavItem { to: string; label: string; resource: string; icon: ReactNode; godOnly?: boolean; minRank?: number; globalOnly?: boolean; learningManager?: boolean; end?: boolean; href?: string; app?: PortalApp }
 export interface NavSection { label: string; icon: ReactNode; items: NavItem[] }
 
 export const NAV_SECTIONS: NavSection[] = [
@@ -352,6 +354,7 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Dashboard',
         resource: 'learning',
         learningManager: true,
+        app: 'learn',
         icon: (
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
                strokeLinecap="round" strokeLinejoin="round">
@@ -367,6 +370,7 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Library',
         resource: 'learning',
         learningManager: true,
+        app: 'learn',
         icon: (
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
                strokeLinecap="round" strokeLinejoin="round">
@@ -380,6 +384,7 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Packets',
         resource: 'learning',
         learningManager: true,
+        app: 'learn',
         icon: (
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
                strokeLinecap="round" strokeLinejoin="round">
@@ -394,6 +399,7 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Assignment rules',
         resource: 'learning',
         learningManager: true,
+        app: 'learn',
         icon: (
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
                strokeLinecap="round" strokeLinejoin="round">
@@ -407,6 +413,7 @@ export const NAV_SECTIONS: NavSection[] = [
         label: 'Settings',
         resource: 'learning',
         learningManager: true,
+        app: 'learn',
         icon: (
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
                strokeLinecap="round" strokeLinejoin="round">

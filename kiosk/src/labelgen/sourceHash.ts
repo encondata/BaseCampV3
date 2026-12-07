@@ -10,4 +10,4 @@
  * Deliberately NOT imported by labelgen/index.ts: the Android/iOS bundle
  * stays byte-identical when only this hash moves.
  */
-export const SOURCE_HASH = '5db4098c487b0f9ef1c4fb0b6513698075add1cdc5d3576a6f2416226df1e4ca';
+export const SOURCE_HASH = '170f59c2156338f7656c370d5b2cef850b6017465dbc6aa993b6de475a90e94f';

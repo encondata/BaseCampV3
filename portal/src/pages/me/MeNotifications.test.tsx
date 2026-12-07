@@ -53,7 +53,7 @@ vi.mock('../../lib/notificationSounds', async (importActual) => ({
   ...(await importActual<typeof import('../../lib/notificationSounds')>()), ...sounds,
 }));
 
-const status = vi.hoisted(() => ({ email_enabled: true, push_enabled: true as boolean | undefined }));
+const status = vi.hoisted(() => ({ email_enabled: true, push_enabled: true as boolean | undefined, apps: { learn: true } }));
 // false: the first /system/status answer has not landed yet
 const statusLoaded = vi.hoisted(() => ({ value: true }));
 vi.mock('../../lib/systemStatusContext', () => ({

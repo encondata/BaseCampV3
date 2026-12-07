@@ -326,6 +326,8 @@ async def test_lan_bluegreen_smokes_only_the_running_apps(db, lan, fake_runner, 
     await _lan_run(db, lan, go_live=True)
     smoke = next(r for r in fake_runner.requests if r.step == "slot_smoke")
     assert {h["service"] for h in smoke.extravars["public_hosts"]} == {"api", "portal", "kiosk"}
+    # its Learning-off question (Activate runs no render)
+    assert smoke.extravars["env_apps"] == ["kiosk", "mailpit"]
     assert (await _render_values(fake_runner))["STACK_APPS"] == "kiosk,mailpit"
 
 
@@ -502,6 +504,17 @@ async def test_adopt_reads_learn_its_port_and_the_digests(client, db, target):
     assert (learn["port"], learn["hostname"]) == (8192, "learn.uat.serversherpa.com")
     assert body["kiosk_signing_digests"] == [DIGEST, "cd" * 32]
     assert not {"STACK_LEARN_PORT", "SS_KIOSK_SIGNING_DIGESTS"} & set(body["ignored_keys"])
+
+
+@pytest.mark.parametrize("apps, locked", [("wiki,learn,mailpit", True), ("wiki,mailpit", False)])
+async def test_adopt_locks_learning_when_it_runs(client, db, target, apps, locked):
+    """A hand-built environment that runs learn has its Learning data: it
+    stays on, as after a deploy that started it."""
+    resp = await _adopt(client, db, target, STACK_APPS=apps)
+    assert resp.status_code == 201, resp.text
+    env = await db.scalar(select(Environment).where(Environment.name == "uat"))
+    assert (env.learning_locked_at is not None) is locked
+    assert (resp.json()["learning_locked_at"] is not None) is locked
 
 
 async def test_adopt_refuses_a_bad_digest(client, db, target):

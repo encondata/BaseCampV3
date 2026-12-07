@@ -16,7 +16,13 @@ export interface MailForm {
 }
 export interface AppsMailForm extends MailForm { apps: AppSwitches }
 
-export const LEARN_NEEDS_WIKI = 'The learning site needs the wiki: turn the wiki on, or turn learning off.';
+export const LEARN_NEEDS_WIKI = 'Learning needs the wiki: turn the wiki on, or turn Learning off.';
+/** The API's learning_locked (sirdarApi's MESSAGES.learning_locked, kept equal by sirdarApi.test.ts). */
+export const LEARNING_LOCKED =
+  "Learning has been deployed on this environment, so it can't be turned off, and neither can the wiki.";
+export const LEARN_HINT = "Learning covers the portal's Learning pages, the learner site, Learning emails and the kiosk's "
+  + 'training step. It can be turned on later, but once a deploy starts it, it stays on.';
+export const LEARN_LOCKED_NOTE = 'Learning has been deployed here, so it stays on, and so does the wiki it needs.';
 const MAILPIT_REQUIRED = 'Mail goes to Mailpit unless SMTP is set up: turn Mailpit on, or choose SMTP.';
 export const DIGEST_HELP = 'Each digest is a SHA-256: 64 hex characters, colons allowed.';
 
@@ -32,8 +38,9 @@ const DIGEST_RE = /^[0-9a-f]{64}$/;
 /** A whole number as typed (NaN for anything else). */
 export const whole = (raw: string) => (/^\d+$/.test(raw.trim()) ? Number(raw) : NaN);
 
-/** One switch flipped, with the rules it brings: the learning site goes off
- *  with the wiki, and mail moves to SMTP when Mailpit goes off. */
+/** One switch flipped, with the rules it brings: Learning goes off with the
+ *  wiki, and mail moves to SMTP when Mailpit goes off. (Once a deploy has
+ *  started Learning, AppToggles keeps both switches on instead.) */
 export function switchApp(form: Pick<AppsMailForm, 'apps' | 'mailMode'>, app: OptionalApp, on: boolean): Partial<AppsMailForm> {
   const apps = { ...form.apps, [app]: on };
   if (app === 'wiki' && !on) apps.learn = false;
@@ -42,7 +49,9 @@ export function switchApp(form: Pick<AppsMailForm, 'apps' | 'mailMode'>, app: Op
 
 export const appsOn = (apps: AppSwitches): OptionalApp[] => OPTIONAL_APPS.map(([a]) => a).filter((a) => apps[a]);
 
-export function appsProblem(form: Pick<AppsMailForm, 'apps' | 'mailMode'>): string {
+/** `learnLocked`: a deploy has started Learning here (learning_locked_at), so Learning and the wiki stay on. */
+export function appsProblem(form: Pick<AppsMailForm, 'apps' | 'mailMode'>, learnLocked = false): string {
+  if (learnLocked && !(form.apps.learn && form.apps.wiki)) return LEARNING_LOCKED;
   if (form.apps.learn && !form.apps.wiki) return LEARN_NEEDS_WIKI;
   if (form.mailMode === 'mailpit' && !form.apps.mailpit) return MAILPIT_REQUIRED;
   return '';

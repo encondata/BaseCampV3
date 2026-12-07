@@ -8,6 +8,7 @@ from datetime import datetime
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select
 
+from serversherpa.access.resources import shown_audit_changes, shown_audit_rows
 from serversherpa.api.deps import AuthContext, DbSession, require_permission
 from serversherpa.api.schemas import AuditLogItem
 from serversherpa.db.models import AuditLog, Person
@@ -37,8 +38,10 @@ async def list_audit(
     offset: int = Query(0, ge=0),
 ) -> list[AuditLogItem]:
     _require_global(actor)
+    # with Learning off, rows about its hidden role and resource are left out
     query = (select(AuditLog, Person)
              .outerjoin(Person, Person.id == AuditLog.actor_person_id)
+             .where(*shown_audit_rows())
              .order_by(AuditLog.at.desc())
              .limit(limit).offset(offset))
     if entity_type is not None:
@@ -64,7 +67,7 @@ async def list_audit(
         ip=str(log.ip) if log.ip else None,
         actor_id=log.actor_person_id,
         actor_name=person.display_name if person is not None else None,
-        changes=log.changes or {},
+        changes=shown_audit_changes(log.changes or {}),
         entity_name=refs.get((log.entity_type, log.entity_id or ""), {}).get("name"),
         entity_summary=refs.get((log.entity_type, log.entity_id or ""), {}).get("summary", {}),
     ) for log, person in rows]

@@ -6,18 +6,6 @@ import pytest
 from serversherpa.config import Settings
 
 
-@pytest.fixture
-def apps_env(monkeypatch):
-    from serversherpa.config import get_settings
-
-    def set_apps(raw: str) -> None:
-        monkeypatch.setenv("SS_APPS", raw)
-        get_settings.cache_clear()
-
-    yield set_apps
-    get_settings.cache_clear()
-
-
 @pytest.mark.parametrize("raw, apps", [
     ("", []), (" ", []), ("wiki,kiosk", ["wiki", "kiosk"]),
     ("Wiki, LEARN ,", ["wiki", "learn"]), ("none", ["none"]),
@@ -53,3 +41,17 @@ async def test_devices_flag_follows_ss_apps(client, apps_env):
     assert (await client.get("/system/status")).json()["apps"]["devices"] is False
     apps_env("")
     assert (await client.get("/system/status")).json()["apps"]["devices"] is True
+
+
+def test_learning_on_follows_ss_apps(apps_env):
+    from serversherpa.config import learning_on
+    apps_env("");                 assert learning_on() is True
+    apps_env("wiki,learn");       assert learning_on() is True
+    apps_env("wiki,kiosk");       assert learning_on() is False
+    apps_env("none");             assert learning_on() is False
+
+
+def test_learning_off_fixture_turns_only_learning_off(learning_off):
+    from serversherpa.config import get_settings, learning_on
+    assert learning_on() is False
+    assert all(get_settings().app_on(a) for a in ("wiki", "kiosk", "status", "devices", "mailpit"))

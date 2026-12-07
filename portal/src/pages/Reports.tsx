@@ -23,6 +23,7 @@ import {
 } from '../lib/listTools';
 import { useToast } from '../lib/notificationsContext';
 import { sectionCount } from '../lib/reports';
+import { useLearningShown } from '../lib/useLearningShown';
 import { VirtualRows } from '../lib/virtualRows';
 import { RowActionsMenu } from '../components/hardware/RowActionsMenu';
 import { useLearningAccess } from '../components/learning/useLearningAccess';
@@ -75,8 +76,10 @@ export default function Reports() {
   const canAdd = can('reports', 'add');
   // A Timesheet run is hours data: it needs time:view on top of reports:add.
   const canViewTime = can('time', 'view');
-  // A Learning compliance run reads sign-offs: it needs learning access on top of reports:add.
+  // A Learning compliance run reads sign-offs: it needs learning access on top of reports:add,
+  // and an environment that runs Learning.
   const canViewLearning = useLearningAccess()('view');
+  const learningShown = useLearningShown();
   // A Project plan run is the plan's data: it needs project_plans:view on top of reports:add.
   const canViewPlans = can('project_plans', 'view');
   const canChange = can('reports', 'change');
@@ -255,7 +258,7 @@ export default function Reports() {
                   <div className="cell" style={{ display: 'flex', justifyContent: 'flex-end' }}>
                     <RowActionsMenu actions={[
                       ...(canAdd && !(d.report_type === 'timesheet' && !canViewTime)
-                          && !(d.report_type === 'learning_compliance' && !canViewLearning)
+                          && !(d.report_type === 'learning_compliance' && !(canViewLearning && learningShown))
                           && !(d.report_type === 'project_plan' && !canViewPlans)
                         ? [{ key: 'generate', label: 'Generate', onSelect: () => setGenerating(d) }] : []),
                       ...(canChange ? [{ key: 'edit', label: 'Edit', onSelect: () => setEditing(d) }] : []),

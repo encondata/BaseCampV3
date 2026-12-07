@@ -4,9 +4,11 @@ PUT /users/{id}/access-groups, POST /users/{id}/sessions/revoke-all."""
 from sqlalchemy import select
 
 from serversherpa.db.models import (
-    AccessGroupMember, AuditLog, AuthSession, Client, NotificationGroup,
-    NotificationGroupMember, Person, PersonRole, WorkerProfile,
+    AccessGroup, AccessGroupMember, AuditLog, AuthSession, Client, NotificationGroup,
+    NotificationGroupMember, PermissionOverride, Person, PersonRole, ResourceGroupGate,
+    WorkerProfile,
 )
+from tests.conftest import LEARNING_OFF_APPS
 from tests.test_access_roles_api import login_admin
 from tests.test_users_api import _add_user, _token
 
@@ -241,6 +243,33 @@ async def test_activity_keeps_note_and_file_rows_by_others_for_admins(client, db
     assert any(r["action"] == "attachment.add" for r in rows)
 
 
+async def test_activity_hides_learning_names_with_learning_off(apps_env, client, db, seeded_user):
+    """With Learning off the feed leaves out rows about the hidden role and
+    hidden names inside the others; the stored rows stay as they are."""
+    admin = await login_admin(client, db, seeded_user)
+    wan = await _add_user(db, first="Wan", last="Worker",
+                          email="wan@test.example.com", role="staff")
+    roles = {"roles": {"from": ["learning_admin", "staff"], "to": ["staff"]}}
+    db.add_all([
+        AuditLog(actor_person_id=seeded_user.id, entity_type="person",
+                 entity_id=str(wan.id), action="role.set", changes=roles),
+        AuditLog(actor_person_id=wan.id, entity_type="role", entity_id="learning_admin",
+                 action="matrix.update", changes={"granted": ["learning:view"]})])
+    await db.commit()
+
+    apps_env(LEARNING_OFF_APPS)
+    rows = (await client.get(f"/users/{wan.id}/activity", headers=admin)).json()
+    assert [r["changes"] for r in rows if r["action"] == "role.set"] == [
+        {"roles": {"from": ["staff"], "to": ["staff"]}}]
+    assert not any(r["action"] == "matrix.update" for r in rows)
+
+    apps_env("")
+    rows = (await client.get(f"/users/{wan.id}/activity", headers=admin)).json()
+    assert [r["changes"] for r in rows if r["action"] == "role.set"] == [roles]
+    assert [r["entity_id"] for r in rows if r["action"] == "matrix.update"] == [
+        "learning_admin"]
+
+
 # ── PUT /users/{id}/access-groups ───────────────────────────────────
 
 async def test_set_access_groups_diffs_and_audits(client, db, seeded_user):
@@ -373,3 +402,29 @@ async def test_user_detail_affiliation_group_ids(client, db, seeded_user):
     # so the ids can never reach it; the route also fills them only for global callers
     mine = await client.get(f"/users/{pid}", headers=owner_headers)
     assert mine.status_code == 403
+
+
+async def test_detail_hides_learning_with_learning_off(learning_off, client, db, seeded_user):
+    hdrs = await login_admin(client, db, seeded_user)
+    wan = await _add_user(db, first="Wan", last="Worker",
+                          email="wan@test.example.com", role="staff")
+    db.add(PersonRole(person_id=wan.id, role="learning_admin"))
+    group = AccessGroup(name="Trainers")
+    db.add(group)
+    await db.flush()
+    db.add(AccessGroupMember(group_id=group.id, person_id=wan.id))
+    db.add_all([ResourceGroupGate(resource="learning", group_id=group.id),
+                ResourceGroupGate(resource="clients", group_id=group.id)])
+    db.add(PermissionOverride(person_id=wan.id, resource="learning",
+                              action="add", allow=True))
+    await db.commit()
+
+    resp = await client.get(f"/users/{wan.id}", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert [r["role"] for r in body["roles"]] == ["staff"]
+    acc = body["access"]
+    assert "learning" not in acc["cells"]
+    assert acc["overrides"] == []
+    assert acc["groups"][0]["gated_pages"] == ["Clients"]
+    assert acc["groups"][0]["gate_count"] == 1

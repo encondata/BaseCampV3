@@ -23,6 +23,7 @@ from sqlalchemy import delete, func, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
+from serversherpa.access.resources import live_role_filter
 from serversherpa.config import get_settings
 from serversherpa.db.models import (
     AccessGroup,
@@ -94,7 +95,8 @@ async def policy_for(db: AsyncSession, account: UserAccount) -> TotpPolicy:
         .join(PersonRole, PersonRole.role == Role.name)
         .where(PersonRole.person_id == account.person_id,
                PersonRole.revoked_at.is_(None),
-               Role.totp_required.is_(True))
+               Role.totp_required.is_(True),
+               *live_role_filter())
         .limit(1))
     return TotpPolicy(enabled=True, required=role_hit is not None)
 
@@ -176,7 +178,8 @@ async def _user_admin_ids(db: AsyncSession, *, exclude: uuid.UUID) -> list[uuid.
         .where(PersonRole.revoked_at.is_(None),
                RolePermission.resource == "users",
                RolePermission.action == "change",
-               PersonRole.person_id != exclude))
+               PersonRole.person_id != exclude,
+               *live_role_filter()))
     return list(rows.all())
 
 

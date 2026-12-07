@@ -133,6 +133,14 @@ async def test_list_matches_portal_inbox(client, db, seeded_user):
     assert len(ids) == 6
 
 
+async def test_learning_category_is_unknown_when_learning_is_off(learning_off, client, db,
+                                                                 seeded_user):
+    hdrs, _person_id = await _app_session(db, client)
+    resp = await client.get("/kiosk/notifications", params={"category": "learning"},
+                            headers=hdrs)
+    assert resp.status_code == 422 and _code(resp) == "invalid_category"
+
+
 async def test_read_unread_hide_via_kiosk(client, db, seeded_user):
     hdrs, person_id = await _app_session(db, client)
     [nid] = await _add(db, _row(person_id, "one"))

@@ -7,6 +7,7 @@ Each area lives in its own module and is assembled here under one
 router/prefix."""
 from fastapi import APIRouter
 
+from serversherpa.api.deps import LEARNING_ROUTE
 from serversherpa.api.routes.learning import (
     content,
     initiatives,
@@ -16,7 +17,7 @@ from serversherpa.api.routes.learning import (
     stats,
 )
 
-router = APIRouter(prefix="/learning", tags=["learning"])
+router = APIRouter(prefix="/learning", tags=["learning"], dependencies=[LEARNING_ROUTE])
 router.include_router(library.router)
 router.include_router(content.router)
 router.include_router(packets.router)

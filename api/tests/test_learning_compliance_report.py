@@ -310,3 +310,22 @@ async def test_worker_keeps_the_file_on_the_run_and_names_everyone(db, seeded_us
         Attachment.entity_type == "initiative", Attachment.entity_id == move.id)) is None
     bodies = sorted(n.body for n in await db.scalars(select(Notification)))
     assert bodies == ["Acme move", "All initiatives"]
+
+
+async def test_worker_fails_a_run_with_learning_off_and_says_nothing(
+        db, seeded_user, learning_off):
+    """A learning_compliance run still queued once Learning is off is failed
+    through the usual path, never built, and announced to nobody."""
+    definition = await _definition(db)
+    requester = await db.scalar(select(Person).where(Person.email == "alice@test.example.com"))
+    run = ReportRun(definition_id=definition.id, report_type="learning_compliance",
+                    initiative_id=None, options={"format": "xlsx"},
+                    requested_by=requester.id, requested_rank=60, notify=True,
+                    status="queued")
+    db.add(run)
+    await db.commit()
+    assert await worker.run_once(get_sessionmaker()) is True
+    await db.refresh(run)
+    assert (run.status, run.error) == ("failed", "learning_off")
+    assert run.storage_key is None and run.finished_at is not None
+    assert list(await db.scalars(select(Notification))) == []

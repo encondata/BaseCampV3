@@ -225,6 +225,7 @@ const MESSAGES: Record<string, string> = {
   not_retryable: "That deployment can't be retried.",
   retry_not_latest: 'Only the most recent deployment can be retried.',
   from_step_invalid: 'Pick a step at or before the one where the deployment stopped.',
+  learning_changed: 'Learning was turned on or off after this deploy started, so a retry would run the old setting. Retry from step 4 (Render config), or start a new deploy.',
   invalid_start_step: "That step isn't part of this deployment.",
   // snapshots, backups and rollback
   snapshot_name_invalid: 'Use letters, numbers, dots, hyphens and underscores, starting with a letter or number (up to 64).',
@@ -383,10 +384,12 @@ const MESSAGES: Record<string, string> = {
   // optional apps and mail
   apps_invalid: 'Choose the apps from Wiki, Kiosk, Learning, Status page, Devices and Mailpit.',
   devices_secrets_missing: 'The Devices app needs its secrets, and this environment is missing them.',
-  learn_needs_wiki: 'The learning site needs the wiki: turn the wiki on, or turn learning off.',
+  learn_needs_wiki: 'Learning needs the wiki: turn the wiki on, or turn Learning off.',
+  learning_locked: "Learning has been deployed on this environment, so it can't be turned off, and neither can the wiki.",
   signing_digest_invalid: 'Each kiosk signing digest is a SHA-256: 64 hex characters, colons allowed.',
   digests_not_allowed: 'An adopted environment keeps the signing digests its own .env has (SS_KIOSK_SIGNING_DIGESTS).',
-  seed_content_not_allowed: 'Only the first deploy of an environment that starts empty can seed starter content.',
+  seed_content_not_allowed:
+    'Starter content can be seeded only by the first deploy of an environment that starts empty, or by the Update that turns Learning on.',
   force_not_allowed: 'Only Delete environment can be forced.',
   mailpit_required: 'Mail goes to Mailpit unless SMTP is set up: turn Mailpit on, or choose SMTP.',
   mail_invalid: 'Choose Mailpit or SMTP for mail.',
@@ -620,6 +623,8 @@ export interface Environment {
   proxy: ProxyKind | null;
   /** The optional apps it runs (API and Portal always run). */
   apps: string[];
+  /** When a deploy started Learning here (or it was adopted with Learning): from then on Learning and the wiki stay on. */
+  learning_locked_at: string | null;
   /** Where its mail goes. */
   mail: EnvMail;
   /** SHA-256 digests of the kiosk app's signing certificates (SS_KIOSK_SIGNING_DIGESTS). */
@@ -736,7 +741,8 @@ export interface DeploymentBody {
   snapshot?: boolean;
   /** DigitalOcean production Delete: "delete production <name>". */
   confirm_production?: string;
-  /** A first Update that starts empty: end with step 20 Seed starter content. */
+  /** End an Update that restores no snapshot with step 20 Seed starter content: the first deploy of an environment
+   *  that starts empty, or the Update that turns Learning on (learn runs, no learning_locked_at yet). */
   seed_content?: boolean;
   /** Delete only: Force delete. Every step that fails is skipped, the environment goes anyway; never a snapshot. */
   force?: boolean;

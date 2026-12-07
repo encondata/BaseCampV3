@@ -7,7 +7,7 @@ a Docker host:
 |---|---|---|
 | `db` | postgres (16) | — |
 | `storage` | seaweedfs, mailpit | 9000 (spaces), 8025 (mailpit UI) |
-| `api` | migrate (job), api, 10 workers | 8000 |
+| `api` | migrate and learning-strip (jobs), api, 10 workers | 8000 |
 | `web` | portal, kiosk, wiki, learn | 8091, 8090, 8096, 8092 |
 | `devices` | devices (API + web app), devices-worker | 8093 |
 | `status` | status | 8095 |
@@ -117,12 +117,20 @@ typed password) passes through, and its exit code is the command's.
 `ss-stack seed <env-dir> [--learning]` runs `serversherpa seed-label-fonts`
 and `seed-label-templates` (with `--learning`, `learning-seed` too) in the
 running api container (Sirdar's step 20, Seed starter content); the first
-command that fails stops it with its exit code.
+command that fails stops it with its exit code. With Learning off,
+`--learning` is refused before anything runs.
 
 `STACK_APPS` also reaches the API as `SS_APPS` (the portal hides links to an
-app that is off), and `ss-stack` refuses `learn` without `wiki`. With
-`devices` off, `ss-stack up` stops the devices stack and creates no
-database.
+app that is off), and `ss-stack` refuses `learn` without `wiki`. `learn` is
+Learning: the portal's Learning pages, the learner site, Learning emails and
+the kiosk's training step. With `learn` off, `ss-stack up` runs the
+`learning-strip` job (`serversherpa learning-strip`) right after `migrate`
+and before any app starts: it deletes the Learning data a copied database
+brought in and prints what it removed. If it fails, `up` stops there. It
+won't strip a database at the same address that ran Learning, so to run
+such a copy without Learning, restore it into an environment with a
+different address. With `devices` off, `ss-stack up` stops the devices
+stack and creates no database.
 `SS_KIOSK_SIGNING_DIGESTS` (comma-separated SHA-256 digests of the kiosk
 app's signing certificates) reaches the API unchanged; empty refuses every
 biometric enroll.

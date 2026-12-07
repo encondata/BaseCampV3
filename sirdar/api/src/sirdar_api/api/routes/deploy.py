@@ -404,7 +404,8 @@ _ENV_STATUS = {"environment_exists": 409, "deploy_in_progress": 409,
                "integration_unreadable": 409, "first_admin_not_set": 404,
                "first_admin_done": 409, "vm_name_taken": 409,
                "vm_resize_not_supported": 409, "bluegreen_field_locked": 409,
-               "cleanup_not_allowed": 409, "first_admin_password_needed": 409}
+               "cleanup_not_allowed": 409, "first_admin_password_needed": 409,
+               "learning_locked": 409}
 _NAME_CONSTRAINT = "environments_name_key"
 _PRODUCTION_CONSTRAINT = "environments_one_production"
 
@@ -927,7 +928,8 @@ class DeploymentIn(BaseModel):
     snapshot: bool | None = None
     # DigitalOcean production Delete (or cleanup): "delete production <name>", typed.
     confirm_production: str | None = Field(default=None, max_length=100)
-    # A first Update that starts empty: end with step 20 Seed starter content.
+    # A first Update that starts empty, or the Update that turns Learning on:
+    # end with step 20 Seed starter content.
     seed_content: bool | None = None
     # Delete only: Force delete, for an environment Sirdar can't reach. Every
     # step that fails is skipped and the environment goes anyway; it never
@@ -1199,7 +1201,7 @@ async def _start_do_update(db, env: Environment, body: DeploymentIn, request: Re
             snapshot = await snapshots.ready_snapshot(db, env.seed_snapshot_id)
         except snapshots.SnapshotError as e:
             raise _snapshot_http(e) from None
-    seed = _seed_requested(body, first=not await _do_ran(db, env), snapshot=snapshot)
+    seed = _seed_requested(body, env, first=not await _do_ran(db, env), snapshot=snapshot)
     slot = do_envs.target_slot(env)
     return await _launch(db, env, request, actor, action="deploy.deployment_start",
                          mode="update", git_ref=ref,
@@ -1334,7 +1336,8 @@ async def _start_lan_update(db, env: Environment, body: DeploymentIn, request: R
             snapshot = await snapshots.ready_snapshot(db, env.seed_snapshot_id)
         except snapshots.SnapshotError as e:
             raise _snapshot_http(e) from None
-    seed = _seed_requested(body, first=not await lan_slots.ran(db, env), snapshot=snapshot)
+    seed = _seed_requested(body, env, first=not await lan_slots.ran(db, env),
+                           snapshot=snapshot)
     slot = do_envs.target_slot(env)
     return await _launch(db, env, request, actor, action="deploy.deployment_start",
                          mode="update", git_ref=ref,
@@ -1415,11 +1418,14 @@ def _refuse(status: int, code: str, **extra) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, **extra})
 
 
-def _seed_requested(body: DeploymentIn, *, first: bool, snapshot) -> bool:
-    """seed_content: only a first Update that restores no snapshot seeds."""
+def _seed_requested(body: DeploymentIn, env: Environment, *, first: bool, snapshot) -> bool:
+    """seed_content: an Update that restores no snapshot seeds when it is the
+    first (the environment starts empty) or when it turns Learning on (learn
+    runs and no deploy has started it yet: no Learning lock)."""
     if not body.seed_content:
         return False
-    if body.mode != "update" or not first or snapshot is not None:
+    turns_learning_on = "learn" in env.apps and env.learning_locked_at is None
+    if body.mode != "update" or snapshot is not None or not (first or turns_learning_on):
         raise _refuse(422, "seed_content_not_allowed")
     return True
 
@@ -1672,7 +1678,7 @@ async def start_deployment(name: str, body: DeploymentIn, request: Request, db: 
             snapshot = await snapshots.ready_snapshot(db, snapshot_id)
         except snapshots.SnapshotError as e:
             raise _snapshot_http(e) from None
-    seed = _seed_requested(body, first=env.current_sha is None, snapshot=snapshot)
+    seed = _seed_requested(body, env, first=env.current_sha is None, snapshot=snapshot)
     ref = body.git_ref or env.git_ref
     if on_vm:
         # Step 0 resolves a branch or tag on the VM: it may not exist yet.
@@ -1796,6 +1802,14 @@ async def retry_deployment(deployment_id: uuid.UUID, body: RetryIn, request: Req
         stopped = max(stopped, from_step)
     if from_step not in [s.number for s in plan] or from_step > stopped:
         raise HTTPException(status_code=422, detail={"code": "from_step_invalid"})
+    # Render config wrote Learning's switch into the host's .env. A retry that
+    # starts after it runs that .env, so once Learning was turned on or off
+    # since, it must start at Render config again (a deployment from before
+    # the record, apps NULL, retries as it always did).
+    render_step = STEPS_BY_KEY["render"].number
+    if (any(s.key == "render" for s in plan) and from_step > render_step
+            and dep.apps is not None and ("learn" in dep.apps) != ("learn" in env.apps)):
+        raise HTTPException(status_code=409, detail={"code": "learning_changed"})
     # The Publish switch as it is now: a retry never publishes an environment
     # whose switch was turned off since. A data retry drops steps 12–14; one
     # that would start at them (or a publish job's retry) is refused.

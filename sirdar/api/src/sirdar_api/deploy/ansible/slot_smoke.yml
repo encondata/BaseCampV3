@@ -6,15 +6,34 @@
 # devices): 7 × (5 tries × 5 s + 4 waits × 10 s) = 455 s, inside the step's
 # 10 minutes.
 # On a LAN Blue/Green app VM each name carries its own port (no Caddy).
+# Activate runs only this step and the switch, so with Learning off
+# (env_apps, the environment's apps, leaves out learn) the step refuses a
+# slot whose checkout predates hiding Learning, as render.yml does. No
+# env_apps counts as Learning off.
 # A checkout from before the learning site or the Devices app runs without
 # them (render.yml), so their names aren't tried. The checks are the same as
-# render.yml's (learn: ss-stack's check_apps case line or OPTIONAL_APPS list;
-# devices: its DEVICES_DB line, efefc975a on), and
-# tests/test_deploy_stack_drift.py runs these greps against the real ss-stack.
+# render.yml's (Learning off: ss-stack's LEARNING_STRIP line; learn: its
+# check_apps case line or OPTIONAL_APPS list; devices: its DEVICES_DB line,
+# efefc975a on), and tests/test_deploy_stack_drift.py runs these greps
+# against the real ss-stack.
 - name: Smoke test (slot)
   hosts: target
   gather_facts: false
   tasks:
+    - name: Does this checkout hide Learning when it's off?
+      ansible.builtin.command:
+        argv: [grep, -qE, "^LEARNING_STRIP=", "{{ ss_stack }}"]
+      register: hides_learning
+      changed_when: false
+      failed_when: false
+      when: ss_stack is defined and 'learn' not in env_apps | default([])
+
+    - name: Refuse it when it doesn't
+      ansible.builtin.fail:
+        msg: >-
+          Learning is off, and this commit predates hiding it: it would still show Learning and send its emails. Deploy a newer commit.
+      when: hides_learning is not skipped and hides_learning.rc != 0
+
     - name: Does this checkout's ss-stack know the learning site?
       ansible.builtin.command:
         argv:

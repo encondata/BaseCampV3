@@ -16,8 +16,10 @@ vi.mock('../auth/AuthContext', () => ({
     updatePreferences: vi.fn(() => Promise.resolve()),
   }),
 }));
+const sys = vi.hoisted(() => ({ learn: true }));
 vi.mock('../lib/systemStatusContext', () => ({
-  useSystemStatus: () => ({ status: { read_only: false, read_only_message: '', workers_paused: false, banner: null }, refresh: vi.fn() }),
+  useSystemStatus: () => ({ status: { read_only: false, read_only_message: '', workers_paused: false, banner: null,
+                                      apps: { wiki: true, kiosk: true, learn: sys.learn } }, refresh: vi.fn() }),
 }));
 const api = vi.hoisted(() => ({
   listReportDefinitions: vi.fn(), cloneReportDefinition: vi.fn(), updateReportDefinition: vi.fn(),
@@ -49,6 +51,7 @@ function renderPage(path = '/reports') {
 
 beforeEach(() => {
   auth.can = () => true;
+  sys.learn = true;
   api.listReportDefinitions.mockResolvedValue(DEFS);
   api.listReportRuns.mockResolvedValue(RUNS);
   api.listInitiatives.mockResolvedValue([]);
@@ -361,4 +364,15 @@ it('a learning manager can Generate a Learning compliance definition', async () 
     .closest('.dir-row') as HTMLElement;
   await user.click(within(row).getByRole('button', { name: /actions/i }));
   expect(screen.getByText('Generate')).toBeTruthy();
+});
+
+it('with Learning off, a Learning compliance definition has no Generate, even for a learning manager', async () => {
+  sys.learn = false;
+  api.listReportDefinitions.mockResolvedValue([...DEFS, LEARNING_DEF]);
+  const user = userEvent.setup();
+  renderPage();
+  const row = (await screen.findByText('Learning compliance', { selector: '.cell-primary' }))
+    .closest('.dir-row') as HTMLElement;
+  await user.click(within(row).getByRole('button', { name: /actions/i }));
+  expect(screen.queryByText('Generate')).toBeNull();
 });

@@ -85,6 +85,9 @@ function AppShellInner({ children }: { children: ReactNode }) {
     .map((s) => ({ ...s, items: s.items.filter((i) => isNavItemVisible(i, can, godMode, maxRank, isGlobal,
                                                                          (app) => appOn(status, app))) }))
     .filter((s) => s.items.length > 0);
+  // Changes when a section appears or goes (the status's apps load after a
+  // hard reload), so the route's section opens once it shows.
+  const visibleSectionsKey = visibleSections.map((s) => s.label).join('|');
 
   const [mobile, setMobile] = useState(matchesMobile);
   const mode: NavMode = mobile ? 'hidden' : preferences.nav_mode;
@@ -125,7 +128,7 @@ function AppShellInner({ children }: { children: ReactNode }) {
     }
     setOpenSection(sectionForPath(visibleSections, location.pathname));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname, mode]);
+  }, [location.pathname, mode, visibleSectionsKey]);
 
   // overlay only makes sense in hidden mode — close it the moment the mode
   // changes away (toggle, preference change, or the viewport widening back out).

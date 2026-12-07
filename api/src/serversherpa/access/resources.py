@@ -1,7 +1,15 @@
 """Resource registry — the code-side list of app surfaces access control
 knows about. Deploys introduce resources; the DB stores only grants."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Protocol
+
+from sqlalchemy import ColumnElement, or_
+
+from serversherpa.config import learning_on
+from serversherpa.db.models import AuditLog, PersonRole
+from serversherpa.learning import LEARNING_ADMIN_ROLE
 
 ACTIONS: tuple[str, ...] = ("view", "add", "change", "delete")
 
@@ -132,3 +140,121 @@ _RESOURCES = [
 REGISTRY: dict[str, Resource] = {r.id: r for r in _RESOURCES}
 ROUTE_RESOURCE: dict[str, str] = {
     route: r.id for r in _RESOURCES for route in r.routes}
+
+
+# ── what an environment with Learning off hides ──
+# Read on every call, never cached: SS_APPS can change under a test. The
+# resolver keeps the full REGISTRY (learning/access.py relies on it) but
+# ignores the hidden roles a person holds; these serve the views that list
+# resources and roles, and the saves that replace a whole set, which keep
+# the hidden entries they can't see.
+
+def hidden_resources() -> frozenset[str]:
+    """Resources no view shows and no save accepts: `learning` while
+    Learning is off. Their stored grants, overrides and gates stay."""
+    return frozenset() if learning_on() else frozenset({"learning"})
+
+
+def shown_resources() -> dict[str, Resource]:
+    """REGISTRY without the hidden resources, in registry order."""
+    hidden = hidden_resources()
+    return {rid: r for rid, r in REGISTRY.items() if rid not in hidden}
+
+
+def hidden_roles() -> frozenset[str]:
+    """Roles left out of every role list and picker and refused as a new
+    grant: `learning_admin` while Learning is off. Whoever holds one keeps
+    it, but it is inert: it grants nothing (the resolver and the wiki's
+    grant matcher ignore it) until Learning is on again."""
+    return frozenset() if learning_on() else frozenset({LEARNING_ADMIN_ROLE})
+
+
+def live_role_filter() -> tuple[ColumnElement[bool], ...]:
+    """Where-clauses that leave out the hidden roles a person holds:
+    `PersonRole.role NOT IN hidden_roles()` while one is hidden, none
+    otherwise. Every query that reads people's roles outside the resolver
+    (badges, exports, 2FA, recipient lists, plan staff) splats it into its
+    `.where(...)`, so a hidden role is inert there too; the resolver's
+    `_grants_query` is the same rule."""
+    hidden = hidden_roles()
+    return (PersonRole.role.not_in(hidden),) if hidden else ()
+
+
+class _Grant(Protocol):
+    principal_type: str
+    principal_id: str | None
+
+
+def is_hidden_grant(principal_type: str, principal_id: str | None) -> bool:
+    """A wiki grant to a hidden role (learning_admin while Learning is off):
+    it matches nobody, every grant list sent out leaves it out, and every
+    save that replaces a set of grants keeps it as stored."""
+    return principal_type == "role" and principal_id in hidden_roles()
+
+
+def split_hidden_grants[G: _Grant, S: _Grant](
+        existing: Iterable[G], sent: Iterable[S]) -> tuple[list[G], list[G], list[S]]:
+    """A whole-set grant save, split around the hidden grants: `(kept,
+    replaced, sent)` — the stored hidden grants, which stay as they are;
+    the other stored grants, which the save replaces; and the sent grants
+    without any to a kept principal (the editor never saw it, so one sent
+    back is ignored)."""
+    existing = list(existing)
+    kept = [g for g in existing if is_hidden_grant(g.principal_type, g.principal_id)]
+    kept_keys = {(g.principal_type, g.principal_id) for g in kept}
+    replaced = [g for g in existing if (g.principal_type, g.principal_id) not in kept_keys]
+    return kept, replaced, [g for g in sent
+                            if (g.principal_type, g.principal_id) not in kept_keys]
+
+
+def shown_role_names(names: Iterable[str]) -> list[str]:
+    """`names` without the hidden roles, in their order."""
+    hidden = hidden_roles()
+    return [n for n in names if n not in hidden]
+
+
+def shown_perms(perms: dict[str, dict[str, bool]]) -> dict[str, dict[str, bool]]:
+    """A resolved perms map as sent to a client: hidden resources left out.
+    Only for output; the server's own checks keep the full map."""
+    hidden = hidden_resources()
+    return {res: acts for res, acts in perms.items() if res not in hidden}
+
+
+# ── the audit views ──
+# Only what the views send changes; the stored rows never do.
+
+def shown_audit_rows() -> tuple[ColumnElement[bool], ...]:
+    """Where-clauses that leave out the audit rows about a hidden role or
+    resource (learning_admin's matrix and 2FA changes, the learning
+    resource's gates) while one is hidden; none otherwise."""
+    return tuple(
+        or_(AuditLog.entity_type != kind, AuditLog.entity_id.is_(None),
+            AuditLog.entity_id.not_in(names))
+        for kind, names in (("role", hidden_roles()), ("resource", hidden_resources()))
+        if names)
+
+
+def shown_audit_changes(changes: dict) -> dict:
+    """An audit row's `changes` as a view sends them while a role or
+    resource is hidden: hidden role names left out of role lists (role.set,
+    access.copy, demote), and a hidden resource's cells left out of matrix
+    and override changes (`learning:<action>` strings and keys, `learning`
+    keys, override rows on `learning`). Unchanged while nothing is hidden."""
+    roles, resources = hidden_roles(), hidden_resources()
+    if not roles and not resources:
+        return changes
+    cells = {f"{res}:{action}" for res in resources for action in ACTIONS}
+
+    def hidden(value: object) -> bool:
+        if isinstance(value, str):
+            return value in roles or value in resources or value in cells
+        return isinstance(value, dict) and value.get("resource") in resources
+
+    def shown(value: object) -> object:
+        if isinstance(value, list):
+            return [shown(v) for v in value if not hidden(v)]
+        if isinstance(value, dict):
+            return {k: shown(v) for k, v in value.items() if not hidden(k) and not hidden(v)}
+        return value
+
+    return shown(changes)

@@ -25,6 +25,7 @@ from serversherpa.db.models import (
 from serversherpa.plans import service
 from serversherpa.plans.models import PlanAssignment, PlanLink, PlanTask, ProjectPlan
 from serversherpa.system.config_store import DEFAULTS
+from tests.conftest import LEARNING_OFF_APPS
 from tests.test_sites_api import login
 from tests.test_status_values_write import _make
 
@@ -366,6 +367,21 @@ async def test_team_member_without_a_global_role_is_not_staff(client, db):
     mine = next(r for r in body["resources"] if r["id"] == str(crew.id))
     assert mine["group"] == "team" and mine["has_account"] is True
     assert mine["is_staff"] is False
+
+
+async def test_a_held_learning_admin_is_not_staff_with_learning_off(apps_env, db):
+    """learning_admin is hidden and inert while Learning is off: a login
+    whose only global role is that one isn't staff (no owner, no staff
+    resource). With Learning on it is, as today."""
+    lee = Person(first_name="Lee", last_name="Learner")
+    db.add(lee)
+    await db.flush()
+    db.add_all([UserAccount(person_id=lee.id, email=f"ll-{uuid4().hex[:8]}@test.example.com"),
+                PersonRole(person_id=lee.id, role="learning_admin")])
+    await db.commit()
+    assert await service.is_staff(db, lee.id) is True
+    apps_env(LEARNING_OFF_APPS)
+    assert await service.is_staff(db, lee.id) is False
 
 
 async def test_resources_skip_archived_revoked_and_non_global(client, db):

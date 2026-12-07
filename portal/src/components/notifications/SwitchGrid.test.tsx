@@ -8,11 +8,17 @@
 
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { NotifSwitches, SwitchPair } from '../../lib/api';
 import SwitchGrid from './SwitchGrid';
 
+const learn = vi.hoisted(() => ({ on: true }));
+vi.mock('../../lib/systemStatusContext', () => ({
+  useSystemStatus: () => ({ status: { apps: { learn: learn.on } }, loaded: true, refresh: () => {} }),
+}));
+
+beforeEach(() => { learn.on = true; });
 afterEach(cleanup);
 
 const ON: SwitchPair = { inbox: true, email: true };
@@ -396,4 +402,20 @@ it('sits in .swgrid, the scope of its themed scrollbar: a card too narrow for it
   const scroll = container.querySelector('.swgrid > .data-table-scroll');
   expect(scroll).toBeTruthy();
   expect(scroll?.querySelector('table[aria-label="Notification switches"]')).toBeTruthy();
+});
+
+it('person mode leaves the Learning row out when Learning is off', () => {
+  learn.on = false;
+  person();
+  const rows = screen.getAllByRole('row').slice(1);
+  expect(rows).toHaveLength(11);
+  expect(screen.queryByRole('row', { name: /Learning/ })).toBeNull();
+});
+
+it('defaults mode leaves the Learning row out when Learning is off', () => {
+  learn.on = false;
+  defaultsGrid();
+  const rows = screen.getAllByRole('row').slice(1);
+  expect(rows).toHaveLength(11);
+  expect(screen.queryByRole('row', { name: /Learning/ })).toBeNull();
 });

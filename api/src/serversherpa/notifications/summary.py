@@ -8,7 +8,10 @@ transaction:
    the summary time after the oldest is computed from their schedule as it is
    now, so a schedule change applies to email already waiting, and a schedule
    that is now always open makes it due at once. Not due yet: nothing changes.
-2. **The server can't send email:** every row is dropped (email_not_set_up).
+2. **Learning is off:** a row in its category is dropped unlogged, as
+   mail/delivery.py skips Learning mail (only a switch without the strip
+   leaves one). **The server can't send email:** every other row is dropped
+   (email_not_set_up).
 3. **Re-check each row,** oldest first: the re-check the delivery worker runs
    before sending (email.recheck_notification: notification_gone, resolved,
    back_online, hidden, read, recipient_inactive, no_access, not_watching,
@@ -46,7 +49,7 @@ from serversherpa.notifications.email import (
     portal_link,
     recheck_notification,
 )
-from serversherpa.notifications.kinds import CATEGORIES, kind_info
+from serversherpa.notifications.kinds import CATEGORIES, category_on, kind_info
 from serversherpa.notifications.schedule import summary_at
 
 logger = logging.getLogger("serversherpa.notifications.summary")
@@ -84,15 +87,18 @@ async def _summarize(db: AsyncSession, person_id: uuid.UUID, now: datetime) -> b
 
     kept: list[tuple[NotificationHeld, Notification]] = []
     address = _address(contact, owner_copy=False)[0] if contact is not None else None
+    # Learning held before Learning was turned off: deleted below with the
+    # rest, never summarized and never logged
+    live = [row for row in rows if category_on(row.category)]
     if not email_enabled():
-        for row in rows:
+        for row in live:
             _drop(db, row, "email_not_set_up")
     else:
         company = await load_company_settings(db)
         # A deleted notification left its row's link NULL: not found, so gone.
         notifications = {n.id: n for n in await db.scalars(select(Notification).where(
-            Notification.id.in_([r.notification_id for r in rows if r.notification_id])))}
-        for row in rows:
+            Notification.id.in_([r.notification_id for r in live if r.notification_id])))}
+        for row in live:
             notification = notifications.get(row.notification_id)
             # A held kind is registered and emailed: maybe_email() holds nothing
             # else. Were a release to drop it from the registry, kind_info() is

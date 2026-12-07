@@ -8,8 +8,8 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from serversherpa.db.models import Initiative, InitiativePerson, Person
-from serversherpa.learning import assign
+from serversherpa.db.models import EmailOutbox, Initiative, InitiativePerson, Person
+from serversherpa.learning import assign, codes
 from serversherpa.learning.models import (
     LearningAssignment,
     LearningCode,
@@ -21,6 +21,9 @@ from serversherpa.learning.models import (
     LearningRule,
     LearningSignoff,
 )
+from tests.conftest import LEARNING_OFF_APPS
+from tests.test_assign_bulk_service import Setup, cells, good_worker, mk_partner, mk_site
+from tests.test_assign_bulk_service import commit as assign_bulk_commit
 from tests.test_sites_api import login
 from tests.test_status_values_write import _make
 from tests.test_team_bulk_service import commit as bulk_commit
@@ -438,6 +441,74 @@ async def test_remove_cancels_and_readd_reassigns(client, db, seeded_user):
     rows = await _assignments(db, worker.id, initiative_id=move.id)
     assert sorted(a.status for a in rows) == ["assigned", "assigned", "cancelled", "cancelled"]
     assert {a.document_id for a in rows if a.status == "assigned"} == {doc_a.id, doc_b.id}
+
+
+async def test_learning_off_adds_create_no_assignments(learning_off, client, db, seeded_user):
+    """With Learning off, an "Everyone" packet and an initiative whose invites
+    already went out (late adds on) give a newcomer nothing on any add path:
+    no assignment, no code, no invite email."""
+    hdrs = await _manager(db, client)
+    await _packet(db, [await _doc(db, "Site safety")])
+    move = await _initiative(db)
+    db.add(LearningInviteSchedule(initiative_id=move.id, mode="scheduled",
+                                  sent_at=datetime.now(UTC) - timedelta(days=1),
+                                  late_adds=True))
+    await db.commit()
+
+    single = await _worker(db, "Sid", "Single", "sid@test.example.com")
+    resp = await client.post(f"/initiatives/{move.id}/people", headers=hdrs,
+                             json={"person_id": str(single.id)})
+    assert resp.status_code == 201, resp.text
+
+    await mk_worker(db, "Tia", "Team", email="tia@test.example.com")
+    out = await bulk_commit(db, seeded_user, move, [{"worker": "Tia Team"}])
+    assert out["created"] == 1
+
+    ctx = Setup(move, await mk_partner(db, "Vend Picked"), await mk_site(db, "DC East"))
+    await good_worker(db, ctx, "Ana", "Lopez", email="ana@test.example.com")
+    out = await assign_bulk_commit(db, ctx, seeded_user,
+                                   cells("Ana", "Lopez", email="ana@test.example.com"))
+    assert out["assigned"] == 1
+
+    assert await db.scalar(select(func.count()).select_from(InitiativePerson)) == 3
+    for model in (LearningAssignment, LearningCode, EmailOutbox):
+        assert await db.scalar(select(func.count()).select_from(model)) == 0, model.__name__
+
+
+async def test_learning_off_remove_and_expiry_still_keep_codes_in_step(
+        apps_env, client, db, seeded_user):
+    """A code made while Learning was on stays in step once Learning is off,
+    so it can't outlive its initiative if Learning comes back: moving the end
+    day sooner re-stamps its expiry, removing the person revokes it and
+    cancels their open assignment."""
+    apps_env("")
+    hdrs = await _manager(db, client)
+    await _packet(db, [await _doc(db, "Site safety")])
+    end = _today() + timedelta(days=20)
+    move = await _initiative(db, end=end)
+    worker = await _worker(db)
+    resp = await client.post(f"/initiatives/{move.id}/people", headers=hdrs,
+                             json={"person_id": str(worker.id)})
+    assert resp.status_code == 201, resp.text
+    assoc_id = resp.json()[0]["id"]
+    assert [a.status for a in await _assignments(db, worker.id)] == ["assigned"]
+    code, _, _ = await codes.issue(db, worker.id, move.id, actor_id=None)
+    await db.commit()
+    assert code.expires_at == datetime.combine(end, codes.EXPIRES_AT, tzinfo=UTC)
+
+    apps_env(LEARNING_OFF_APPS)
+    sooner = end - timedelta(days=5)
+    resp = await client.patch(f"/initiatives/{move.id}", headers=hdrs,
+                              json={"scheduled_end": _midnight(sooner).isoformat()})
+    assert resp.status_code == 200, resp.text
+    await db.refresh(code)
+    assert code.expires_at == datetime.combine(sooner, codes.EXPIRES_AT, tzinfo=UTC)
+
+    resp = await client.delete(f"/initiatives/people/{assoc_id}", headers=hdrs)
+    assert resp.status_code == 204, resp.text
+    await db.refresh(code)
+    assert code.revoked_at is not None
+    assert [a.status for a in await _assignments(db, worker.id)] == ["cancelled"]
 
 
 # ── dry run ──────────────────────────────────────────────────────────

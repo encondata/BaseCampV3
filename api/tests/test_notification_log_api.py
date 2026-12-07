@@ -598,6 +598,18 @@ async def test_check_a_plan_kind_without_email_set_up(client, db):
     assert (body["outcome"], body["reason"]) == ("not_sent", "email_not_set_up")
 
 
+async def test_check_refuses_a_learning_kind_when_learning_is_off(learning_off, client, db,
+                                                                  email_on):
+    hdrs = await _super_admin(db, client)
+    pat = await _person(db)
+    await db.commit()
+    resp = await client.get(CHECK, params={"person_id": str(pat.id), "kind": "learning_overdue"},
+                            headers=hdrs)
+    assert resp.status_code == 422 and resp.json()["detail"] == {"code": "invalid_kind"}
+    # control: any other kind is checked as before
+    assert (await _check(client, hdrs, pat))["outcome"] == "now"
+
+
 # ── GET /notifications/kinds ────────────────────────────────────────
 
 async def test_kinds_report_critical_and_locked(client, db):
@@ -652,3 +664,12 @@ async def test_kinds_report_critical_and_locked(client, db):
     admin = await _make(db, client, "admin", "admin@test.example.com")
     resp = await client.get(KINDS_PATH, headers=admin)
     assert resp.status_code == 403 and resp.json()["detail"]["code"] == "forbidden"
+
+
+async def test_kinds_leave_out_learning_when_learning_is_off(learning_off, client, db):
+    hdrs = await _super_admin(db, client)
+    resp = await client.get(KINDS_PATH, headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    assert [k["kind"] for k in resp.json()] == [
+        kind for kind, info in KINDS.items() if info.category != "learning"]
+    assert all(k["category"] != "learning" for k in resp.json())

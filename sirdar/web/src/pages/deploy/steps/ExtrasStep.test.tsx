@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { LEARN_HINT } from '../../../lib/appRules';
 import { NO_INTEGRATIONS } from '../../environments/testData';
 import { flowCtx } from '../flowFixtures';
 import { initialState, type Errors, type FlowContext, type FlowState } from '../flowState';
@@ -21,6 +22,7 @@ it('apps: API and Portal always, six switches; the wiki takes learning with it',
   const set = renderStep();
   expect(screen.getByText('API and Portal always run.')).toBeTruthy();
   for (const label of ['Wiki', 'Kiosk', 'Learning', 'Status page', 'Devices', 'Mailpit']) expect(screen.getByLabelText(label)).toBeTruthy();
+  expect(screen.getByText(LEARN_HINT)).toBeTruthy();
   await userEvent.click(screen.getByLabelText('Wiki'));
   expect(set).toHaveBeenCalledWith({ apps: { wiki: false, kiosk: true, learn: false, status: true, devices: true, mailpit: true } });
 });
@@ -34,7 +36,7 @@ it('turning Mailpit off switches mail to SMTP', async () => {
 it('Learning is locked while the wiki is off, and says why', () => {
   renderStep({ apps: { wiki: false, kiosk: true, learn: false, status: true, devices: true, mailpit: true } });
   expect((screen.getByLabelText('Learning') as HTMLInputElement).disabled).toBe(true);
-  expect(screen.getByText('The learning site needs the wiki, so it is off while the wiki is.')).toBeTruthy();
+  expect(screen.getByText('Learning needs the wiki, so it is off while the wiki is.')).toBeTruthy();
 });
 
 it('the kiosk signing digests show with the kiosk', async () => {

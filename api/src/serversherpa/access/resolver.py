@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.access.defaults import GATE_BYPASS_RANK, TOP_RANK
-from serversherpa.access.resources import ACTIONS, REGISTRY
+from serversherpa.access.resources import ACTIONS, REGISTRY, hidden_roles
 from serversherpa.db.models import (
     AccessGroupMember, ClientContactGroup, PermissionOverride, PersonRole,
     ResourceGroupGate, Role, RolePermission,
@@ -136,10 +136,16 @@ def _assemble(grants, granted: dict[str, set[str]],
 
 
 def _grants_query():
-    return (select(PersonRole.person_id, PersonRole.role, PersonRole.client_id,
-                   PersonRole.partner_id, Role.rank, Role.scope_anchor)
-            .join(Role, Role.name == PersonRole.role)
-            .where(PersonRole.revoked_at.is_(None)))
+    """The live role grants. A hidden role (learning_admin while Learning
+    is off) is inert: its holders keep the row, but it adds no role name,
+    rank, anchor or permission until Learning is on again."""
+    q = (select(PersonRole.person_id, PersonRole.role, PersonRole.client_id,
+                PersonRole.partner_id, Role.rank, Role.scope_anchor)
+         .join(Role, Role.name == PersonRole.role)
+         .where(PersonRole.revoked_at.is_(None)))
+    if hidden := hidden_roles():
+        q = q.where(PersonRole.role.not_in(hidden))
+    return q
 
 
 def _chips_query():
