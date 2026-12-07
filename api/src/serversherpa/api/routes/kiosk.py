@@ -26,8 +26,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.resolver import resolve_access
 from serversherpa.api.deps import (
-    AuthContext, DbSession, authenticate_request, client_ip, enforce_read_only_config,
-    ensure_kiosk_data_allowed, rate_limit_ip, require_kiosk_data, require_permission,
+    LEARNING_ROUTE, AuthContext, DbSession, authenticate_request, client_ip,
+    enforce_read_only_config, ensure_kiosk_data_allowed, rate_limit_ip, require_kiosk_data, require_permission,
     require_rank, session_started_at, station_device,
 )
 from serversherpa.api.routes.auth import (
@@ -121,6 +121,10 @@ from serversherpa.status.labels import UNKNOWN_COLOR, status_labels
 from serversherpa.wiki.share_links import IpRateLimiter
 
 router = APIRouter(prefix="/kiosk", tags=["kiosk"])
+# The Time Clock's Learning routes (learning-link, learning-override):
+# app.create_app includes this router, after `router`, only while Learning
+# is on, and LEARNING_ROUTE 404s them if it goes off later.
+learning_router = APIRouter(prefix="/kiosk", tags=["kiosk"], dependencies=[LEARNING_ROUTE])
 logger = logging.getLogger("serversherpa.api.routes.kiosk")
 
 
@@ -3066,7 +3070,7 @@ async def _learning_override(
     return KioskLearningOverrideOut(override_id=row.id)
 
 
-@router.post("/station/timeclock/learning-link", response_model=KioskLearningLinkOut)
+@learning_router.post("/station/timeclock/learning-link", response_model=KioskLearningLinkOut)
 async def station_learning_link(
     body: KioskLearningLinkIn, request: Request, db: DbSession,
 ) -> KioskLearningLinkOut:
@@ -3080,7 +3084,7 @@ async def station_learning_link(
     return await _learning_link(db, device, body)
 
 
-@router.post("/station/timeclock/learning-override", response_model=KioskLearningOverrideOut)
+@learning_router.post("/station/timeclock/learning-override", response_model=KioskLearningOverrideOut)
 async def station_learning_override(
     body: KioskLearningOverrideIn, request: Request, db: DbSession,
 ) -> KioskLearningOverrideOut:
@@ -3092,7 +3096,7 @@ async def station_learning_override(
     return await _learning_override(db, request, device, body, via="station_key")
 
 
-@router.post("/timeclock/learning-link", response_model=KioskLearningLinkOut)
+@learning_router.post("/timeclock/learning-link", response_model=KioskLearningLinkOut)
 async def timeclock_learning_link(
     body: KioskLearningLinkIn, db: DbSession,
     actor: AuthContext = require_permission("kiosk", "view"),
@@ -3103,7 +3107,7 @@ async def timeclock_learning_link(
     return await _learning_link(db, device, body)
 
 
-@router.post("/timeclock/learning-override", response_model=KioskLearningOverrideOut)
+@learning_router.post("/timeclock/learning-override", response_model=KioskLearningOverrideOut)
 async def timeclock_learning_override(
     body: KioskLearningOverrideIn, request: Request, db: DbSession,
     actor: AuthContext = require_permission("kiosk", "view"),

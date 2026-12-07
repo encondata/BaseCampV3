@@ -20,7 +20,7 @@ from serversherpa.api.routes import (
     wiki, workers,
 )
 from serversherpa.access.role_mix import RoleMixError
-from serversherpa.config import get_settings
+from serversherpa.config import get_settings, learning_on
 from serversherpa.db.engine import dispose_engine, set_application_name
 
 
@@ -71,6 +71,9 @@ async def _lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     is_prod = settings.env == "production"
+    # With Learning off its routers are left out, so each Learning path
+    # answers exactly like an unknown one and /docs lists none of them.
+    with_learning = learning_on()
 
     app = FastAPI(
         title="ServerSherpa API",
@@ -141,6 +144,8 @@ def create_app() -> FastAPI:
     app.include_router(devices.router)
     app.include_router(devices.sounds_router)
     app.include_router(kiosk.router)
+    if with_learning:
+        app.include_router(kiosk.learning_router)    # after kiosk.router: today's match order
     app.include_router(kiosk_biometric.router)
     app.include_router(kiosk_push.router)
     app.include_router(kiosk_rolodex.router)
@@ -160,13 +165,17 @@ def create_app() -> FastAPI:
     app.include_router(matching_rules.router)
     app.include_router(audit.router)
     app.include_router(system.router)
+    if with_learning:
+        app.include_router(system.learning_router)
     app.include_router(blocked_addresses.router)
     app.include_router(notifications.router)
     app.include_router(wiki.router)
     app.include_router(app_distribution_internal.router)
-    app.include_router(learning.router)
+    if with_learning:
+        app.include_router(learning.router)
     app.include_router(plans.router)
-    app.include_router(learn.router)
+    if with_learning:
+        app.include_router(learn.router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict:

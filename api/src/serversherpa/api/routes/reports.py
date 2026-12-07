@@ -17,6 +17,7 @@ from serversherpa.api.schemas import (
     ScanHistoryPreviewOut, ScanHistoryPreviewStatusOut, SurveyPartnerOut,
     TimesheetPreviewOut,
 )
+from serversherpa.config import learning_on
 from serversherpa.db.models import (
     Initiative, Partner, Person, ReportDefinition, ReportRun,
 )
@@ -43,6 +44,9 @@ def _err(status: int, code: str, **extra) -> HTTPException:
 async def _definition(db: DbSession, definition_id: uuid.UUID) -> ReportDefinition:
     d = await db.get(ReportDefinition, definition_id)
     if d is None or d.archived_at is not None:
+        raise _err(404, "definition_not_found")
+    if d.report_type == learning_report.report_type and not learning_on():
+        # with Learning off its report is an unknown definition everywhere
         raise _err(404, "definition_not_found")
     return d
 
@@ -75,9 +79,11 @@ def _validated_options(report_type: str, options: dict, *, run: bool = False) ->
 async def list_definitions(
     db: DbSession, _actor: AuthContext = require_permission("reports", "view"),
 ) -> list[ReportDefinitionOut]:
-    rows = await db.scalars(select(ReportDefinition)
-                            .where(ReportDefinition.archived_at.is_(None))
-                            .order_by(ReportDefinition.is_system.desc(), natural(ReportDefinition.name)))
+    q = select(ReportDefinition).where(ReportDefinition.archived_at.is_(None))
+    if not learning_on():
+        q = q.where(ReportDefinition.report_type != learning_report.report_type)
+    rows = await db.scalars(
+        q.order_by(ReportDefinition.is_system.desc(), natural(ReportDefinition.name)))
     return list(rows)
 
 
@@ -202,8 +208,9 @@ def _visible_runs(actor: AuthContext):
         # hours are time data: a timesheet run is invisible (list, get,
         # download) to anyone who can't see the Timesheet screen
         q = q.where(ReportRun.report_type != timesheet_report.report_type)
-    if not is_manager(actor.access, "view"):
-        # who has signed what is for learning managers
+    if not learning_on() or not is_manager(actor.access, "view"):
+        # who has signed what is for learning managers, and with Learning
+        # off its runs are seen by no one
         q = q.where(ReportRun.report_type != learning_report.report_type)
     if not actor.access.can("project_plans", "view"):
         # a plan's PDF is plan data, seen only by those who may open the plan
