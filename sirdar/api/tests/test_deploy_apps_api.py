@@ -504,6 +504,17 @@ async def test_adopt_reads_learn_its_port_and_the_digests(client, db, target):
     assert not {"STACK_LEARN_PORT", "SS_KIOSK_SIGNING_DIGESTS"} & set(body["ignored_keys"])
 
 
+@pytest.mark.parametrize("apps, locked", [("wiki,learn,mailpit", True), ("wiki,mailpit", False)])
+async def test_adopt_locks_learning_when_it_runs(client, db, target, apps, locked):
+    """A hand-built environment that runs learn has its Learning data: it
+    stays on, as after a deploy that started it."""
+    resp = await _adopt(client, db, target, STACK_APPS=apps)
+    assert resp.status_code == 201, resp.text
+    env = await db.scalar(select(Environment).where(Environment.name == "uat"))
+    assert (env.learning_locked_at is not None) is locked
+    assert (resp.json()["learning_locked_at"] is not None) is locked
+
+
 async def test_adopt_refuses_a_bad_digest(client, db, target):
     resp = await _adopt(client, db, target, SS_KIOSK_SIGNING_DIGESTS="nope")
     assert resp.status_code == 422, resp.text

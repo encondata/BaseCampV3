@@ -28,7 +28,7 @@ ENV_KEYS = {"id", "name", "type", "target", "base_domain", "env_dir", "git_ref",
             "created_at", "updated_at", "publish", "managed_records", "target_kind", "vm",
             "do", "slots", "active_slot", "auto_activate", "retiring", "never_deployed",
             "first_admin", "machines", "lan_slots", "apps", "mail", "kiosk_signing_digests",
-            "proxy"}
+            "proxy", "learning_locked_at"}
 NEW = {"mode": "new", "name": "qa", "type": "custom", "target": "ssh",
        "proxy_ip": "10.10.48.6"}
 DEFAULTS_URL = "/api/deploy/environment-defaults"

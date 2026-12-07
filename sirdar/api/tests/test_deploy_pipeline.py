@@ -133,6 +133,46 @@ async def test_reset_plan(db, env, fake_runner):
                                    "reset", "up"]
 
 
+# ---- the Learning lock: set once a deploy's Start services runs learn ---------------
+
+async def test_an_update_locks_learning_once_up_succeeds(db, env, fake_runner):
+    """Even when a later step fails: step 20 runs after Start services."""
+    fake_runner.results["seed"] = RunResult(status="failed", rc=2)
+    dep, _, e = await _load(await _start(db, env, seed_content=True))
+    assert (dep.status, dep.failed_step) == ("failed", 20)
+    assert e.learning_locked_at is not None
+    del fake_runner.results["seed"]
+    env = await db.get(Environment, env.id, populate_existing=True)
+    _, _, again = await _load(await _start(db, env))
+    assert again.learning_locked_at == e.learning_locked_at      # set once, kept
+
+
+@pytest.mark.parametrize("mode, kw", [
+    ("reset", {}),
+    ("restore_dump", {"restore_dump": "20261004T010203Z.dump"}),
+    ("rollback", {"restore_dump": "20261004T010203Z.dump"}),
+])
+async def test_reset_restore_backup_and_roll_back_lock_learning(db, env, fake_runner, mode, kw):
+    dep, _, e = await _load(await _start(db, env, mode, **kw))
+    assert dep.status == "succeeded"
+    assert e.learning_locked_at is not None
+
+
+async def test_a_deploy_that_stops_before_up_leaves_learning_unlocked(db, env, fake_runner):
+    fake_runner.results["render"] = RunResult(status="failed", rc=2)
+    dep, _, e = await _load(await _start(db, env))
+    assert (dep.status, dep.failed_step) == ("failed", 4)
+    assert e.learning_locked_at is None
+
+
+async def test_without_learn_a_deploy_leaves_learning_unlocked(db, env, fake_runner):
+    env.apps = ["wiki", "kiosk", "status", "mailpit"]
+    await db.commit()
+    dep, _, e = await _load(await _start(db, env))
+    assert dep.status == "succeeded"
+    assert e.learning_locked_at is None
+
+
 async def test_first_failure_stops_the_deployment(db, env, fake_runner):
     fake_runner.results["build"] = RunResult(status="failed", rc=2)
     dep_id = await _start(db, env)

@@ -584,8 +584,9 @@ async def _update_apps_and_mail(db: AsyncSession, env: Environment, fields: dict
                                 changed: list[str], sent_password: str | None
                                 ) -> tuple[bool, str | None]:
     """PATCH apps and mail, checked as create checks them: the apps given (or
-    kept) against the mail given (or kept). Production keeps SMTP while its
-    first admin is pending. Mailpit clears the SMTP columns and the SMTP
+    kept) against the mail given (or kept). Once Learning is locked on
+    (learning_locked_at), learn and the wiki stay on. Production keeps SMTP
+    while its first admin is pending. Mailpit clears the SMTP columns and the SMTP
     password, and refuses a new one. SMTP from Mailpit, a new SMTP host (any
     case) or user name without a new password drops any stored one: it was never meant for that
     server. `sent_password` is secrets.SS_SMTP_PASSWORD from the same PATCH.
@@ -595,6 +596,10 @@ async def _update_apps_and_mail(db: AsyncSession, env: Environment, fields: dict
     try:
         apps_on = (app_rules.check_apps(fields["apps"]) if fields.get("apps") is not None
                    else before_apps)
+        if env.learning_locked_at is not None and not {"learn", "wiki"} <= set(apps_on):
+            # Learning ran here (a deploy started it, or Adopt took it
+            # running): its data is in the database.
+            raise EnvError("learning_locked")
         mail_spec = app_rules.check_mail(
             fields["mail"] if fields.get("mail") is not None else before_mail, apps_on)
     except app_rules.AppsError as e:
@@ -872,6 +877,9 @@ async def adopt(db: AsyncSession, settings: Settings, *, name: str, type_: str,
         actor_id=actor_id, public_services=app_rules.public_services(apps_on), proxy=lan_proxy)
     await _set_apps_and_mail(db, env, apps_on, mail_spec, digests)
     now = _now()
+    if "learn" in apps_on:
+        # It runs Learning already: its data is in the database.
+        env.learning_locked_at = now
     dep = Deployment(environment_id=env.id, mode="adopt", git_ref=git_ref, sha=sha,
                      status="adopted", start_step=1, actor_id=actor_id, started_at=now,
                      finished_at=now)

@@ -1,9 +1,11 @@
-"""Step 20 (Seed starter content): planned only for a first Update that
-starts empty and asked for it, after everything else; the learning switch;
-the font note; a failure fails step 20 and Retry runs it again; the deploy
-route takes seed_content only for such an Update."""
+"""Step 20 (Seed starter content): planned only for an Update that asked for
+it, after everything else; the learning switch; the font note; a failure
+fails step 20 and Retry runs it again; the deploy route takes seed_content
+only for a first Update that starts empty or the Update that turns Learning
+on."""
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -141,8 +143,41 @@ async def test_seed_content_only_for_a_first_update(client, db, target):
         "mode": "reset", "confirm_name": "qa1", "seed_content": True})
     assert (resp.status_code, resp.json()["detail"]["code"]) == (422, "seed_content_not_allowed")
     env = await db.scalar(select(Environment).where(Environment.name == "qa1"))
-    env.current_sha = REMOTE_SHA
+    env.current_sha, env.learning_locked_at = REMOTE_SHA, datetime.now(UTC)
     await db.commit()
+    resp = await client.post(f"{URL}/qa1/deployments", headers=h,
+                             json={"mode": "update", "seed_content": True})
+    assert (resp.status_code, resp.json()["detail"]["code"]) == (422, "seed_content_not_allowed")
+
+
+async def test_the_update_that_turns_learning_on_may_seed(client, db, target, fake_runner):
+    """Deployed without Learning, then learn turned on: that Update may seed
+    (the Learning space, with the rest of the starter content). Its Start
+    services locks Learning on, so the next one may not."""
+    await trust_fake(db, target)
+    target.overrides[f"{LS} main"] = f"{REMOTE_SHA}\trefs/heads/main\n"
+    h = await auth_headers(client, db)
+    await client.post(URL, headers=h, json={**NEW, "apps": ["wiki", "kiosk", "mailpit"]})
+    resp = await client.post(f"{URL}/qa1/deployments", headers=h, json={"mode": "update"})
+    await pipeline.wait(uuid.UUID(resp.json()["id"]))
+    env = await db.scalar(select(Environment).where(Environment.name == "qa1")
+                          .execution_options(populate_existing=True))
+    assert (env.current_sha, env.learning_locked_at) == (REMOTE_SHA, None)
+    resp = await client.patch(f"{URL}/qa1", headers=h,
+                              json={"apps": ["wiki", "kiosk", "learn", "mailpit"]})
+    assert resp.status_code == 200, resp.text
+    fake_runner.requests.clear()
+    resp = await client.post(f"{URL}/qa1/deployments", headers=h,
+                             json={"mode": "update", "seed_content": True})
+    assert resp.status_code == 201, resp.text
+    dep_id = uuid.UUID(resp.json()["id"])
+    await pipeline.wait(dep_id)
+    body = (await client.get(f"/api/deploy/deployments/{dep_id}", headers=h)).json()
+    keys = [s["key"] for s in body["steps"]]
+    assert (body["status"], body["seed_content"], keys[-1]) == ("succeeded", True, "seed")
+    assert keys.index("up") < keys.index("seed")
+    request = next(r for r in fake_runner.requests if r.step == "seed")
+    assert request.extravars["seed_learning"] is True
     resp = await client.post(f"{URL}/qa1/deployments", headers=h,
                              json={"mode": "update", "seed_content": True})
     assert (resp.status_code, resp.json()["detail"]["code"]) == (422, "seed_content_not_allowed")

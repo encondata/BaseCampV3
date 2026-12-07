@@ -347,7 +347,8 @@ async def create_deployment(db: AsyncSession, env: Environment, *, mode: str, gi
     Activate names its slot (DoEnvError slot_required), and any slot given is
     orange or purple (slot_invalid).
 
-    seed_content: its plan ends with step 20 Seed starter content (an Update that starts empty).
+    seed_content: its plan ends with step 20 Seed starter content (an Update
+    that starts empty, or the one that turns Learning on).
 
     force: a Force delete (teardown only, never with a snapshot): every step
     runs, a step that fails is skipped, and the environment goes anyway."""
@@ -1649,6 +1650,11 @@ async def _run(deployment_id: uuid.UUID) -> None:
                             await _seeded_failed(deployment_id, env_id)
                         return
                     step.status, step.finished_at = "succeeded", _now()
+                    if step.key == "up" and "learn" in env.apps \
+                            and env.learning_locked_at is None:
+                        # Learning runs here now and writes its data: it stays
+                        # on (committed with the step).
+                        env.learning_locked_at = _now()
                     if step.key in ("provision", "do_prepare"):
                         # The commit step 0 resolved on the VM, and its VM snapshot.
                         if result.data.get("sha"):

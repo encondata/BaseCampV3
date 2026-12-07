@@ -4,6 +4,7 @@ slot commits, pins, VM snapshot records), a key a fresh build delivers is
 made again, the first admin is pending again, and the user's settings stay."""
 
 import uuid
+from datetime import UTC, datetime
 
 import asyncssh
 import pytest
@@ -415,6 +416,15 @@ async def test_cleanup_ssh_target_keeps_host(db, ssh_env, fake_runner, fake_publ
     assert await _services(ssh_env.id) == before
     async with get_sessionmaker()() as s:
         assert await known_hosts.lookup(s, ssh_server.host, ssh_server.port) is not None
+
+
+async def test_cleanup_clears_the_learning_lock(db, ssh_env, fake_runner, fake_publisher):
+    """Back to never deployed: Learning may be turned off again."""
+    ssh_env.learning_locked_at = datetime.now(UTC)
+    await db.commit()
+    dep, _, env = await _load(await _cleanup(db, ssh_env))
+    assert dep.status == "succeeded"
+    assert env.learning_locked_at is None
 
 
 async def test_cleanup_resets_typed_first_admin_to_needs_password(db, ssh_env, fake_runner,

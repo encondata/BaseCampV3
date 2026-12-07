@@ -119,6 +119,14 @@ async def test_a_first_deploy_goes_live(db, do_env, fake_runner, fake_publisher,
     assert SPACES_SECRET not in next(s.log for s in steps if s.key == "render")
 
 
+async def test_an_update_locks_learning(db, do_env, fake_runner, fake_publisher,
+                                       fake_provisioner):
+    dep_id = await _start(db, do_env, slot="orange", go_live=True)
+    dep, _, env = await _load(dep_id)
+    assert dep.status == "succeeded"
+    assert env.learning_locked_at is not None
+
+
 async def test_cloud_vars_reach_every_host_step(db, do_env, fake_runner,
                                                         fake_publisher, fake_provisioner):
     await _start(db, do_env, slot="orange", go_live=True)

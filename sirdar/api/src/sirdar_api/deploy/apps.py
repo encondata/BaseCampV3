@@ -1,8 +1,11 @@
 """Which apps an environment runs and where its mail goes (deploy phase 8c).
 API and portal always run; wiki, kiosk, learn, status, devices and mailpit
-can be turned off. A new environment runs them all. devices needs its two
-secrets (envfile.DEVICES_SECRETS): Sirdar makes them when devices is turned
-on (environments.ensure_devices_secrets) and writes them into the .env only
+can be turned off. A new environment runs them all. learn is the whole
+Learning module (the learning site and Learning in the portal and API; it
+needs the wiki): once a deploy starts it, it stays on (the Learning lock,
+Environment.learning_locked_at). devices needs its two secrets
+(envfile.DEVICES_SECRETS): Sirdar makes them when devices is turned on
+(environments.ensure_devices_secrets) and writes them into the .env only
 while it runs. Mail goes to the environment's own Mailpit
 (nothing leaves the host) or to an SMTP server: ServerSherpa reads SMTP only
 from its environment (SS_SMTP_* in api/src/serversherpa/config.py), so Sirdar

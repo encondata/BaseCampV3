@@ -4,6 +4,7 @@ on the LAN, the certificate's on DigitalOcean), and the next deploy renders
 them."""
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -261,6 +262,39 @@ async def test_digests_are_normalized_and_kept(client, db, target):
     assert await _changes(db) == [{"changed": ["kiosk_signing_digests"]}]
     resp = await client.patch(f"{URL}/qa1", headers=h, json={"kiosk_signing_digests": []})
     assert resp.json()["kiosk_signing_digests"] == []
+
+
+LEARNING_OFF = [["wiki", "kiosk", "mailpit"], ["kiosk", "mailpit"]]
+
+
+async def _env(db) -> Environment:
+    return await db.scalar(select(Environment).where(Environment.name == "qa1")
+                           .execution_options(populate_existing=True))
+
+
+@pytest.mark.parametrize("apps", LEARNING_OFF)
+async def test_learning_and_the_wiki_stay_on_once_locked(client, db, target, apps):
+    h = await auth_headers(client, db)
+    await client.post(URL, headers=h, json=NEW)
+    env = await _env(db)
+    env.learning_locked_at = datetime.now(UTC)
+    await db.commit()
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": apps})
+    assert (resp.status_code, resp.json()["detail"]["code"]) == (409, "learning_locked")
+    assert (await _env(db)).apps == ["wiki", "kiosk", "learn", "status", "devices", "mailpit"]
+    # the other apps still change while learn and the wiki stay
+    resp = await client.patch(f"{URL}/qa1", headers=h,
+                              json={"apps": ["wiki", "learn", "mailpit"]})
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("apps", LEARNING_OFF)
+async def test_without_the_lock_learning_turns_off(client, db, target, apps):
+    h = await auth_headers(client, db)
+    await client.post(URL, headers=h, json=NEW)
+    resp = await client.patch(f"{URL}/qa1", headers=h, json={"apps": apps})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["apps"] == apps
 
 
 async def test_nothing_changes_while_a_deploy_runs(client, db, target):
