@@ -108,7 +108,7 @@ git commit -m "feat(api): a Time Clock station signs its assigned person in by f
 
 **Files:**
 - Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/data/auth/BiometricSignIn.kt` (`cardOrNull` ~238, `signInLocked` ~279, `sharedStation` ~348, `signInFailure` ~380)
-- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/data/auth/BiometricSignInTest.kt`
+- Test: `Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/data/auth/BiometricSignInTest.kt`, `.../ui/screens/login/BiometricLoginTest.kt` (one rename)
 
 **Interfaces:**
 - Consumes: Task 1's server behavior (the tests use the fake API, so no runtime dependency).
@@ -126,6 +126,8 @@ Replace `timeClockAndStationDevicesNeverOfferOrShowTheCard` with:
 
 Keep `anUnreadableStationLookupShowsNoCardAndKeepsTheKey` as is.
 
+In `BiometricLoginTest`, rename `noCardForMoveLockedOrTimeClockStation` to `noCardOnALabelStation` and set `stationType = "label"` (same assertions), so the suite stays green; Task 3 adds the Time Clock page test.
+
 - [ ] **Step 2: Run them and see them fail**
 
 Run: `./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.data.auth.BiometricSignInTest'`
@@ -141,12 +143,12 @@ Expected: the Time Clock tests FAIL (no card, key dropped).
 - [ ] **Step 4: Run the class and the login tests**
 
 Run: `./gradlew :app:testPlayDebugUnitTest --tests 'com.serversherpa.kiosk.data.auth.*' --tests 'com.serversherpa.kiosk.ui.screens.login.*'`
-Expected: all pass except `BiometricLoginTest.noCardForMoveLockedOrTimeClockStation`, which Task 3 rewrites (note it in the report; do not change it here).
+Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/data/auth/BiometricSignIn.kt Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/data/auth/BiometricSignInTest.kt
+git add Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/data/auth/BiometricSignIn.kt Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/data/auth/BiometricSignInTest.kt Android_Kiosk_App/app/src/test/java/com/serversherpa/kiosk/ui/screens/login/BiometricLoginTest.kt
 git commit -m "feat(android): fingerprint sign-in on a Time Clock station keeps its key"
 ```
 
@@ -168,7 +170,6 @@ git commit -m "feat(android): fingerprint sign-in on a Time Clock station keeps 
 - [ ] **Step 1: Write the failing tests**
 
 In `BiometricLoginTest`:
-- Rename `noCardForMoveLockedOrTimeClockStation` to `noCardOnALabelStation` and set `stationType = "label"` (same assertions).
 - `aTimeClockStationShowsTheCardAndPromptsByItself`: enrolled phone, setup timeclock with a station key; show Login; "Sign in as Tina T" shows; `prompter.calls == 1` with no tap; the fake signs in; the nav lands on `Routes.HOME` and auth is `Authed`.
 - `theReturnWaitsWhileAMatchedFingerprintIsChecked`: station; prompter returns a signature at once; the fake API's `bioSignIn` waits on a `CompletableDeferred`; `compose.mainClock.advanceTimeBy(TIMECLOCK_RETURN_MS + 5_000)` → still on Login; complete the deferred → signed in.
 - `anUnansweredPromptReturnsToWelcomeAndClosesThePrompt`: station; prompter suspends until canceled and records the cancel; advance `TIMECLOCK_RETURN_MS + 1_000` → route is `Routes.HOME`, the prompter saw the cancel.
