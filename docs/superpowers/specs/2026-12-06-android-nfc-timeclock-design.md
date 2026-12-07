@@ -36,11 +36,12 @@ QR does today:
 card" button beside Edit opens a dialog that writes that worker's badge to a card:
 
 - Shown only on phones with NFC hardware.
-- Works offline: the badge comes from the phone's people list, not the server.
-- Disabled, with a line saying why, when the phone doesn't have the worker's badge yet (a worker
-  just made with + New, before the next people sync): "This worker's badge isn't on this phone yet.
-  Sync from Kiosk Setup, then try again." (the Time Clock's existing "Sync from Kiosk Setup"
-  wording). Not gated on Edit's rules: writing a card changes nothing on the
+- Needs no Kiosk Setup (revised 2026-12-06, see "Revision: no Kiosk Setup needed" below). The
+  badge comes from the phone's people list when the worker is on it, which works offline;
+  otherwise from the server's people list, which needs only the signed-in admin.
+- Disabled, with a line saying why, when neither has the worker's badge (offline, and the
+  phone's people list doesn't have them): "This worker's badge isn't on this phone yet. Connect to
+  the internet, then try again." Not gated on Edit's rules: writing a card changes nothing on the
   worker's record.
 - The dialog walks through: hold a card to the phone; the card is checked; it is written and read
   back; "Card written" with Done. Cancel at any point.
@@ -54,6 +55,27 @@ card" button beside Edit opens a dialog that writes that worker's badge to a car
   worker's badge is reported as done without writing.
 - Never locks a card (it stays rewritable) and never formats anything but a blank NTAG/Ultralight
   card. Other card types are refused with a message.
+
+## Revision: no Kiosk Setup needed (2026-12-06)
+
+On the hardware check Jimmy found the gap: the Rolodex tile is always on (it shows before Kiosk
+Setup), and it is where cards get written, but the first build took the badge only from the
+people list that Kiosk Setup's sync fills. His words: "the rolodex is always visible and that is
+where I can write a tag so lets make sure that that doesn't require a setup kiosk".
+
+- The badge for the open worker comes from the phone's people list first (offline, as before).
+  When the worker isn't on it, the Rolodex reads the server's people list (`GET
+  /kiosk/sync/people`, the same list Kiosk Setup syncs). That endpoint needs only `kiosk:view`,
+  not a move, so it works on a phone that was never set up. No API change.
+- The server list is held in memory for the Rolodex visit only. It is never written to the
+  phone's people table: that table belongs to the move sync, which replaces it as a whole.
+- The same lists name a card's owner for the overwrite question ("This card is <Name>'s badge.
+  Write <Worker>'s badge over it?"), so that question works without Kiosk Setup too.
+- A worker just made with + New gets their badge from the server at once, instead of waiting
+  for the next sync.
+- The reason line under a disabled button changes from "Sync from Kiosk Setup, then try again."
+  to "Connect to the internet, then try again." (my wording; Jimmy can change it).
+- The Time Clock still needs Kiosk Setup: it clocks people in and out of a move.
 
 ## Approaches considered
 

@@ -214,3 +214,39 @@ Every error sets WAITING with the error and plays NOT_FOUND. `confirm()` in CONF
 - [ ] **Step 5: Write** `docs/android-nfc-hardware-script.md`: numbered steps for the Pixel with blank NTAG21x cards, each with its expected result: write a card; Done; tap it on the Timeclock tile → Is this you? with photo → Clock In; same on a Time Clock station; overwrite with confirm; tap a card of another worker in the writer (asks with name); tap a bank card and a blank card on the Time Clock (red not found, no Wallet); NFC off → the dialog's message and settings button, back with NFC on → waiting; NFC toggled from the shade while the Time Clock is open; a tap on Home or Scanning behaves as before. Launch only with `adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.serversherpa.kiosk/.MainActivity`.
 - [ ] **Step 6: Run the full suite** `./gradlew :app:testPlayDebugUnitTest` in the foreground — expect 0 failures (known load flakes: rerun the failing class alone before treating it as real).
 - [ ] **Step 7: Commit** `feat(android): Write NFC card in the Rolodex`.
+
+### Task 6: Write NFC card without Kiosk Setup
+
+Added 2026-12-06 after the hardware check began: spec section "Revision: no Kiosk Setup needed". The Rolodex tile shows before Kiosk Setup, so Write NFC card must not depend on the people list only Kiosk Setup's sync fills.
+
+**Files:**
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/RolodexViewModel.kt` (`RolodexUi`, `readBadge`, `refresh`)
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/WorkerPage.kt` (reason line copy; hands the owners to the dialog)
+- Modify: `Android_Kiosk_App/app/src/main/java/com/serversherpa/kiosk/ui/screens/rolodex/NfcWriteDialog.kt` (owners come in as a parameter; it no longer reads the database)
+- Modify: `docs/android-nfc-hardware-script.md` ("Before you start" and Block 1)
+- Test: `RolodexViewModelTest.kt`, `WorkerPageTest.kt`, `NfcWriteDialogTest.kt`
+
+**Interfaces:**
+- Consumes: `KioskApi.syncPeople(): KioskPeopleSync` (GET /kiosk/sync/people; `KioskPersonRow.id`, `.display_name`, `.badge_uid`), `FakeKioskApi.syncPeople()` (records `"syncPeople"` in `calls`), the existing `read { }` helper (`ROLODEX_READ_TIMEOUT_MS`).
+- Produces:
+  - `RolodexUi.badgeOwners: Map<String, String> = emptyMap()` — each known badge, trimmed and lowercased, to its worker's display name; lands in the same state update as `badgeUid`/`badgeFor`, and is cleared wherever they are cleared.
+  - `@Composable internal fun NfcWriteDialog(workerName: String, badgeUid: String, owners: Map<String, String>, onDismiss: () -> Unit)` — the writer is made once per dialog from these owners; reader mode starts at once (no database read, no wait).
+- Rules for `readBadge(personId)`:
+  1. The phone's people table first: `db.people().get(personId)?.badgeUid`, trimmed, non-empty. A row with no badge (a worker just made with + New is upserted that way) counts as not on the phone. When found, owners = every badge in the people table (as today's `badgeOwners`), and the server is not called.
+  2. Otherwise the server's people list (`read { api.syncPeople() }`), held in memory for this view model only. Badge = that list's row for `personId`; owners = people-table owners + server-list owners (the server's name wins on the same badge).
+  3. The server list is read at most once per view model: later selects reuse it, and selects that need it while it is on its way share the same read. It is read again when the held list doesn't have the worker (a worker made since), and when `refresh()` runs (refresh drops the held list).
+  4. A failed or timed-out server read lands `badgeUid = null` with `badgeFor = personId` (the reason line), and the next select or refresh tries again.
+  5. The server list is never written to the people table (the move sync owns it), nor to the Rolodex list cache.
+  6. Results land only while that worker is still the one open (as today).
+- Copy: the reason line becomes `This worker's badge isn't on this phone yet. Connect to the internet, then try again.` — nothing else changes.
+
+- [ ] **Step 1: Write the failing tests:**
+  - RolodexViewModelTest: `badgeFromThePeopleTableNeedsNoServer` (people row with badge → `badgeUid`, `badgeOwners` from the table, `"syncPeople"` not in `api.calls`); `badgeFromTheServerWithoutKioskSetup` (empty people table; the fake's people list has the worker with a badge and a second worker → `badgeUid` is the server's, `badgeOwners` names both); `aNewWorkerGetsTheirBadgeFromTheServer` (replaces `aNewWorkerHasNoBadgeYet`: create via + New, the server list has the new id → `badgeUid` set); `theServerListIsReadOncePerVisit` (select two workers missing from the table → one `"syncPeople"`); `refreshReadsTheServerListAgain`; `aWorkerMissingFromTheHeldListReadsItAgain`; `offlineWithoutTheBadgeLandsNoBadge` (the fake's `syncPeople` throws `ApiError(0, "network")` → `badgeUid == null`, `badgeFor == id`); `theServerListNeverFillsThePeopleTable` (after a server read, `db.people().all()` is unchanged).
+  - WorkerPageTest: `noBadge` copy updated to the new reason line; `noKioskSetupStillWrites` (empty people table, online fake with the worker's badge → `worker-nfc` enabled, no reason line).
+  - NfcWriteDialogTest: existing tests pass `owners` directly; `anotherWorkersCardIsNamedFromTheOwnersGiven` (empty people table, owners map names the card's badge → the "This card is <Name>'s badge." question).
+- [ ] **Step 2: Run** the three classes — expect failures.
+- [ ] **Step 3: Implement** the rules above. WorkerPage captures the badge and the owners together when the dialog opens, so a refresh while it is open doesn't remake the writer. Update the KDoc on `readBadge`, `refresh`, `NfcWriteDialog` and `WorkerView` to say where the badge comes from.
+- [ ] **Step 4: Run** the three classes — expect PASS.
+- [ ] **Step 5: Update** `docs/android-nfc-hardware-script.md`: "Before you start" says Block 1 runs signed in as an admin on a phone with no Kiosk Setup (it proves Write NFC card needs none), and Kiosk Setup on the test move plus "Sync now" happens between Block 1 and Block 2; Block 1 step 1 notes the button may stay disabled, with no reason line, for a moment while the badge is read from the server. Block 4 then runs on the set-up phone, so the people-table path is covered too.
+- [ ] **Step 6: Run the full suite** `./gradlew :app:testPlayDebugUnitTest` in the foreground — expect 0 failures (known load flakes: rerun the failing class alone before treating it as real), and `./gradlew :app:assemblePlayDebug`.
+- [ ] **Step 7: Commit** `feat(android): Write NFC card needs no Kiosk Setup`.
