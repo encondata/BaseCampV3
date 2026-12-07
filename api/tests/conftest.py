@@ -504,6 +504,28 @@ def email_on(monkeypatch):
     get_settings.cache_clear()
 
 
+LEARNING_OFF_APPS = "wiki,kiosk,status,devices,mailpit"
+
+
+@pytest.fixture
+def apps_env(monkeypatch):
+    from serversherpa.config import get_settings
+
+    def set_apps(raw: str) -> None:
+        monkeypatch.setenv("SS_APPS", raw)
+        get_settings.cache_clear()
+
+    yield set_apps
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def learning_off(apps_env):
+    """Learning off for one test: every other optional app stays on."""
+    apps_env(LEARNING_OFF_APPS)
+    yield None
+
+
 @pytest.fixture
 def storage_calls(monkeypatch):
     """Fake object storage: records every key the cleanup deletes; a key in

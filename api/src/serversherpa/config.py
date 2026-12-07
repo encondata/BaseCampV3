@@ -241,6 +241,13 @@ def get_settings() -> Settings:
     return Settings()
 
 
+def learning_on() -> bool:
+    """Whether Learning runs in this environment. Read on every call (never
+    cached at import), so a test that changes SS_APPS and clears
+    get_settings's cache sees the change."""
+    return get_settings().app_on("learn")
+
+
 def learn_url(path: str) -> str:
     """An absolute learn-site URL (services/password_reset.portal_url's
     counterpart), e.g. learn_url("/start#t=<token>")."""
