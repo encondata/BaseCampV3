@@ -250,6 +250,15 @@ cache (`STATION_SYNC` in `edge/sync.py`), and `CACHEABLE` already covers
 - A small gear in the Welcome header goes to `/login`.
 - After sign-in, Home shows the station's tiles: **Time Clock** (back to
   Welcome), **Kiosk Setup** and **Settings**.
+  - *Amended 2026-12-06 (Jimmy chose "Full Home, 3 tiles explained",
+    `2026-12-06-android-station-escape-design.md` §2; Android only so far,
+    iOS follows in its own round, the web kiosk's `STATION_TILES` are
+    unchanged):* Home shows **Time Clock** first, then every tile a regular
+    kiosk shows, in its order, without the regular Timeclock tile (admins get
+    the Rolodex and Notifications before Troubleshooting). Scanning, RFID
+    Enroll and Label Printing show grayed with "This phone is a Time Clock
+    station. Set it up as a regular kiosk to scan.", and their routes go back
+    to Home.
 
 This adds a `timeclock` entry to `STATION_TILES`. Jimmy owns those lists, so
 this is flagged for him. *(My call on the contents.)*

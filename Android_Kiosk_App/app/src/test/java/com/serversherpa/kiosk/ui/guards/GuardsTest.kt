@@ -3,6 +3,7 @@ package com.serversherpa.kiosk.ui.guards
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -127,6 +128,67 @@ class GuardsTest {
         assertEquals(Routes.SETUP, nav.currentDestination?.route)
         assertEquals(Routes.HOME, nav.previousBackStackEntry?.destination?.route)   // Scan popped: Back goes Home
         compose.onNodeWithText("scanning").assertDoesNotExist()
+    }
+
+    // ── SetupGate at a Time Clock station ──
+
+    /** A Time Clock station with its setup complete, on Home, with Scanning, RFID Enroll, Label
+     *  Printing and Asset Lookup behind SetupGate. Each screen adds its route to [opened] once it
+     *  shows, so a screen that showed before going back Home is caught. */
+    private fun stationGates(opened: MutableSet<String>): () -> NavHostController {
+        val c = testContainer()
+        c.auth.completePair(fakeSession())
+        runBlocking {
+            c.prefs.setSetupSelection(KioskSetupSelection(stationType = TIMECLOCK_STATION))
+            c.prefs.setSetupState(SetupState.COMPLETE)
+        }
+        val gated = listOf(Routes.SCAN to FeatureId.SCAN, Routes.ENROLL to FeatureId.ENROLL, Routes.LABELS_PRINT to FeatureId.LABELS, Routes.LOOKUP to FeatureId.LOOKUP)
+        lateinit var nav: NavHostController
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme {
+                    nav = rememberNavController()
+                    // The same flow the gate reads: once it shows, the station type has loaded.
+                    val armed by remember { c.prefs.setupSelection.map { it?.stationType == TIMECLOCK_STATION } }
+                        .collectAsState(initial = false)
+                    Column {
+                        if (armed) Text("station armed")
+                        NavHost(nav, startDestination = Routes.HOME) {
+                            composable(Routes.HOME) { Text("home page") }
+                            for ((route, id) in gated) composable(route) {
+                                SetupGate(feature(id), nav) { SideEffect { opened += route }; Text("$route page") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("station armed").fetchSemanticsNodes().isNotEmpty() }
+        return { nav }
+    }
+
+    @Test fun aStationBouncesScanningEnrollAndLabelsHome() {
+        val opened = mutableSetOf<String>()
+        val nav = stationGates(opened)
+        for (route in listOf(Routes.SCAN, Routes.ENROLL, Routes.LABELS_PRINT)) {
+            compose.runOnIdle { nav().navigate(route) }
+            compose.waitUntil(5_000) { nav().currentDestination?.route == Routes.HOME }
+            compose.waitForIdle()
+            assertEquals(Routes.HOME, nav().currentDestination?.route)
+            assertEquals(null, nav().previousBackStackEntry)                   // the screen is popped: Back leaves Home
+        }
+        assertEquals(emptySet<String>(), opened)                              // none showed, not even for a frame
+        compose.onNodeWithText("home page").assertIsDisplayed()
+    }
+
+    @Test fun aStationOpensAssetLookup() {
+        val opened = mutableSetOf<String>()
+        val nav = stationGates(opened)
+        compose.runOnIdle { nav().navigate(Routes.LOOKUP) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("${Routes.LOOKUP} page").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(Routes.LOOKUP, nav().currentDestination?.route)
+        assertEquals(setOf(Routes.LOOKUP), opened)
     }
 
     // ── StationIdleReturn (a signed-out Time Clock station) ──

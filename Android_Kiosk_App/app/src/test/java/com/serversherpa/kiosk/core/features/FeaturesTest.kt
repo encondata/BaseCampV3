@@ -1,5 +1,6 @@
 package com.serversherpa.kiosk.core.features
 
+import com.serversherpa.kiosk.core.features.FeatureId.*
 import com.serversherpa.kiosk.core.setup.SetupState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,12 +24,6 @@ class FeaturesTest {
         val ids = homeFeatures(null).map { it.id }
         assertEquals(ids.indexOf(FeatureId.TRUCKS) + 1, ids.indexOf(FeatureId.LOOKUP))
         assertEquals(FeatureId.LOOKUP, featureForRoute("lookup")?.id)
-    }
-
-    @Test fun lookupIsNotOnATimeClockStation() {
-        assertFalse(FeatureId.LOOKUP in homeFeatures("timeclock").map { it.id })
-        assertFalse(FeatureId.LOOKUP in homeFeatures("timeclock", isAdmin = true).map { it.id })
-        assertTrue(FeatureId.LOOKUP in homeFeatures(null, isAdmin = true).map { it.id })
     }
 
     @Test fun onlySetupTroubleshootingAndSettingsAreAlwaysAvailable() {
@@ -61,15 +56,46 @@ class FeaturesTest {
         assertNull(featureForRoute(null))
     }
 
-    @Test fun aTimeClockStationHomeHasFourTiles() {
-        assertEquals(listOf(FeatureId.TIMECLOCK_STATION, FeatureId.SETUP, FeatureId.TROUBLESHOOTING, FeatureId.SETTINGS), homeFeatures("timeclock").map { it.id })
+    // ── A Time Clock station's Home: Jimmy's "Full Home, 3 tiles explained" (2026-12-06) ──
+
+    @Test fun aTimeClockStationHomeIsTheTimeClockThenTheRegularList() {
+        assertEquals(
+            listOf(TIMECLOCK_STATION, SETUP, SCAN, ENROLL, CONTAINERS, TRUCKS, LOOKUP, LABELS, TROUBLESHOOTING, SETTINGS),
+            homeFeatures("timeclock").map { it.id })
         assertEquals("Time Clock", homeFeatures("timeclock").first().title)
         assertEquals("Start the time clock for workers.", homeFeatures("timeclock").first().blurb)
         assertEquals(FEATURES, homeFeatures(null))
         assertEquals(FEATURES, homeFeatures("label"))                  // no Label or RFID station on Android
     }
 
-    // ── Rolodex: admins only, on the full Home only (spec §3.1) ──
+    @Test fun anAdminAtATimeClockStationGetsTheRolodexAndNotificationsBeforeTroubleshooting() {
+        assertEquals(
+            listOf(TIMECLOCK_STATION, SETUP, SCAN, ENROLL, CONTAINERS, TRUCKS, LOOKUP, LABELS, ROLODEX, NOTIFICATIONS, TROUBLESHOOTING, SETTINGS),
+            homeFeatures("timeclock", isAdmin = true).map { it.id })
+    }
+
+    @Test fun aTimeClockStationBlocksOnlyScanningEnrollAndLabels() {
+        val every = FEATURES + listOf(TIMECLOCK_STATION_FEATURE, ROLODEX_FEATURE, NOTIFICATIONS_FEATURE)
+        assertEquals(setOf(SCAN, ENROLL, LABELS), every.filter { stationBlocks(it, "timeclock") }.map { it.id }.toSet())
+        assertTrue(every.none { stationBlocks(it, null) })              // a regular kiosk
+        assertTrue(every.none { stationBlocks(it, "label") })
+    }
+
+    @Test fun blockedTilesStayBlockedWithSetupComplete() {
+        for (id in listOf(SCAN, ENROLL, LABELS)) assertFalse(featureAvailable(feature(id), SetupState.COMPLETE, stationType = "timeclock"))
+        assertTrue(featureAvailable(feature(LOOKUP), SetupState.COMPLETE, stationType = "timeclock"))
+        assertFalse(featureAvailable(feature(LOOKUP), SetupState.INCOMPLETE, stationType = "timeclock"))   // the regular setup rule
+        assertTrue(featureAvailable(feature(SETUP), SetupState.INCOMPLETE, stationType = "timeclock"))
+        assertTrue(featureAvailable(feature(SCAN), SetupState.COMPLETE, stationType = null))
+    }
+
+    /** Ruling R2: developer mode keeps its meaning, "all features are available". */
+    @Test fun developerModeOpensEverythingEvenAtAStation() {
+        assertTrue(featureAvailable(feature(SCAN), SetupState.COMPLETE, devMode = true, stationType = "timeclock"))
+        for (f in homeFeatures("timeclock", isAdmin = true)) assertTrue(featureAvailable(f, SetupState.INCOMPLETE, devMode = true, stationType = "timeclock"))
+    }
+
+    // ── Rolodex: admins only, on the full Home and a Time Clock station's (spec §3.1, 2026-12-06) ──
 
     @Test fun anAdminsFullHomeHasTheRolodexBeforeSettings() {
         val ids = homeFeatures(null, isAdmin = true).map { it.id }
@@ -88,10 +114,6 @@ class FeaturesTest {
     @Test fun aNonAdminNeverSeesTheRolodex() {
         assertFalse(FeatureId.ROLODEX in homeFeatures(null, isAdmin = false).map { it.id })
         assertEquals(FEATURES, homeFeatures(null, isAdmin = false))
-    }
-
-    @Test fun aTimeClockStationHomeNeverHasTheRolodex() {
-        assertEquals(listOf(FeatureId.TIMECLOCK_STATION, FeatureId.SETUP, FeatureId.TROUBLESHOOTING, FeatureId.SETTINGS), homeFeatures("timeclock", isAdmin = true).map { it.id })
     }
 
     /** The parity lists stay as they were: the Rolodex is a tile outside FEATURES. */
@@ -119,12 +141,6 @@ class FeaturesTest {
         assertFalse(FeatureId.NOTIFICATIONS in homeFeatures(null).map { it.id })
     }
 
-    @Test fun timeclock_station_home_unchanged() {
-        val station = listOf(FeatureId.TIMECLOCK_STATION, FeatureId.SETUP, FeatureId.TROUBLESHOOTING, FeatureId.SETTINGS)
-        assertEquals(station, homeFeatures("timeclock", isAdmin = true).map { it.id })
-        assertEquals(station, homeFeatures("timeclock", isAdmin = false).map { it.id })
-    }
-
     // ── Troubleshooting: every Home, right before Settings, open before setup ──
 
     @Test fun troubleshootingSitsRightBeforeSettingsOnEveryHome() {
@@ -134,9 +150,10 @@ class FeaturesTest {
             listOf(FeatureId.ROLODEX, FeatureId.NOTIFICATIONS, FeatureId.TROUBLESHOOTING, FeatureId.SETTINGS),
             homeFeatures(null, isAdmin = true).map { it.id }.takeLast(4),
         )
+        assertEquals(tail, homeFeatures("timeclock").map { it.id }.takeLast(2))
         assertEquals(
-            listOf(FeatureId.TIMECLOCK_STATION, FeatureId.SETUP, FeatureId.TROUBLESHOOTING, FeatureId.SETTINGS),
-            homeFeatures("timeclock").map { it.id },
+            listOf(FeatureId.ROLODEX, FeatureId.NOTIFICATIONS, FeatureId.TROUBLESHOOTING, FeatureId.SETTINGS),
+            homeFeatures("timeclock", isAdmin = true).map { it.id }.takeLast(4),
         )
     }
 
