@@ -11,7 +11,8 @@ from sqlalchemy import select
 from serversherpa.config import get_settings
 from serversherpa.db.models import (
     AuditLog, Notification, NotificationGroup, NotificationGroupMember,
-    NotificationMembershipRequest, Person, PersonRole, RolePermission, UserAccount,
+    NotificationMembershipRequest, Person, PersonRole, UserAccount,
+    RolePermission,
 )
 from serversherpa.notifications.requests import (
     RequestError, approver_ids, cancel_request, create_request, decide_request,
