@@ -20,7 +20,8 @@
 #   ss-stack admin   <env-dir> <args…>      serversherpa bootstrap-admin in the running api
 #                                           container; stdin (a password) passes through
 #   ss-stack seed    <env-dir> [--learning] starter content in the running api container: label
-#                                           fonts and templates (--learning: the Learning space too)
+#                                           fonts and templates (--learning: the Learning space too;
+#                                           refused while Learning is off)
 #
 # <env-dir> holds the environment's .env (see env.example) and backups/.
 # With STACK_EXTERNAL_DATA=1 (DigitalOcean) the database is a managed
@@ -32,10 +33,13 @@
 # STACK_DB_SSLMODE=disable: the external database is a LAN data VM (no TLS).
 # STACK_APPS lists the optional apps that run (wiki, kiosk, learn, status, devices,
 # mailpit; "none" for none); without it every app runs, devices only once its
-# two secrets are set. API and portal always run. The learning site needs the
-# wiki (its documents render there). The devices service gets its own
-# database, serversherpa_devices, created on the environment's database
-# server the first time it runs.
+# two secrets are set. API and portal always run. learn is Learning (portal
+# pages, learner site, emails, kiosk step), and it needs the wiki (its
+# documents render there). With learn off, up runs the learning-strip job
+# right after migrate, before any app starts: it deletes the Learning data
+# a copied database brought in. The devices service gets its own database,
+# serversherpa_devices, created on the environment's database server the
+# first time it runs.
 # SS_ENV is the API's mode: staging unless the .env says production (or
 # development); up refuses any other value.
 # Sirdar's deploy pipeline runs exactly these commands over SSH.
@@ -55,7 +59,7 @@ cleanup() { if (( ${#CLEANUP[@]} )); then rm -f -- "${CLEANUP[@]}"; fi; }
 trap cleanup EXIT
 
 die() { echo "ss-stack: $*" >&2; exit 1; }
-usage() { sed -n '6,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '6,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [[ $# -ge 2 ]] || usage
 cmd=$1
@@ -108,7 +112,7 @@ check_apps() {
     (( known )) || die "STACK_APPS has '$app', not one of $names (lowercase, no spaces)"
   done
   if app_on learn && ! app_on wiki; then
-    die "The learning site needs the wiki: turn the wiki on, or turn learning off."
+    die "Learning needs the wiki: turn the wiki on, or turn Learning off."
   fi
 }
 
@@ -119,6 +123,13 @@ DEVICES_SECRETS=(SS_DEVICES_SERVICE_TOKEN DEVICES_SECRET_KEY)
 # dumps, restores and (on a data VM) allows this database from one that
 # predates it: keep it as it is, or change those greps too.
 DEVICES_DB=serversherpa_devices
+# The one-off (api/compose.yml job and serversherpa CLI command) that up
+# runs right after migrate when STACK_APPS leaves out learn: it deletes the
+# Learning data a copied database brought in. Sirdar's render.yml greps
+# this exact line to tell a checkout that hides Learning from one that
+# predates it: keep it as it is, or change that grep too.
+# shellcheck disable=SC2100  # a name, not a subtraction; unquoted for the grep
+LEARNING_STRIP=learning-strip
 devices_secrets_missing() {
   local key value
   for key in "${DEVICES_SECRETS[@]}"; do
@@ -462,6 +473,10 @@ case $cmd in
     ensure_network
     data_up
     dc api run --rm migrate
+    # Learning off: a copied database's Learning data goes before any app starts
+    if ! app_on learn; then
+      dc api run --rm "$LEARNING_STRIP" || die "the Learning strip failed (see above), so nothing more starts"
+    fi
     # the apps STACK_APPS leaves out scale to zero (the status page stops)
     api_off=()
     app_on wiki || api_off=(--scale wiki-worker=0 --scale wiki-export-worker=0)
@@ -671,11 +686,15 @@ case $cmd in
     ;;
   seed)
     # Starter content (Sirdar's step 20): label fonts and templates and, with
-    # --learning, the wiki Learning space. Each command is idempotent; the
-    # first that fails stops here with its exit code.
+    # --learning, the wiki Learning space (refused while Learning is off).
+    # Each command is idempotent; the first that fails stops here with its
+    # exit code.
     learning=0
     if [[ ${1:-} == --learning ]]; then learning=1; shift; fi
     [[ $# -eq 0 ]] || usage
+    if (( learning )) && ! app_on learn; then
+      die "Learning is off (STACK_APPS leaves out learn): run seed without --learning, or turn Learning on."
+    fi
     dc api exec -T api serversherpa seed-label-fonts
     dc api exec -T api serversherpa seed-label-templates
     if (( learning )); then dc api exec -T api serversherpa learning-seed; fi

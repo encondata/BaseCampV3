@@ -98,13 +98,13 @@ def test_postgres_is_16_and_unpublished() -> None:
 
 def test_api_stack_runs_every_worker() -> None:
     services = rendered("api")["services"]
-    assert set(services) == {"migrate", "api", *WORKERS}
+    assert set(services) == {"migrate", "learning-strip", "api", *WORKERS}
     for name, command in WORKERS.items():
         assert services[name]["command"] == command
         assert services[name]["restart"] == "unless-stopped"
 
 
-@pytest.mark.parametrize("stack,service", [("api", "migrate")])
+@pytest.mark.parametrize("stack,service", [("api", "migrate"), ("api", "learning-strip")])
 def test_one_shot_jobs_live_in_the_jobs_profile(stack: str, service: str) -> None:
     assert rendered(stack)["services"][service]["profiles"] == ["jobs"]
 
@@ -113,6 +113,12 @@ def test_migrate_runs_alembic_from_the_image() -> None:
     migrate = rendered("api")["services"]["migrate"]
     assert migrate["command"] == ["alembic", "upgrade", "head"]
     assert migrate["working_dir"] == "/app/api"
+
+
+def test_the_learning_strip_runs_the_cli_once() -> None:
+    strip = rendered("api")["services"]["learning-strip"]
+    assert strip["command"] == ["serversherpa", "learning-strip"]
+    assert strip["restart"] == "no"
 
 
 def test_runtime_images_are_tagged_and_never_built() -> None:
@@ -183,7 +189,7 @@ def test_api_trusts_forwarded_headers_only_from_the_proxy() -> None:
 
 def test_every_worker_shares_the_api_environment() -> None:
     services = rendered("api")["services"]
-    for name in ("migrate", *WORKERS):
+    for name in ("migrate", "learning-strip", *WORKERS):
         assert services[name]["environment"] == services["api"]["environment"], name
 
 
@@ -521,7 +527,7 @@ def test_every_api_process_runs_in_the_env_files_mode(tmp_path, ss_env: str | No
                                                       mode: str) -> None:
     """Left out or empty, an existing environment keeps running staging."""
     services = api_stack_with(tmp_path, ss_env)
-    assert set(services) == {"migrate", "api", "cert-worker", *WORKERS}
+    assert set(services) == {"migrate", "learning-strip", "api", "cert-worker", *WORKERS}
     for name, service in services.items():
         assert service["environment"]["SS_ENV"] == mode, name
 
