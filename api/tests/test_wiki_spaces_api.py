@@ -688,3 +688,16 @@ async def test_a_space_grant_to_learning_admin_opens_nothing_with_learning_off(
 
     apps_env("")
     assert (await client.get("/wiki/spaces/la-only", headers=held)).status_code == 200
+
+
+async def test_the_learning_key_is_reserved_while_learning_is_off(apps_env, client, db):
+    headers, _ = await login_as(client, db, roles=("admin",))
+    apps_env(LEARNING_OFF_APPS)
+    for key in ("learning", "Learning "):
+        resp = await _create_space(client, headers, key=key, name="Learning")
+        assert resp.status_code == 422, resp.text
+        assert resp.json() == {"detail": {
+            "code": "key_reserved", "message": "That key is reserved. Choose another."}}
+    apps_env("")
+    resp = await _create_space(client, headers, key="learning", name="Learning")
+    assert resp.status_code == 201, resp.text

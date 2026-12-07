@@ -30,6 +30,7 @@ from serversherpa.api.routes.wiki.schemas import (
     SpacePatchIn,
 )
 from serversherpa.api.routes.wiki.serialize import space_out
+from serversherpa.config import learning_on
 from serversherpa.db.models import (
     AccessGroup,
     Client,
@@ -41,6 +42,7 @@ from serversherpa.db.models import (
     WikiGrant,
     WikiSpace,
 )
+from serversherpa.learning import LEARNING_SPACE_KEY
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.wiki import reviews, space_settings, spaces
 from serversherpa.wiki.permissions import AccessIndex, principal_labels, require_space_level
@@ -100,6 +102,8 @@ async def create_space(body: SpaceCreateIn, ctx: WikiContext) -> SpaceOut:
         raise err(422, "bad_key",
                    message="Key must be 2-40 lowercase letters, digits, or "
                            "hyphens, starting with a letter or digit.")
+    if key == LEARNING_SPACE_KEY and not learning_on():
+        raise err(422, "key_reserved", message="That key is reserved. Choose another.")
     if await space_by_key(ctx.db, key):
         raise err(409, "key_taken")
 

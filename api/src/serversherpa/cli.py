@@ -263,6 +263,7 @@ def seed_demo_warehouse() -> None:
 
 EXIT_RENDER_DOWN = 1
 EXIT_STORAGE_DOWN = 1
+EXIT_LEARNING_OFF = 9
 
 
 @app.command()
@@ -275,6 +276,11 @@ def learning_seed(
     learning documents (published as v1), packets and the Everyone rule.
     Idempotent: run it again and nothing is added. Needs the wiki render
     server to publish the documents."""
+    from serversherpa.config import learning_on
+    if not learning_on():
+        typer.secho("Learning is off for this environment (SS_APPS leaves out learn), so there "
+                    "is nothing to seed.", fg="red", err=True)
+        raise typer.Exit(code=EXIT_LEARNING_OFF)
     _name_connections("learning-seed")
 
     async def _run() -> int:
