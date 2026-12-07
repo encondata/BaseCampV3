@@ -30,7 +30,7 @@
 
 ## How to run things (this worktree)
 
-- API: `cd api && SS_TEST_DB=serversherpa_test_station .venv/bin/pytest <files> -q` (`api/.venv` and `.env` are symlinks to the main checkout; conftest creates and migrates the test DB).
+- API: `cd api && PYTHONPATH=$PWD/src SS_TEST_DB=serversherpa_test_station .venv/bin/pytest <files> -q` (`api/.venv` and `.env` are symlinks to the main checkout; the venv's editable install points at the main checkout's code, so without `PYTHONPATH` the run tests main, not this worktree; conftest creates and migrates the test DB).
 - Android: `cd Android_Kiosk_App && export JAVA_HOME="$(ls -d /Applications/Android\ Studio*.app/Contents/jbr/Contents/Home | head -1)" && ./gradlew :app:testPlayDebugUnitTest --tests '<pattern>'`; the full suite is `./gradlew :app:testPlayDebugUnitTest`.
 - Portal: once, `ln -s /Users/jrh1812/Developer/BaseCampV3/portal/node_modules portal/node_modules` (never `npm install` in a worktree); then `cd portal && npx vitest run <files>`.
 
