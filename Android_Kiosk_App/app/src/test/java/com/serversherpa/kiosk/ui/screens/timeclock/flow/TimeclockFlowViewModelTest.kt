@@ -7,6 +7,7 @@ import com.serversherpa.kiosk.core.model.KioskTimeclockStatus
 import com.serversherpa.kiosk.core.settings.DEFAULT_APPEARANCE
 import com.serversherpa.kiosk.core.settings.hslToArgb
 import com.serversherpa.kiosk.ui.flash.FlashController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -195,6 +196,66 @@ class TimeclockFlowViewModelTest {
         assertEquals(1, r.ui.rosterSize)
     }
 
+    /** A sync finishing (or its data being cleared) re-reads the saved table, not the server. */
+    @Test fun aReloadFromASyncReadsTheSavedListWhenTheBackendHasOne() = runTest {
+        val reloads = MutableSharedFlow<Unit>()
+        val saved = ArrayList<String>()
+        val backend = FakeTcBackend().apply { savedResult = { saved += "saved"; listOf(ANN) } }
+        val r = rig(backend = backend, reloads = reloads)
+        assertEquals(1, backend.calls.count { it == "people" })
+        saved.clear()
+        backend.savedResult = { saved += "saved"; listOf(ANN, BEN) }
+        reloads.emit(Unit); runCurrent()
+        assertEquals(listOf("saved"), saved)
+        assertEquals(1, backend.calls.count { it == "people" })       // the server was not read again
+        assertEquals(2, r.ui.rosterSize)
+        r.vm.onType("Ben"); runCurrent()
+        assertEquals(listOf("p-ben"), r.ui.results.map { it.id })
+        // Cleared: the saved table is empty and the tile shows that, not the server's list.
+        backend.savedResult = { emptyList() }
+        reloads.emit(Unit); runCurrent()
+        assertEquals(1, backend.calls.count { it == "people" })
+        assertEquals(0, r.ui.rosterSize)
+    }
+
+    /** Leaving the tile is not a return to Enter Your Name: nothing is read on the way out. */
+    @Test fun leavingTheKioskTileDoesNotReadThePeopleAgain() = runTest {
+        val backend = FakeTcBackend().apply { statusResult = { on(it) } }
+        val r = rig(backend = backend)
+        toAction(r)
+        r.vm.chooseOut(); runCurrent()
+        r.vm.confirmClockOut(); runCurrent()
+        assertEquals(TcStep.DONE, r.step)
+        advanceTimeBy(DONE_MS + 1); runCurrent()
+        assertEquals(1, r.exits.size)
+        assertEquals(1, backend.calls.count { it == "people" })
+        // The idle timeout leaves the same way.
+        val idleBackend = FakeTcBackend()
+        val idle = rig(backend = idleBackend)
+        toAction(idle)
+        advanceTimeBy(IDLE_MS + 1); runCurrent()
+        assertEquals(1, idle.exits.size)
+        assertEquals(1, idleBackend.calls.count { it == "people" })
+    }
+
+    /** Two overlapping reads: the first is cancelled, and the second's list is the one in use. */
+    @Test fun aNewReadCancelsTheOneBeforeIt() = runTest {
+        val reloads = MutableSharedFlow<Unit>()
+        val first = CompletableDeferred<List<KioskPersonRow>>()
+        var cancelled = false
+        val backend = FakeTcBackend().apply {
+            peopleResult = { try { first.await() } catch (e: CancellationException) { cancelled = true; throw e } }
+        }
+        val r = rig(backend = backend, reloads = reloads)
+        backend.peopleResult = { listOf(ANN, BEN) }
+        reloads.emit(Unit)
+        runCurrent()
+        assertTrue("the held read was not cancelled", cancelled)
+        assertEquals(2, r.ui.rosterSize)
+        first.complete(listOf(JIMMY)); runCurrent()
+        assertEquals(2, r.ui.rosterSize)
+    }
+
     // ---- the phone's saved list, then the server's ----
 
     @Test fun theSavedListIsSearchableWhileTheServerReadWaits() = runTest {
@@ -225,7 +286,7 @@ class TimeclockFlowViewModelTest {
 
     /** A worker added on the server while the tile is open (its start is Enter Your Name): their
      *  card is found once the flow is back at the start. */
-    @Test fun aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToWelcome() = runTest {
+    @Test fun aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToEnterYourName() = runTest {
         val backend = FakeTcBackend().apply { savedResult = { listOf(ANN) }; peopleResult = { listOf(ANN) } }
         val r = rig(backend = backend)
         r.vm.onCard("B-BEN"); runCurrent()

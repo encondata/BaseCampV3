@@ -343,7 +343,7 @@ An `exists()` subquery on `PersonRole` (`person_id == Person.id`, `role == "work
   - Update `peopleComeFromTheLocalCopyAndTzRidesOnEveryStatusReadAndPunch` for the new rule (keep its `tz` assertions).
   - `TimeclockFlowViewModelTest.theSavedListIsSearchableWhileTheServerReadWaits`: saved `[Ann]`, `people()` suspended → typing "Ann" finds Ann; complete `people()` with `[Ann, Ben]` → typing "Ben" finds Ben.
   - `TimeclockFlowViewModelTest.aFailedServerReadAfterTheSavedListShowsNoError`: saved `[Ann]`, `people()` throws → `peopleFailed == false`, `rosterSize == 1`.
-  - `TimeclockFlowViewModelTest.aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToWelcome`: saved `[Ann]`; `people()` gives `[Ann, Ben]` with Ben's badge; after the return to Welcome, `onCard(benBadge)` finds Ben.
+  - `TimeclockFlowViewModelTest.aCardForSomeoneOnlyTheServerHasIsFoundAfterReturningToEnterYourName`: saved `[Ann]`; `people()` gives `[Ann, Ben]` with Ben's badge; after the return to Enter Your Name, `onCard(benBadge)` finds Ben.
 
 - [ ] **Step 2: Run them and see them fail.**
 
@@ -353,8 +353,8 @@ An `exists()` subquery on `PersonRole` (`person_id == Person.id`, `role == "work
 
 - [ ] **Step 5: Add "Block 7. Last-minute workers" to the hardware script**, before "If at hand":
   1. Rolodex › + New: a test worker; Write NFC card for them; open the Timeclock tile; tap the card → their name (Task 8; works on today's dev).
-  2. With the Timeclock tile on Welcome, change an existing worker's preferred name in the portal (not on the phone); on the phone finish any step so the tile returns to Welcome (or leave and reopen the tile); type the new name → found (Task 9; works on today's dev). Set the name back afterward.
+  2. With the Timeclock tile on Enter Your Name, change an existing worker's preferred name in the portal (not on the phone); on the phone finish any step so the tile comes back to Enter Your Name (tap a worker, then "No, search again") (or leave and reopen the tile); type the new name → found (Task 9; works on today's dev). Set the name back afterward.
   3. After the branch is merged into main (the dev API runs from main): in the portal, Add person with only the worker role (no login); open the phone's Timeclock tile; scan their badge QR or tap their card → their name (Task 7).
   Never Reset app, Clear Setup or a move-password sign-in on a phone that is a Time Clock station (it deletes the fingerprint key).
 
-- [ ] **Step 6: Commit** `fix(android): the Time Clock tile reads the server's people list each time it returns to Welcome`.
+- [ ] **Step 6: Commit** `fix(android): the Time Clock tile reads the server's people list each time it comes back to Enter Your Name`.

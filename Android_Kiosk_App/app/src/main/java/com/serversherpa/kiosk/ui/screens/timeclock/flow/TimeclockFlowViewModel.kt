@@ -174,6 +174,9 @@ class TimeclockFlowViewModel(
     private var index: PeopleIndex<PersonEntity>? = null
     private var session = 0
     private var peopleRead = 0
+    private var peopleJob: Job? = null
+    /** Set while [leave] applies its Reset: a tile that is exiting does not read the people. */
+    private var exiting = false
     private var idleJob: Job? = null
     private var stepJob: Job? = null
     private var messageJob: Job? = null
@@ -182,7 +185,7 @@ class TimeclockFlowViewModel(
     init {
         scope.launch { appearance.collect { look = it } }
         loadPeople()
-        scope.launch { peopleReloads.collect { loadPeople() } }
+        scope.launch { peopleReloads.collect { loadPeople(fromServer = false) } }
     }
 
     // ---- the reducer ----
@@ -207,7 +210,7 @@ class TimeclockFlowViewModel(
         val start = startStep(mode)
         // Back at the start: read the people again, so a station running all day, or a kiosk's
         // tile left open, picks up new hires.
-        if (next == start && prev != start) loadPeople()
+        if (next == start && prev != start && !exiting) loadPeople()
         val idle = next != start && next != TcStep.DONE
         if (!idle) { idleJob?.cancel(); idleJob = null } else if (idleJob == null) startIdle()
     }
@@ -219,11 +222,20 @@ class TimeclockFlowViewModel(
 
     // ---- people ----
 
-    private fun loadPeople() {
+    /** Reads the people. [fromServer] false (a sync finished or its data was cleared) re-reads the
+     *  saved table instead when the backend has one, so it never refills what a clear emptied. Only
+     *  one read runs: a new one cancels the last, so an older read can't replace a newer table. */
+    private fun loadPeople(fromServer: Boolean = true) {
         val mine = ++peopleRead
-        scope.launch {
+        peopleJob?.cancel()
+        peopleJob = scope.launch {
             var savedShown = false
             try {
+                if (!fromServer) {
+                    val saved = backend.savedPeople()
+                    if (mine != peopleRead) return@launch
+                    if (saved != null) { usePeople(saved); return@launch }
+                }
                 // Nothing to search yet: the list already on the phone goes in at once, and the
                 // read below replaces it. If that read then fails, the saved list stays, with no error.
                 if (index == null) {
@@ -403,7 +415,8 @@ class TimeclockFlowViewModel(
         quietJob?.cancel(); quietJob = null
         showMessage(null)
         _state.update { it.copy(query = "", results = emptyList(), looking = false, refreshing = false) }
-        apply(TcEvent.Reset)
+        exiting = mode == TcMode.KIOSK
+        try { apply(TcEvent.Reset) } finally { exiting = false }
         if (mode == TcMode.KIOSK) exitChannel.trySend(Unit)
     }
 

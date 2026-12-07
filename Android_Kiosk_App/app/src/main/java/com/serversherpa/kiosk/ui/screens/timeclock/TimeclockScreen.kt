@@ -19,8 +19,8 @@ import kotlinx.coroutines.flow.map
 /**
  * The regular kiosk's Timeclock tile: the guided flow in KIOSK mode on the kiosk's session. It
  * starts at Enter Your Name, and every exit (Done, idle, Back on Enter Your Name) goes Home. The
- * server's people list is read when the tile opens, each time it comes back to Enter Your Name
- * and whenever a sync finishes.
+ * server's people list is read when the tile opens and each time it comes back to Enter Your
+ * Name; when a sync finishes or its data is cleared, the saved table is re-read instead.
  */
 @Composable
 fun TimeclockScreen(nav: NavHostController) {

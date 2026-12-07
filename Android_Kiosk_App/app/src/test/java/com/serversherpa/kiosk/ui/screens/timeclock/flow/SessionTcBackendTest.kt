@@ -17,10 +17,20 @@ import com.serversherpa.kiosk.data.identity.Identity
 import com.serversherpa.kiosk.data.prefs.KioskPrefs
 import java.io.File
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -28,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SessionTcBackendTest {
@@ -101,6 +112,46 @@ class SessionTcBackendTest {
         r.api.people = { KioskPeopleSync("now", listOf(a, b)) }
         assertEquals(listOf(old), r.backend.savedPeople())
         assertFalse("syncPeople" in r.api.calls)
+        assertEquals(listOf(old), r.table())
+    }
+
+    /** An empty list that the server really sent is the server's answer: the table is emptied. */
+    @Test fun anEmptyButSuccessfulServerListEmptiesTheTable() = runTest {
+        val r = rig()
+        r.db.people().insertAll(listOf(old.toEntity()))
+        r.api.people = { KioskPeopleSync("now", emptyList()) }
+        assertEquals(emptyList<KioskPersonRow>(), r.backend.people())
+        assertEquals(emptyList<KioskPersonRow>(), r.table())
+    }
+
+    /** A cancellation is not a failure: it is rethrown, not answered with the saved list, and
+     *  the table stays as it was. */
+    @Test fun aCancelledReadRethrowsAndLeavesTheTableAlone() = runTest {
+        val r = rig()
+        r.db.people().insertAll(listOf(old.toEntity()))
+        r.api.people = { throw CancellationException("cancelled") }
+        try { r.backend.people(); fail("expected the cancellation to be rethrown") } catch (e: CancellationException) { assertEquals("cancelled", e.message) }
+        assertEquals(listOf(old), r.table())
+        // The view model's timeout cancels a held read the same way.
+        val held = CompletableDeferred<KioskPeopleSync>()
+        r.api.people = { held.await() }
+        val result = withTimeoutOrNull(1_000) { r.backend.people() }
+        assertNull(result)
+        assertEquals(listOf(old), r.table())
+    }
+
+    /** The scope that asked goes away while the server read is held: nothing is written. */
+    @Test fun aHeldReadThatItsScopeCancelsLeavesTheTableAlone() = runTest {
+        val r = rig()
+        r.db.people().insertAll(listOf(old.toEntity()))
+        val held = CompletableDeferred<KioskPeopleSync>()
+        r.api.people = { held.await() }
+        val job = async(start = CoroutineStart.UNDISPATCHED) { r.backend.people() }
+        runCurrent()
+        assertFalse(job.isCompleted)
+        job.cancel()
+        runCurrent()
+        assertTrue(job.isCancelled)
         assertEquals(listOf(old), r.table())
     }
 }

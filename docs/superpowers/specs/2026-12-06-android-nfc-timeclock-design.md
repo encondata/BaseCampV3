@@ -100,7 +100,7 @@ whose card can't. Jimmy chose three fixes:
   has. This amends the revision above: the server list is still never copied into the table as a
   whole.
 - **Time Clock refreshes.** On a signed-in kiosk the Time Clock tile reads the server's people
-  list when it opens and each time it goes back to Welcome, and replaces the phone's people table
+  list when it opens and each time it comes back to Enter Your Name, and replaces the phone's people table
   with it, as a Time Clock station already does. The list the phone already has is used at once
   while the read is on its way. Offline, or when the read fails, the phone keeps its list and
   shows nothing new.
