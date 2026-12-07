@@ -23,9 +23,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.config import learning_on
 from serversherpa.db.models import EmailOutbox
-from serversherpa.mail.outbox import email_enabled, learning_mail
+from serversherpa.mail.outbox import email_enabled, learning_mail_blocked
 from serversherpa.mail.transport import send_email
 from serversherpa.notifications.delivery_log import record
 from serversherpa.notifications.email import recheck_before_send
@@ -95,7 +94,7 @@ def _skip(db: AsyncSession, row: EmailOutbox, reason: str) -> None:
 
 async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
     now = datetime.now(UTC)
-    if not learning_on() and learning_mail(row.template, row.kind):
+    if learning_mail_blocked(row.template, row.kind):
         # Not _skip(): that writes a delivery-log row.
         row.status = "skipped"
         row.skip_reason = "learning_off"

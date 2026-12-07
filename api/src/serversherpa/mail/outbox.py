@@ -37,6 +37,12 @@ def learning_mail(template: str, kind: str | None) -> bool:
     return info is not None and info.category == LEARNING_CATEGORY
 
 
+def learning_mail_blocked(template: str, kind: str | None) -> bool:
+    """Whether this mail must not be queued or sent: it is Learning mail and
+    Learning is off. Read on every call."""
+    return not learning_on() and learning_mail(template, kind)
+
+
 def _now() -> datetime:
     """The queue's clock (a seam for tests)."""
     return datetime.now(UTC)
@@ -56,7 +62,7 @@ async def enqueue(db: AsyncSession, template: str, to: str, *,
     summary) and, like that whole detail, must never carry an email address
     or a message body. Returns None, having rendered and written nothing,
     for Learning mail while Learning is off."""
-    if not learning_on() and learning_mail(template, kind):
+    if learning_mail_blocked(template, kind):
         return None
     rendered = render(template, **ctx)
     now = _now()

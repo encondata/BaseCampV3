@@ -14,6 +14,7 @@ from serversherpa.access.resolver import AccessInfo
 from serversherpa.api.deps import AuthContext
 from serversherpa.db.models import AuditLog, PermissionOverride, Role, SystemConfig
 from serversherpa.notifications.kinds import KINDS
+from tests.conftest import LEARNING_OFF_APPS
 from tests.test_sites_api import login
 from tests.test_status_values_write import _make
 
@@ -358,6 +359,60 @@ async def test_learning_off_hides_learning_from_the_settings(learning_off, clien
     resp = await _put(client, admin, critical_kinds=["learning_complete"])
     assert (resp.status_code, _code(resp)) == (422, "invalid_kind")
     assert await _audits(db) == []
+
+
+async def _stored(db) -> dict:
+    """The stored `notifications` section, read fresh."""
+    return (await db.scalar(select(SystemConfig).where(SystemConfig.section == "notifications")
+                            .execution_options(populate_existing=True))).data
+
+
+async def _latest_audit(db) -> AuditLog:
+    return max(await _audits(db), key=lambda row: row.at)
+
+
+async def test_settings_save_keeps_hidden_learning_default_and_critical_mark(
+        apps_env, client, db, seeded_user):
+    """A save while Learning is off keeps what it can't show: the Learning
+    default and a Learning kind's critical mark stay stored, and neither shows
+    in the answer, a GET or the audit row."""
+    admin = await _admin(db, client)
+    learning_pair = {"inbox": False, "email": False, "push": False}
+    # while Learning is on: its default turned down, one of its kinds marked critical
+    resp = await _put(client, admin, defaults={"learning": learning_pair},
+                      critical_kinds=["learning_complete", "report_failed"])
+    assert resp.status_code == 200, resp.text
+
+    apps_env(LEARNING_OFF_APPS)
+    reports_pair = {"inbox": True, "email": False, "push": False}
+    resp = await _put(client, admin, defaults={"reports": reports_pair})
+    assert resp.status_code == 200, resp.text
+    stored = await _stored(db)
+    assert stored["defaults"]["learning"] == learning_pair
+    assert stored["defaults"]["reports"] == reports_pair
+    assert stored["critical_kinds"] == ["report_failed", "learning_complete"]
+    for body in (resp.json(), await _get(client, admin)):
+        assert "learning" not in body["defaults"]
+        assert body["critical_kinds"] == ["report_failed"]
+        assert "learning_complete" not in _by_kind(body)
+    shown = {category: ON_ON for category in CONFIGURABLE if category != "learning"}
+    audit_row = await _latest_audit(db)
+    assert audit_row.changes == {"defaults": {"from": shown,
+                                              "to": {**shown, "reports": reports_pair}}}
+    assert "learning" not in str(audit_row.changes)
+
+    # replacing the critical list keeps the hidden mark too
+    resp = await _put(client, admin, critical_kinds=[])
+    assert (resp.status_code, resp.json()["critical_kinds"]) == (200, [])
+    assert (await _stored(db))["critical_kinds"] == ["learning_complete"]
+    assert (await _latest_audit(db)).changes == {
+        "critical_kinds": {"from": ["report_failed"], "to": []}}
+
+    # with Learning back on, both show again
+    apps_env("")
+    body = await _get(client, admin)
+    assert body["defaults"]["learning"] == learning_pair
+    assert body["critical_kinds"] == ["learning_complete"]
 
 
 # ── notifications/company.py ────────────────────────────────────────

@@ -572,6 +572,10 @@ async def test_queued_learning_mail_is_dropped_never_sent_never_retried(db, emai
     so the Delivery log never shows a Learning entry."""
     template_mail = await _queue(db, template="learning_invite")
     notice_mail = await _queue(db, template="notification", kind="learning_overdue")
+    # _queue logged each as queued password_changed mail: clear that, as the
+    # Learning strip clears Learning's log rows, so all that is left is the worker's
+    await _run(delete(NotificationLog).where(
+        NotificationLog.outbox_id.in_([template_mail, notice_mail])))
     send = FakeSend()
     assert await deliver_once(get_sessionmaker(), send=send) == 2
     assert send.calls == []
@@ -580,6 +584,7 @@ async def test_queued_learning_mail_is_dropped_never_sent_never_retried(db, emai
         assert (row.status, row.skip_reason, row.attempts) == ("skipped", "learning_off", 0)
         assert row.sent_at is None and row.last_error is None
         assert await _logs(row_id, "email_skipped") == []
+        assert await _logs(row_id) == []           # no delivery-log row of any kind
     # nothing is left to claim: it is not retried
     assert await deliver_once(get_sessionmaker(), send=send) == 0
     assert send.calls == []

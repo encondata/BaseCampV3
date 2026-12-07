@@ -796,6 +796,29 @@ def _stored_settings(company: CompanySettings) -> dict:
             "critical_kinds": [kind for kind in KINDS if kind in company.critical_kinds]}
 
 
+def _hidden_critical_kinds(stored: object) -> frozenset[str]:
+    """The stored critical marks a save keeps without showing them: kinds an
+    admin could mark (registered, emailed, not account security) whose category
+    is off (Learning's while Learning is off). Empty while every category is on."""
+    if not isinstance(stored, list):
+        return frozenset()
+    hidden = set()
+    for kind in stored:
+        info = kind_info(kind) if isinstance(kind, str) else None
+        if (info is not None and info.email and info.category != SECURITY_CATEGORY
+                and not category_on(info.category)):
+            hidden.add(kind)
+    return frozenset(hidden)
+
+
+def _shown_settings(stored: dict) -> dict:
+    """Stored settings (`_stored_settings`) without the categories and kinds
+    that are off, as the audit records them."""
+    return {"defaults": {category: pair for category, pair in stored["defaults"].items()
+                         if category_on(category)},
+            "critical_kinds": [kind for kind in stored["critical_kinds"] if kind_on(kind)]}
+
+
 def _settings_out(company: CompanySettings) -> NotificationSettingsOut:
     """The settings as the API answers them: a category that is off (Learning
     while Learning is off) is left out, though its stored default is kept."""
@@ -830,8 +853,10 @@ async def put_notification_settings(
     422 `invalid_category` for a default of a category that has none (account
     security included) or is off (Learning while Learning is off),
     `invalid_kind` for a critical kind that is unregistered, never emailed,
-    account security or in a category that is off. Frozen by read-only mode
-    like every other write."""
+    account security or in a category that is off. What a category that is off
+    holds (its default, its kinds' critical marks) is kept as stored, and left
+    out of the answer and the audit row. Frozen by read-only mode like every
+    other write."""
     ensure_admin(actor)
     if body.defaults is not None and not body.defaults.keys() <= {
             category for category in CONFIGURABLE_CATEGORIES if category_on(category)}:
@@ -847,6 +872,9 @@ async def put_notification_settings(
                      .on_conflict_do_nothing(index_elements=[SystemConfig.section]))
     row = await db.get(SystemConfig, COMPANY_SECTION, with_for_update=True,
                        populate_existing=True)
+    # load_company_settings drops the marks of a category that is off; read them raw
+    hidden_marks = _hidden_critical_kinds(
+        row.data.get("critical_kinds") if isinstance(row.data, dict) else None)
 
     before = await load_company_settings(db)
     defaults = dict(before.defaults)
@@ -858,10 +886,12 @@ async def put_notification_settings(
         critical_kinds=(before.critical_kinds if body.critical_kinds is None
                         else frozenset(body.critical_kinds)))
 
-    old, new = _stored_settings(before), _stored_settings(after)
-    row.data = new
+    row.data = _stored_settings(CompanySettings(
+        defaults=after.defaults, critical_kinds=after.critical_kinds | hidden_marks))
     row.updated_at = datetime.now(UTC)
     row.updated_by = actor.person.id
+    old = _shown_settings(_stored_settings(before))
+    new = _shown_settings(_stored_settings(after))
     changes = {key: {"from": old[key], "to": new[key]} for key in new if old[key] != new[key]}
     if changes:
         audit(db, actor_id=actor.person.id, entity_type="system", entity_id=COMPANY_SECTION,
