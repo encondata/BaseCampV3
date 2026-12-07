@@ -574,11 +574,7 @@ class RolodexViewModelTest {
         assertEquals("b-1", vm.state.value.badgeUid)                // the page open before + New has a badge
         assertEquals(mapOf("b-1" to "Ann Abbott"), vm.state.value.badgeOwners)
 
-        vm.startNewWorker()
-        vm.newWorker.update(RolodexEdit(firstName = "Marcus", lastName = "Reed"))
-        vm.newWorker.next(); settle { vm.newWorker.state.value?.checking == false }
-        vm.newWorker.continueWithoutPhoto()
-        vm.newWorker.createWithoutPhoto(); settle { vm.newWorker.state.value == null }
+        createNewWorker(vm, "Marcus", "Reed")
         settle { runBlocking { db.people().get("p-reed") } != null }
         settle { asked.isCompleted }                                // the new worker's page, its badge on its way
         assertEquals("p-reed", vm.state.value.selectedId)
@@ -852,7 +848,7 @@ class RolodexViewModelTest {
         assertEquals(owners, vm.state.value.badgeOwners)
     }
 
-    /** The server's list stays in memory: the people table (the move sync's) and the list cache are as they were. */
+    /** The server's list is never copied: opening workers it has leaves the people table (the move sync's) and the list cache as they were. */
     @Test fun theServerListNeverFillsThePeopleTable() = runTest {
         val db = newDb()
         db.people().insertAll(listOf(person("p-carter", "Ben Carter", "c-9")))
@@ -866,6 +862,122 @@ class RolodexViewModelTest {
         settle()
         assertEquals(people, db.people().all())
         assertEquals(cache, cached(db))
+    }
+
+    // ── a worker saved here keeps their badge on the phone (the Time Clock's roster) ──
+
+    /** + New, through to a worker created without a photo. */
+    private fun TestScope.createNewWorker(vm: RolodexViewModel, first: String, last: String) {
+        vm.startNewWorker()
+        vm.newWorker.update(RolodexEdit(firstName = first, lastName = last))
+        vm.newWorker.next(); settle { vm.newWorker.state.value?.checking == false }
+        vm.newWorker.continueWithoutPhoto()
+        vm.newWorker.createWithoutPhoto(); settle { vm.newWorker.state.value == null }
+    }
+
+    /** + New writes the worker's row, then their badge and RFID tag come from the server's people list: their card works on the Time Clock at once. */
+    @Test fun aNewWorkerGetsTheServersBadgeOnThePhone() = runTest {
+        val db = newDb()
+        val api = onlineApi().apply {
+            rolodexCreateResult = { rolodexDetail(rolodexRow("p-new", "Marcus", "Reed")) }
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-new", "Marcus Reed", rfid_tag = "R-NEW", badge_uid = "b-new"))) }
+        }
+        val vm = build(api, db)
+        createNewWorker(vm, "Marcus", "Reed")
+        settle { runBlocking { db.people().get("p-new") }?.badgeUid != null }
+        val person = db.people().get("p-new")!!
+        assertEquals("b-new", person.badgeUid)
+        assertEquals("R-NEW", person.rfidTag)
+        assertEquals("Marcus Reed", person.displayName)
+        assertEquals("b-new", vm.state.value.badgeUid)
+    }
+
+    /** A worker the phone doesn't have yet, edited here: their row comes with the badge and tag from the server's list. */
+    @Test fun anEditedWorkerNotOnThePhoneGetsTheServersBadge() = runTest {
+        val db = newDb()
+        val api = onlineApi().apply {
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", rfid_tag = "R-1", badge_uid = "a-1"))) }
+            rolodexUpdateResult = { _, _ -> rolodexDetail(abbott).copy(job_title = "Lead") }
+        }
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        assertEquals("a-1", vm.state.value.badgeUid)
+        vm.startEdit()
+        vm.updateEdit(vm.state.value.editing!!.copy(jobTitle = "Lead"))
+        vm.save(); settle { !vm.state.value.saving }
+        val person = db.people().get("p-abbott")!!
+        assertEquals("Lead", person.jobTitle)
+        assertEquals("a-1", person.badgeUid)
+        assertEquals("R-1", person.rfidTag)
+        assertEquals(1, api.calls.count { it == "syncPeople" })          // the save reads nothing new
+    }
+
+    /** The phone's badge and tag win over the server's: an edit never replaces them. */
+    @Test fun anEditNeverReplacesABadgeThePhoneHas() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(PersonEntity("p-abbott", "Ann Abbott", "Ann", "Abbott", null, rfidTag = "PHONE-T", isWorker = true, hasAccount = false, badgeUid = "phone-b")))
+        val api = onlineApi().apply {
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", rfid_tag = "SERVER-T", badge_uid = "server-b"), serverPerson("p-nunez", "José Núñez", "n-1"))) }
+            rolodexUpdateResult = { _, _ -> rolodexDetail(abbott).copy(job_title = "Lead") }
+        }
+        val vm = build(api, db)
+        // Núñez isn't on the phone: opening him reads the server's list, which has Ann with other values.
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" && !vm.state.value.detailLoading }
+        assertEquals("n-1", vm.state.value.badgeUid)
+        vm.updateEdit(editing(vm).copy(jobTitle = "Lead"))
+        vm.save(); settle { !vm.state.value.saving }
+        val person = db.people().get("p-abbott")!!
+        assertEquals("Lead", person.jobTitle)
+        assertEquals("phone-b", person.badgeUid)
+        assertEquals("PHONE-T", person.rfidTag)
+    }
+
+    /** Opening a worker on the phone without a badge fills only what the row lacks: a tag it has stays. */
+    @Test fun openingAWorkerOnThePhoneFillsOnlyWhatItLacks() = runTest {
+        val db = newDb()
+        db.people().insertAll(listOf(PersonEntity("p-abbott", "Ann Abbott", "Ann", "Abbott", null, rfidTag = "PHONE-T", isWorker = true, hasAccount = false, badgeUid = null)))
+        val api = onlineApi().apply {
+            people = { KioskPeopleSync("now", listOf(KioskPersonRow("p-abbott", "Ann Abbott", rfid_tag = "SERVER-T", badge_uid = "a-1"))) }
+        }
+        val vm = build(api, db)
+        vm.select("p-abbott"); settle { vm.state.value.badgeFor == "p-abbott" && !vm.state.value.detailLoading }
+        settle { runBlocking { db.people().get("p-abbott") }?.badgeUid != null }
+        val person = db.people().get("p-abbott")!!
+        assertEquals("a-1", person.badgeUid)
+        assertEquals("PHONE-T", person.rfidTag)
+        assertEquals(1, db.people().count())
+    }
+
+    /** Opening a worker the phone doesn't have reads their badge, and adds no row for them. */
+    @Test fun openingAWorkerNeverAddsThemToThePhone() = runTest {
+        val db = newDb()
+        val api = onlineApi().apply { people = { serverPeople } }
+        val vm = build(api, db)
+        vm.select("p-nunez"); settle { vm.state.value.badgeFor == "p-nunez" && !vm.state.value.detailLoading }
+        assertEquals("n-1", vm.state.value.badgeUid)
+        settle()
+        assertNull(db.people().get("p-nunez"))
+        assertEquals(0, db.people().count())
+    }
+
+    /** + New with the server's people list out of reach: the worker is on the phone with no badge, as before, and nothing says it failed. */
+    @Test fun aNewWorkerOfflineIsSavedWithNoBadgeAsBefore() = runTest {
+        val db = newDb()
+        var tries = 0
+        val api = onlineApi().apply {
+            rolodexCreateResult = { rolodexDetail(rolodexRow("p-new", "Marcus", "Reed")) }
+            people = { tries++; throw ApiError(0, "network") }
+        }
+        val vm = build(api, db)
+        createNewWorker(vm, "Marcus", "Reed")
+        settle { tries == 1 && vm.state.value.badgeFor == "p-new" }
+        settle()
+        val person = db.people().get("p-new")!!
+        assertNull(person.badgeUid)
+        assertNull(person.rfidTag)
+        assertEquals("p-new", vm.state.value.selectedId)
+        assertNull(vm.state.value.badgeUid)
+        assertNull(vm.state.value.error)
     }
 
     // ── the offline copy after sign-out (spec §3.15) ──
