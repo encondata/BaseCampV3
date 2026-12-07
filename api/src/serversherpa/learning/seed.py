@@ -23,7 +23,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import WikiGrant, WikiNode, WikiPage, WikiPageAsset, WikiSpace
-from serversherpa.learning import LEARNING_SPACE_KEY, library, packets, quiz, rules
+from serversherpa.learning import (
+    LEARNING_ADMIN_ROLE,
+    LEARNING_SPACE_KEY,
+    library,
+    packets,
+    quiz,
+    rules,
+)
 from serversherpa.learning.models import (
     LearningDocument,
     LearningPacket,
@@ -48,7 +55,7 @@ from serversherpa.wiki.content import EMPTY_DOC
 from serversherpa.wiki.spaces import create_space
 
 # learning admins author the pages, so they manage the space
-ADMIN_ROLE = "learning_admin"
+ADMIN_ROLE = LEARNING_ADMIN_ROLE
 IMAGES = Path(__file__).parent / "seed_images"
 
 

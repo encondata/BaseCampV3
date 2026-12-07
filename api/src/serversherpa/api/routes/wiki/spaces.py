@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query
 from sqlalchemy import or_, select
 from sqlalchemy.sql.elements import ColumnElement
 
+from serversherpa.access.resources import hidden_roles
 from serversherpa.api.routes.wiki.deps import WikiContext, space_by_key
 from serversherpa.api.routes.wiki.errors import err
 from serversherpa.api.routes.wiki.schemas import (
@@ -220,7 +221,9 @@ async def _principal_exists(db, principal_type: str, principal_id: str | None) -
     if principal_type in ("everyone", "internal"):
         return principal_id is None
     if principal_type == "role":
-        return bool(principal_id) and await db.get(Role, principal_id) is not None
+        # a hidden role (learning_admin while Learning is off) can't be granted
+        return (bool(principal_id) and principal_id not in hidden_roles()
+                and await db.get(Role, principal_id) is not None)
     model = _UUID_PRINCIPAL_MODELS.get(principal_type)
     if model is None or not principal_id:
         return False
@@ -351,7 +354,7 @@ async def list_principals(
                 for person in rows]
 
     if principal_type == "role":
-        stmt = select(Role)
+        stmt = select(Role).where(Role.name.not_in(hidden_roles()))
         if query:
             stmt = stmt.where(or_(Role.name.ilike(like), Role.label.ilike(like)))
         stmt = stmt.order_by(Role.label, Role.name).limit(20)

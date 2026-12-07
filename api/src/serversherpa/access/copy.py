@@ -4,7 +4,11 @@ Parts: global roles, access groups, per-cell overrides. Replace makes the
 target's part equal the source's; Add unions them (the source wins an
 override conflict). Org-anchored roles are never copied or revoked. A
 target who is a client contact is skipped (`client_worker_conflict`) when
-the copy would give them the worker role."""
+the copy would give them the worker role.
+
+Hidden roles and overrides (Learning's while it's off) are never copied
+from the source, a target keeps its own, and the plan's from/to lists
+leave them out."""
 
 import uuid
 from dataclasses import dataclass, field
@@ -17,6 +21,7 @@ from serversherpa.access.apply import (
     current_global_roles, current_groups, current_overrides, current_roles,
 )
 from serversherpa.access.resolver import can_touch_rank
+from serversherpa.access.resources import hidden_resources, hidden_roles
 from serversherpa.access.role_mix import CONFLICT_CODE, WORKER_ROLE, client_contact_ids
 from serversherpa.db.models import AccessGroup, Person, Role, UserAccount
 from serversherpa.services.storage import presign_get
@@ -96,7 +101,12 @@ async def plan_copy(
     db: AsyncSession, *, actor_id: uuid.UUID, actor_rank: int,
     source_id: uuid.UUID, target_ids: list[uuid.UUID], parts: set[str], mode: str,
 ) -> tuple[Snapshot, list[PlanRow], dict[str, Role]]:
-    src = await snapshot(db, source_id)
+    h_roles, h_resources = hidden_roles(), hidden_resources()
+    full = await snapshot(db, source_id)
+    # the source's hidden roles and overrides are never copied
+    src = Snapshot(roles=full.roles - h_roles, groups=full.groups,
+                   overrides={k: v for k, v in full.overrides.items()
+                              if k[0] not in h_resources})
     role_rows = {r.name: r for r in await db.scalars(select(Role))}
     group_names = {g.id: g.name for g in await db.scalars(select(AccessGroup))}
     accounts = set(await db.scalars(select(UserAccount.person_id).where(
@@ -122,6 +132,10 @@ async def plan_copy(
             continue
         tgt = await snapshot(db, tid)
         row.desired = _merge(mode, src, tgt, parts)
+        # the target's own hidden roles and overrides stay as they are
+        row.desired.roles |= tgt.roles & h_roles
+        row.desired.overrides |= {k: v for k, v in tgt.overrides.items()
+                                  if k[0] in h_resources}
         if "roles" in parts:
             new_roles = row.desired.roles - tgt.roles
             if any(not can_touch_rank(actor_rank, role_rows[r].rank) for r in new_roles):
@@ -133,8 +147,8 @@ async def plan_copy(
                 continue
             org_roles = {r for r in held if role_rows.get(r) and role_rows[r].scope_anchor in ORG_ANCHORS}
             if row.desired.roles != tgt.roles:
-                row.roles = {"from": sorted(held),
-                             "to": sorted(row.desired.roles | org_roles)}
+                row.roles = {"from": sorted(held - h_roles),
+                             "to": sorted((row.desired.roles | org_roles) - h_roles)}
         if "groups" in parts and row.desired.groups != tgt.groups:
             row.groups = {"from": sorted(group_names[g] for g in tgt.groups),
                           "to": sorted(group_names[g] for g in row.desired.groups)}

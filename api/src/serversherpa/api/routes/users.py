@@ -13,7 +13,9 @@ from serversherpa.access.role_mix import assert_no_client_worker_mix
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.effective import effective_cells
 from serversherpa.access.resolver import can_touch_rank
-from serversherpa.access.resources import REGISTRY
+from serversherpa.access.resources import (
+    REGISTRY, hidden_resources, hidden_roles, shown_resources, shown_role_names,
+)
 from serversherpa.access.scope import scope_conditions
 from serversherpa.api.deps import (
     AuthContext, DbSession, client_ip, raise_if_reused, require_password_length,
@@ -114,8 +116,12 @@ async def list_users(
     )).all()
     roles_by_person: dict = {}
     rank_by_person: dict = {}
+    hidden = hidden_roles()
     for pid, role, rank in role_rows:
-        roles_by_person.setdefault(pid, []).append(role)
+        # a hidden role (learning_admin while Learning is off) isn't listed,
+        # but still counts toward the rank the rank checks use
+        if role not in hidden:
+            roles_by_person.setdefault(pid, []).append(role)
         rank_by_person[pid] = max(rank_by_person.get(pid, 0), rank)
 
     return [  # noqa: C416 — explicit construction keeps the mapping obvious
@@ -260,11 +266,13 @@ async def get_user_detail(
             gids = [g.id for g, _ in group_member_rows]
             for res, gid in (await db.execute(
                     select(ResourceGroupGate.resource, ResourceGroupGate.group_id)
-                    .where(ResourceGroupGate.group_id.in_(gids)))).all():
+                    .where(ResourceGroupGate.group_id.in_(gids),
+                           ResourceGroupGate.resource.not_in(hidden_resources())))).all():
                 gates_by_group.setdefault(gid, []).append(res)
         override_rows = list(await db.scalars(
             select(PermissionOverride)
-            .where(PermissionOverride.person_id == person_id)
+            .where(PermissionOverride.person_id == person_id,
+                   PermissionOverride.resource.not_in(hidden_resources()))
             .order_by(natural(PermissionOverride.resource), natural(PermissionOverride.action))))
         scope_orgs_map = await _org_refs(db, set(eff.access.client_ids),
                                          set(eff.access.partner_ids))
@@ -277,12 +285,13 @@ async def get_user_detail(
         | {o.set_by for o in override_rows})
 
     if can_see_access:
+        shown = shown_resources()
         access_block = UserAccessBlock(
             groups=[UserAccessGroupRow(
                 id=g.id, name=g.name, description=g.description,
                 gate_count=len(gates_by_group.get(g.id, [])),
-                gated_pages=sorted(REGISTRY[r].label for r in gates_by_group.get(g.id, [])
-                                   if r in REGISTRY),
+                gated_pages=sorted(shown[r].label for r in gates_by_group.get(g.id, [])
+                                   if r in shown),
                 added_by=refs.get(m.added_by), added_at=m.added_at)
                 for g, m in group_member_rows],
             overrides=[UserOverrideRow(
@@ -325,7 +334,7 @@ async def get_user_detail(
                  else orgs.get(("partner", g.partner_id)) if g.partner_id else None),
             granted_by=refs.get(g.granted_by), granted_at=g.granted_at,
             group_ids=chips.get(g.client_id, []) if g.client_id else [])
-            for g, role in grant_rows],
+            for g, role in grant_rows if role.name not in hidden_roles()],
         max_rank=target_max_rank,
         worker=worker,
         notification_groups=notification_groups,
@@ -373,7 +382,7 @@ async def create_user(
         select(Role).where(Role.name.in_(desired or {""})))}
     for name in desired:
         role = role_rows.get(name)
-        if role is None:
+        if role is None or name in hidden_roles():
             raise _err(422, "unknown_role")
         if role.scope_anchor in ("client", "partner"):
             # org-anchored roles need a client/partner selection, which
@@ -818,13 +827,17 @@ async def demote_to_worker(
         await push_registrations.drop_for_person(db, person_id, reason="demoted")
         await db.delete(account)   # password_history cascades
 
+        # every role goes, hidden ones too, but the audit row names none of
+        # them (nor an override on a hidden resource)
+        hidden_res = hidden_resources()
         audit(db, actor_id=actor.person.id, entity_type="user_account",
               entity_id=str(person_id), action="account.demote",
-              changes={"login_email": login_email, "roles": revoke,
+              changes={"login_email": login_email, "roles": shown_role_names(revoke),
                        "worker_granted": worker_granted,
                        "access_groups": access_groups,
                        "notification_groups": notification_groups,
-                       "overrides": overrides,
+                       "overrides": [o for o in overrides
+                                     if o["resource"] not in hidden_res],
                        "pending_requests_cancelled": len(pending_requests)},
               ip=client_ip(request))
         await db.commit()
@@ -891,6 +904,7 @@ async def set_roles(
 ) -> list[str]:
     _, _, current = await _load_target(db, actor, person_id)
     desired = set(body.roles)
+    hidden = hidden_roles()
 
     # Need scope_anchor for `current` roles too (not just `desired`) so the
     # revoke step below can tell org-anchored grants apart from global ones.
@@ -898,7 +912,9 @@ async def set_roles(
         select(Role).where(Role.name.in_(desired | current or {""})))}
     for name in desired:
         role = role_rows.get(name)
-        if role is None:
+        # a hidden role (learning_admin while Learning is off) can't be
+        # given, but one the person holds may come back in the payload
+        if role is None or (name in hidden and name not in current):
             raise _err(422, "unknown_role")
         if role.scope_anchor in ("client", "partner"):
             raise _err(422, "role_requires_org")
@@ -913,13 +929,18 @@ async def set_roles(
     # because this call's payload only carries their non-org-anchored
     # roles. apply_global_roles excludes client/partner-anchored roles
     # from what's eligible for revocation via this endpoint.
+    #
+    # The editor can't see hidden roles, so the ones the person holds are
+    # kept whatever the payload says, and the audit and reply don't name them.
+    desired |= current & hidden
     await apply_global_roles(db, actor_id=actor.person.id, person_id=person_id,
                              desired=desired, role_rows=role_rows)
     audit(db, actor_id=actor.person.id, entity_type="person",
           entity_id=str(person_id), action="role.set",
-          changes={"roles": {"from": sorted(current), "to": sorted(desired)}})
+          changes={"roles": {"from": sorted(shown_role_names(current)),
+                             "to": sorted(shown_role_names(desired))}})
     await db.commit()
-    return sorted(desired)
+    return sorted(shown_role_names(desired))
 
 
 @router.put("/{person_id}/access-groups", response_model=AccessGroupsOut)

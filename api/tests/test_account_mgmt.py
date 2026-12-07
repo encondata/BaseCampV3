@@ -1,5 +1,6 @@
 """Account management: self-service password change + admin actions."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
 from serversherpa.config import get_settings
@@ -454,3 +455,87 @@ async def test_demote_refusals(client, seeded_user, db):
                           roles=("admin",))
     resp = await client.post(f"/users/{boss.id}/demote", headers=staff)
     assert resp.status_code == 403
+
+
+# ── Learning off: learning_admin is hidden, kept on saves, never named ──
+
+
+async def test_session_roles_hide_learning_admin_with_learning_off(
+        learning_off, client, seeded_user, db):
+    await _mk_user(db, first="Lee", last="Learner", email="lee@test.example.com",
+                   roles=("staff", "learning_admin"))
+    resp = await _login(client, "lee@test.example.com")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["roles"] == ["staff"]
+    me = await client.get("/auth/me", headers={
+        "Authorization": f"Bearer {resp.json()['access_token']}"})
+    assert me.status_code == 200, me.text
+    assert me.json()["roles"] == ["staff"]
+
+
+async def test_set_roles_keeps_a_held_learning_admin(learning_off, client, seeded_user, db):
+    lee = await _mk_user(db, first="Lee", last="Learner", email="lee@test.example.com",
+                         roles=("staff", "learning_admin"))
+    lee_id = lee.id
+    sam = await _mk_user(db, first="Sam", last="Staff", email="sam@test.example.com",
+                         roles=("staff",))
+    sam_id = sam.id
+    admin = await login_admin(client, db, seeded_user)
+
+    # sending back the role they hold, hidden or not, saves
+    resp = await client.put(f"/users/{lee_id}/roles", headers=admin,
+                            json={"roles": ["staff", "learning_admin"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == ["staff"]
+    assert await _active_roles(db, lee_id) == ["learning_admin", "staff"]
+
+    # changing their other roles keeps it
+    resp = await client.put(f"/users/{lee_id}/roles", headers=admin,
+                            json={"roles": ["staff", "external"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == ["external", "staff"]
+    assert await _active_roles(db, lee_id) == ["external", "learning_admin", "staff"]
+
+    resp = await client.put(f"/users/{lee_id}/roles", headers=admin,
+                            json={"roles": ["staff"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == ["staff"]
+    assert await _active_roles(db, lee_id) == ["learning_admin", "staff"]
+
+    rows = list(await db.scalars(select(AuditLog).where(
+        AuditLog.action == "role.set", AuditLog.entity_id == str(lee_id))))
+    assert len(rows) == 3
+    assert all("learning_admin" not in json.dumps(r.changes) for r in rows)
+
+    # giving it to someone who doesn't hold it is refused
+    resp = await client.put(f"/users/{sam_id}/roles", headers=admin,
+                            json={"roles": ["staff", "learning_admin"]})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "unknown_role"
+    assert await _active_roles(db, sam_id) == ["staff"]
+
+
+async def test_demote_removes_learning_admin_without_naming_it(
+        learning_off, client, seeded_user, db):
+    lee = await _mk_user(db, first="Lee", last="Learner", email="lee@test.example.com",
+                         roles=("staff", "learning_admin"))
+    lee_id = lee.id
+    db.add_all([
+        PermissionOverride(person_id=lee_id, resource="learning", action="add", allow=True),
+        PermissionOverride(person_id=lee_id, resource="workers", action="delete",
+                           allow=False)])
+    await db.commit()
+    admin = await login_admin(client, db, seeded_user)
+
+    resp = await client.post(f"/users/{lee_id}/demote", headers=admin)
+    assert resp.status_code == 204, resp.text
+
+    db.expire_all()
+    assert await _active_roles(db, lee_id) == ["worker"]
+    assert list(await db.scalars(select(PermissionOverride).where(
+        PermissionOverride.person_id == lee_id))) == []
+    changes = await _demote_audit(db, lee_id)
+    assert changes["roles"] == ["staff"]
+    assert changes["overrides"] == [
+        {"resource": "workers", "action": "delete", "allow": False}]
+    assert "learning" not in json.dumps(changes)

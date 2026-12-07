@@ -1,4 +1,5 @@
 """POST /access/copy — replace/add semantics per part, skips, dry run, audit."""
+import json
 import uuid
 
 from sqlalchemy import select
@@ -219,3 +220,45 @@ async def test_unknown_target_is_reported_not_dropped(client, db, seeded_user):
     assert row["display_name"] == "Unknown person" and row["avatar_url"] is None
     assert by_id[str(tgt.id)]["status"] == "ok"
     assert await _roles(db, tgt.id) == {"staff"}
+
+
+async def test_copy_access_never_copies_or_drops_learning_admin(
+        learning_off, client, db, seeded_user):
+    hdrs, src, tgt, *_ = await _setup(client, db, seeded_user)
+    await _grant(db, src, "learning_admin")
+    db.add(PermissionOverride(person_id=src.id, resource="learning",
+                              action="add", allow=True))
+    # a second target already holds the hidden role and a hidden override
+    keeper = await _add_user(db, first="Kay", last="Keeper",
+                             email="kay@test.example.com", role="worker")
+    await _grant(db, keeper, "learning_admin")
+    db.add(PermissionOverride(person_id=keeper.id, resource="learning",
+                              action="view", allow=False))
+    await db.commit()
+    tgt_id, keeper_id = tgt.id, keeper.id
+    base = {"source_id": str(src.id), "target_ids": [str(tgt_id), str(keeper_id)],
+            "parts": ["roles", "overrides"], "mode": "replace"}
+
+    resp = await client.post("/access/copy", headers=hdrs, json={**base, "dry_run": True})
+    assert resp.status_code == 200, resp.text
+    by_id = {r["person_id"]: r for r in resp.json()["targets"]}
+    assert by_id[str(tgt_id)]["roles"] == {"from": ["worker"], "to": ["staff"]}
+    assert by_id[str(tgt_id)]["overrides"] == {"added": 1, "removed": 1, "changed": 1}
+    assert by_id[str(keeper_id)]["roles"] == {"from": ["worker"], "to": ["staff"]}
+    assert by_id[str(keeper_id)]["overrides"] == {"added": 2, "removed": 0, "changed": 0}
+
+    resp = await client.post("/access/copy", headers=hdrs, json={**base, "dry_run": False})
+    assert resp.status_code == 200, resp.text
+    db.expire_all()
+    # the source's hidden role and override aren't copied ...
+    assert await _roles(db, tgt_id) == {"staff"}
+    assert await _overrides(db, tgt_id) == {("settings", "change"): True,
+                                            ("workers", "delete"): False}
+    # ... and the target's own hidden ones aren't dropped
+    assert await _roles(db, keeper_id) == {"staff", "learning_admin"}
+    assert await _overrides(db, keeper_id) == {("settings", "change"): True,
+                                               ("workers", "delete"): False,
+                                               ("learning", "view"): False}
+    rows = list(await db.scalars(select(AuditLog).where(AuditLog.action == "access.copy")))
+    assert len(rows) == 2
+    assert all("learning" not in json.dumps(r.changes) for r in rows)

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.resolver import AccessInfo, resolve_access, role_grants
-from serversherpa.access.resources import ACTIONS, REGISTRY
+from serversherpa.access.resources import ACTIONS, shown_resources
 from serversherpa.db.models import (
     AccessGroup, AccessGroupMember, PermissionOverride, ResourceGroupGate,
 )
@@ -57,7 +57,8 @@ async def effective_cells(db: AsyncSession, person_id: uuid.UUID, *,
     granted = await role_grants(db, role_set, role_grants_override)
 
     cells: dict = {}
-    for res_id, res in REGISTRY.items():
+    # hidden resources (Learning while it's off) get no cells at all
+    for res_id, res in shown_resources().items():
         cells[res_id] = {}
         hard = ((res.developer_only and "developer" not in access.role_names)
                 or not (res.visible_to & access.anchors))

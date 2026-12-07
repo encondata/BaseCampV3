@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resources import shown_role_names
 from serversherpa.api.deps import (
     CurrentUser, DbSession, TotpActor, TotpChallengeOrUser, client_ip,
     raise_if_reused, rate_limit_ip, require_password_length,
@@ -157,7 +158,7 @@ def session_response(result: AuthResult, response: Response, totp: TotpStatusOut
         expires_in=get_settings().access_token_ttl_seconds,
         session_expires_at=result.session_expires_at,
         person=person_out(result.person),
-        roles=result.roles,
+        roles=shown_role_names(result.roles),   # no hidden (Learning-off) role
         must_change_password=reason is not None,
         must_change_reason=reason,
         password_expires_at=expires_at(policy, result.account),
@@ -384,7 +385,7 @@ async def me(user: CurrentUser, db: DbSession) -> MeOut:
     reason = change_reason(policy, user.account, datetime.now(UTC))
     return MeOut(
         person=person_out(user.person),
-        roles=user.roles,
+        roles=shown_role_names(user.roles),   # no hidden (Learning-off) role
         session_expires_at=user.session.expires_at,
         must_change_password=reason is not None,
         must_change_reason=reason,

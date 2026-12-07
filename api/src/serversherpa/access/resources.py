@@ -1,7 +1,11 @@
 """Resource registry — the code-side list of app surfaces access control
 knows about. Deploys introduce resources; the DB stores only grants."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+
+from serversherpa.config import learning_on
+from serversherpa.learning import LEARNING_ADMIN_ROLE
 
 ACTIONS: tuple[str, ...] = ("view", "add", "change", "delete")
 
@@ -132,3 +136,33 @@ _RESOURCES = [
 REGISTRY: dict[str, Resource] = {r.id: r for r in _RESOURCES}
 ROUTE_RESOURCE: dict[str, str] = {
     route: r.id for r in _RESOURCES for route in r.routes}
+
+
+# ── what an environment with Learning off hides ──
+# Read on every call, never cached: SS_APPS can change under a test. The
+# resolver keeps the full REGISTRY (learning/access.py relies on it); these
+# serve the views that list resources and roles, and the saves that replace
+# a whole set, which keep the hidden entries they can't see.
+
+def hidden_resources() -> frozenset[str]:
+    """Resources no view shows and no save accepts: `learning` while
+    Learning is off. Their stored grants, overrides and gates stay."""
+    return frozenset() if learning_on() else frozenset({"learning"})
+
+
+def shown_resources() -> dict[str, Resource]:
+    """REGISTRY without the hidden resources, in registry order."""
+    hidden = hidden_resources()
+    return {rid: r for rid, r in REGISTRY.items() if rid not in hidden}
+
+
+def hidden_roles() -> frozenset[str]:
+    """Roles left out of every role list and picker and refused as a new
+    grant: `learning_admin` while Learning is off. Whoever holds one keeps it."""
+    return frozenset() if learning_on() else frozenset({LEARNING_ADMIN_ROLE})
+
+
+def shown_role_names(names: Iterable[str]) -> list[str]:
+    """`names` without the hidden roles, in their order."""
+    hidden = hidden_roles()
+    return [n for n in names if n not in hidden]

@@ -1,7 +1,13 @@
 import pytest
 from sqlalchemy import text
 
-from serversherpa.db.models import PermissionOverride, Person, PersonRole
+from serversherpa.db.models import (
+    AccessGroup,
+    PermissionOverride,
+    Person,
+    PersonRole,
+    ResourceGroupGate,
+)
 
 
 async def login(client, email="alice@test.example.com", pw="CorrectHorse9!"):
@@ -63,3 +69,50 @@ async def test_effective_floor_beats_discarded_override(client, db, seeded_user)
     await db.commit()
     body = (await client.get(f"/access/effective/{me_id}", headers=hdrs)).json()
     assert body["cells"]["access"]["view"] == {"value": True, "source": "floor"}
+
+
+# ── Learning off: the catalog, roles, gates and cells leave Learning out ──
+
+
+async def _learning_gate(db):
+    group = AccessGroup(name="Trainers")
+    db.add(group)
+    await db.flush()
+    db.add(ResourceGroupGate(resource="learning", group_id=group.id))
+    await db.commit()
+
+
+async def test_summary_hides_learning_with_learning_off(learning_off, client, db, seeded_user):
+    await _learning_gate(db)
+    hdrs, _ = await login(client)
+    resp = await client.get("/access/summary", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "learning" not in {r["id"] for r in body["resources"]}
+    assert all("learning" not in r["matrix"] for r in body["roles"])
+    assert "learning_admin" not in {r["name"] for r in body["roles"]}
+    assert all(r["gated_by"] == [] for r in body["resources"])
+    assert body["stats"]["gated_resources"] == 0
+
+
+async def test_effective_hides_learning_with_learning_off(learning_off, client, db, seeded_user):
+    db.add(PersonRole(person_id=seeded_user.id, role="learning_admin"))
+    db.add(PermissionOverride(person_id=seeded_user.id, resource="learning",
+                              action="add", allow=True))
+    await db.commit()
+    hdrs, data = await login(client)
+    resp = await client.get(f"/access/effective/{data['person']['id']}", headers=hdrs)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "learning" not in body["cells"]
+    assert "workers" in body["cells"]
+    assert body["roles"] == ["staff"]
+
+
+async def test_with_learning_on_access_shows_learning(client, db, seeded_user):
+    hdrs, _ = await login(client)
+    body = (await client.get("/access/summary", headers=hdrs)).json()
+    assert "learning" in {r["id"] for r in body["resources"]}
+    assert "learning_admin" in {r["name"] for r in body["roles"]}
+    staff = next(r for r in body["roles"] if r["name"] == "staff")
+    assert staff["matrix"]["learning"]["view"] is True

@@ -553,3 +553,17 @@ async def test_the_same_principal_twice_in_one_grant_list_is_a_422(client, db):
                             json={"inherit": False, "grants": twice})
     assert resp.status_code == 422, resp.text
     assert resp.json()["detail"]["code"] == "duplicate_principal"
+
+
+async def test_learning_admin_is_no_wiki_principal_with_learning_off(learning_off, client, db):
+    headers, _ = await login_as(client, db, roles=("staff",))
+    assert (await _create_space(client, headers, key="roles-space")).status_code == 201
+
+    assert await _principals(client, headers, "role", "learning") == []
+    assert "learning_admin" not in {p["id"] for p in await _principals(client, headers, "role")}
+
+    resp = await client.put("/wiki/spaces/roles-space/grants", headers=headers, json={
+        "grants": [{"principal_type": "role", "principal_id": "learning_admin",
+                    "level": "manage"}]})
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == "bad_principal"
