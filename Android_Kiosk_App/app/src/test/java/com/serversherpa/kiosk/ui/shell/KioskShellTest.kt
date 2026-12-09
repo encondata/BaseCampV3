@@ -1,10 +1,14 @@
 package com.serversherpa.kiosk.ui.shell
 
+import android.os.Looper
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -16,6 +20,9 @@ import com.serversherpa.kiosk.NativeFontsSettled
 import com.serversherpa.kiosk.core.model.KioskMove
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.data.auth.AuthState
+import com.serversherpa.kiosk.core.model.SetupOptionScanType
+import com.serversherpa.kiosk.core.model.SetupOptions
+import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.theme.KioskTheme
@@ -27,6 +34,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -56,6 +64,51 @@ class KioskShellTest {
         for (gone in listOf("MODE", "VERSION", "Data Sync")) {
             assertEquals(gone, 0, compose.onAllNodesWithText(gone, substring = true).fetchSemanticsNodes().size)
         }
+    }
+
+    @Test fun theScanItemIsPlainTextWithoutThePicker() {
+        val c = testContainer()
+        runBlocking { c.prefs.setSetupSelection(KioskSetupSelection("i", "Move A", "s", "Dock 4", "source", "pre_stage", "Pre-stage")) }
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme { KioskShell(rememberNavController()) { Text("page body") } }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Pre-stage").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, compose.onAllNodesWithText("▾", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodes(hasTestTag("foot-scan")).fetchSemanticsNodes().size)
+    }
+
+    @Test fun onTheScanningPageTheScanItemOpensTheScanTypeDialog() {
+        val api = FakeKioskApi().apply {
+            setupOptionsResult = { SetupOptions(scan_types = listOf(SetupOptionScanType("pre_stage", "Pre-stage", "#abc"), SetupOptionScanType("loaded", "Loaded", "#0a0"))) }
+        }
+        val c = testContainer(api = api)
+        runBlocking { c.prefs.setSetupSelection(KioskSetupSelection("i", "Move A", "s", "Dock 4", "source", "pre_stage", "Pre-stage")) }
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme { KioskShell(rememberNavController(), scanTypePicker = true) { Text("page body") } }
+            }
+        }
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodes(hasText("Pre-stage ▾")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("foot-scan").performClick()
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodesWithText("Loaded").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Scan type").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodesWithText("Scan type").fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test fun aTimeClockStationHasNoScanItemToTap() {
+        val c = testContainer()
+        runBlocking { c.prefs.setSetupSelection(KioskSetupSelection("i", "Move A", "s", "Dock 4", "source", stationType = "timeclock")) }
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme { KioskShell(rememberNavController(), scanTypePicker = true) { Text("page body") } }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Move A", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, compose.onAllNodes(hasTestTag("foot-scan")).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("SCAN").fetchSemanticsNodes().size)
     }
 
     /** A stray tap must not end the shift: Sign out asks, and Cancel leaves the session alone. */

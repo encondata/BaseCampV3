@@ -104,7 +104,7 @@ fun ScanScreen(nav: NavHostController) {
         } else {
             ScanInput(
                 ui.value, vm::setValue, onSubmit = { vm.onScan(it) },
-                placeholder = "Scan or type an asset ID, serial, or tag", enabled = !disabled, keepFocus = !camera,
+                placeholder = "Scan or type an asset ID, serial, or tag", enabled = !disabled, keepFocus = !camera && !LocalScanTypePickerOpen.current,
                 trailingIcon = if (container.hasCamera) ({ CameraFieldButton(!disabled) { camera = true } }) else null,
             )
         }
