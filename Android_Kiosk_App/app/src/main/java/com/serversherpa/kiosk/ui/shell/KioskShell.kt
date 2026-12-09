@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
@@ -56,6 +59,8 @@ import com.serversherpa.kiosk.nettest.NetTestChip // INTERNET-TEST
 import com.serversherpa.kiosk.nettest.netTestFootValue // INTERNET-TEST
 import com.serversherpa.kiosk.ui.Routes
 import com.serversherpa.kiosk.ui.components.MiniButton
+import com.serversherpa.kiosk.ui.screens.scan.LocalScanTypePickerOpen
+import com.serversherpa.kiosk.ui.screens.scan.ScanTypeDialog
 import com.serversherpa.kiosk.ui.screens.settings.EnvironmentBadge
 import com.serversherpa.kiosk.ui.theme.ChipTone
 import com.serversherpa.kiosk.ui.theme.FragmentMono
@@ -73,7 +78,7 @@ private val REG_TONE = mapOf(RegistrationState.OK to ChipTone.GREEN, Registratio
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun KioskShell(nav: NavHostController, scroll: Boolean = true, content: @Composable () -> Unit) {
+fun KioskShell(nav: NavHostController, scroll: Boolean = true, scanTypePicker: Boolean = false, content: @Composable () -> Unit) {
     val container = LocalAppContainer.current
     val c = LocalKioskColors.current
     val auth by container.auth.state.collectAsStateWithLifecycle()
@@ -89,6 +94,8 @@ fun KioskShell(nav: NavHostController, scroll: Boolean = true, content: @Composa
     // Signing out ends the shift's session from a button anyone can brush past, so
     // it asks first — and says so when scans are still waiting to be sent.
     var confirmSignOut by remember { mutableStateOf(false) }
+    // The Scanning page's footer Scan item opens the Scan type dialog (see [scanTypePicker]).
+    var pickerOpen by remember { mutableStateOf(false) }
     // The top bar is always ink, so the status bar icons over it are light even
     // when the system theme is light.
     StatusBarIcons(darkIcons = false)
@@ -159,7 +166,7 @@ fun KioskShell(nav: NavHostController, scroll: Boolean = true, content: @Composa
         }
         // ── page ──
         val page = Modifier.weight(1f).fillMaxWidth()
-        Box((if (scroll) page.verticalScroll(rememberScrollState()) else page).padding(16.dp)) { content() }
+        Box((if (scroll) page.verticalScroll(rememberScrollState()) else page).padding(16.dp)) { CompositionLocalProvider(LocalScanTypePickerOpen provides pickerOpen) { content() } }
         // ── footer ──
         FlowRow(Modifier.fillMaxWidth().background(c.paper).navigationBarsPadding().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             // What move this kiosk is set to, and nothing else. Mode, version and the
@@ -167,12 +174,17 @@ fun KioskShell(nav: NavHostController, scroll: Boolean = true, content: @Composa
             // Settings and Kiosk Setup owns the sync state.
             // A move-password session names its move before Kiosk Setup has run (as on the web).
             // A Time Clock station's setup may have no move, site or scan type: those items stay out.
-            setup?.let { s -> s.initiativeName?.let { FootItem("Move", it) }; s.siteName?.let { FootItem("Site", it) }; s.scanLabel?.let { FootItem("Scan", it) } }
+            setup?.let { s -> s.initiativeName?.let { FootItem("Move", it) }; s.siteName?.let { FootItem("Site", it) }; s.scanLabel?.let { label ->
+                if (scanTypePicker) FootItem("Scan", "$label ▾", modifier = Modifier.testTag("foot-scan").clickable(role = Role.Button) { pickerOpen = true })
+                else FootItem("Scan", label)
+            } }
                 ?: authed?.kioskMove?.let { FootItem("Move", it.name) }
             if (devMode) FootItem("Dev mode", "On", valueColor = c.accent)
             netTestFootValue()?.let { FootItem("Net test", it, valueColor = c.accent) } // INTERNET-TEST
         }
     }
+
+    if (pickerOpen) ScanTypeDialog(onDismiss = { pickerOpen = false })
 
     if (confirmSignOut) {
         val waiting = outbox.counts.queued + outbox.counts.failed
@@ -226,8 +238,8 @@ fun PendingNotificationRedirect(nav: NavHostController, pending: PendingOpen, au
 }
 
 @Composable
-private fun FootItem(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color = LocalKioskColors.current.textDark) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+private fun FootItem(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color = LocalKioskColors.current.textDark, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(label.uppercase(), fontFamily = FragmentMono, style = MaterialTheme.typography.labelSmall, color = LocalKioskColors.current.textMute)
         Text(value, fontFamily = FragmentMono, style = MaterialTheme.typography.labelMedium, color = valueColor)
     }

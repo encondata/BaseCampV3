@@ -72,6 +72,24 @@ class ScanViewModelTest {
         db.close()
     }
 
+    @Test fun aScanAfterTheScanTypeChangesIsQueuedWithTheNewType() = runTest {
+        val db = KioskDatabase.inMemory(ApplicationProvider.getApplicationContext())
+        db.assets().insertAll(listOf(KioskAssetRow("a1", "A-1", "Rack", rfid = "000000000000000000100348", serial_number = "SN1", make_model = "Dell").toEntity()))
+        val prefs = KioskPrefs(PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "sc.preferences_pb") })
+        val sel = KioskSetupSelection("i1", "Move", "s1", "Site", "source", "pre_stage", "Pre-stage")
+        prefs.setSetupSelection(sel)
+        val api = FakeKioskApi()
+        val outbox = Outbox(MemoryOutboxStore(), api, Identity(prefs), backgroundScope, clock = { testScheduler.currentTime })
+        val rfid = RfidController(FakeRfidReader(), MutableStateFlow(DEFAULT_RFID_SETTINGS), backgroundScope)
+        val vm = ScanViewModel(db, Sync(api, db, backgroundScope), outbox, rfid, prefs, FlashController(backgroundScope), sound = null, scopeOverride = backgroundScope)
+        settle()
+        prefs.setSetupSelection(sel.copy(scanStatus = "loaded", scanLabel = "Loaded"))
+        settle()
+        vm.onScan("100348"); settle()
+        assertEquals("loaded", outbox.snapshot.value.rows[0].scanStatus)
+        db.close()
+    }
+
     /** kiosk/src/pages/Scan.tsx statusLabel(), verbatim. */
     @Test fun statusLabelsMatchTheWebKiosk() {
         val base = OutboxMachine.newRow(EnqueueInput("A-1", "barcode", null, "s1", "i1", "pre_stage"), "c1", 1, 0)

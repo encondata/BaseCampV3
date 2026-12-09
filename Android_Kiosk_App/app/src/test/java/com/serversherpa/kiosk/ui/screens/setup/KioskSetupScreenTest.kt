@@ -275,6 +275,8 @@ class KioskSetupScreenTest {
         compose.waitForIdle()
         assertEquals(Routes.SETUP, nav.currentDestination?.route)          // Back waits for the clear
         compose.onNodeWithText("Clearing…").assertIsDisplayed()
+        // "Clearing…" shows one DataStore read (the serial) before the call goes out: wait for the call.
+        waitFor { api.clearSetups.size == 1 }
         assertEquals(1, api.clearSetups.size)
         gate.complete(Unit)
         waitForText("HOME SCREEN")

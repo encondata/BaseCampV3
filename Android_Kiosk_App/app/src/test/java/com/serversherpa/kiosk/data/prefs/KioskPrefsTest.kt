@@ -122,6 +122,25 @@ class KioskPrefsTest {
         assertEquals("front", prefs.setupSelection.first()?.labelKind)
     }
 
+    /** The saved selection changes in one read-and-write; with no selection saved, nothing is written. */
+    @Test fun updateSetupSelectionChangesOnlyASavedSelection() = runBlocking {
+        prefs.updateSetupSelection { it.copy(scanStatus = "loaded", scanLabel = "Loaded") }
+        assertNull(prefs.snapshot()[stringPreferencesKey("ss.kiosk.setup")])
+        val sel = KioskSetupSelection("i", "Move", "s", "Site", "source", "pre_stage", "Pre-stage", labelKind = "front")
+        prefs.setSetupSelection(sel)
+        prefs.updateSetupSelection { it.copy(scanStatus = "loaded", scanLabel = "Loaded") }
+        assertEquals(sel.copy(scanStatus = "loaded", scanLabel = "Loaded"), prefs.setupSelection.first())
+    }
+
+    /** A saved selection that can't be read is left as it is, never replaced by a made-up one. */
+    @Test fun updateSetupSelectionLeavesAnUnreadableSelectionAlone() = runBlocking {
+        PreferenceDataStoreFactory.create(scope = scope) { File(tmp.root, "bad.preferences_pb") }.let { store ->
+            store.edit { it[stringPreferencesKey("ss.kiosk.setup")] = "not a selection" }
+            KioskPrefs(store).updateSetupSelection { it.copy(scanStatus = "loaded") }
+            assertEquals("not a selection", store.data.first()[stringPreferencesKey("ss.kiosk.setup")])
+        }
+    }
+
     /** Same stored shape as the web kiosk's setupClear.ts: all three fields, even at their defaults. */
     @Test fun setupClearIsStoredWithAllThreeFields() = runBlocking {
         prefs.applySetupClear("x1")

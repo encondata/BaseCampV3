@@ -89,7 +89,7 @@ fun KioskApp() {
                     composable(Routes.TROUBLESHOOTING_TOPIC, arguments = listOf(navArgument("topicId") { type = NavType.StringType })) { entry ->
                         StationIdleReturn(nav) { KioskShell(nav, scroll = false) { TroubleshootingTopicScreen(nav, entry.arguments?.getString("topicId")) } }
                     }
-                    gated(nav, Routes.SCAN, FeatureId.SCAN) { ScanScreen(nav) }
+                    gated(nav, Routes.SCAN, FeatureId.SCAN, scanTypePicker = true) { ScanScreen(nav) }
                     gated(nav, Routes.ENROLL, FeatureId.ENROLL) { EnrollScreen(nav) }
                     // The time clock owns the whole screen (no kiosk top bar or footer), spec section 5.
                     gated(nav, Routes.TIMECLOCK, FeatureId.TIMECLOCK, shell = false) { TimeclockScreen(nav) }
@@ -196,7 +196,8 @@ internal fun SetupClearedRedirect(nav: NavHostController, cleared: Flow<String>)
 /** KioskGuard + SetupGate + KioskShell around a feature screen; [shell] false for a full-screen one. */
 private fun androidx.navigation.NavGraphBuilder.gated(
     nav: NavHostController, route: String, id: FeatureId, shell: Boolean = true, stationBlocked: Boolean = true,
+    scanTypePicker: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    composable(route) { KioskGuard(nav) { SetupGate(feature(id), nav, stationBlocked) { if (shell) KioskShell(nav) { content() } else content() } } }
+    composable(route) { KioskGuard(nav) { SetupGate(feature(id), nav, stationBlocked) { if (shell) KioskShell(nav, scanTypePicker = scanTypePicker) { content() } else content() } } }
 }

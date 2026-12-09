@@ -8,14 +8,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
@@ -39,6 +44,7 @@ import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.waitUntilIdlingMain
 import com.serversherpa.kiosk.ui.theme.KioskTheme
 import com.serversherpa.kiosk.core.scan.displayRfid
+import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -194,6 +200,30 @@ class ScanScreenTest {
         reader.setScanner(SledScannerState.Ready)
         compose.waitUntilIdlingMain { compose.onAllNodesWithText(SledWords.SCANNER_STARTING).fetchSemanticsNodes().isEmpty() }
         assertEquals(before, control.fetchSemanticsNode().positionInRoot.y, 0.5f)
+    }
+
+    /** While the shell's Scan type dialog is open the scan box leaves focus alone; once it closes, the box takes focus back. */
+    @Test fun theScanBoxStopsReclaimingFocusWhileTheScanTypeDialogIsOpen() {
+        val c = testContainer()
+        runBlocking {
+            c.db.assets().insertAll(listOf(KioskAssetRow("a1", "A-1", "Rack", serial_number = "SN1", make_model = "Dell").toEntity()))
+            c.prefs.setSetupSelection(KioskSetupSelection("i1", "Move", "s1", "Site", "source", "pre_stage", "Pre-stage"))
+        }
+        val open = mutableStateOf(true)
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c, LocalScanTypePickerOpen provides open.value) {
+                KioskTheme { Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) { ScanScreen(rememberNavController()) } }
+            }
+        }
+        compose.waitUntilIdlingMain { compose.onAllNodes(hasTestTag("scan-input") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        // Well past the box's own 50 ms wait before it asks for focus.
+        compose.mainClock.advanceTimeBy(500)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        compose.waitForIdle()
+        compose.onNodeWithTag("scan-input").assertIsNotFocused()
+
+        open.value = false
+        compose.waitUntilIdlingMain { compose.onAllNodes(hasTestTag("scan-input") and isFocused()).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun theSledControlsShowWhileTheSledIsConnected() {
