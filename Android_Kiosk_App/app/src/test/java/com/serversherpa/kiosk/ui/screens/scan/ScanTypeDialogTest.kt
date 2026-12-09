@@ -1,8 +1,10 @@
 package com.serversherpa.kiosk.ui.screens.scan
 
 import android.os.Looper
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +17,7 @@ import com.serversherpa.kiosk.AppContainer
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.NativeFontsSettled
 import com.serversherpa.kiosk.core.ApiError
+import com.serversherpa.kiosk.core.model.KioskSetupIn
 import com.serversherpa.kiosk.core.model.KioskSetupResult
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.core.model.SetupOptionScanType
@@ -22,6 +25,7 @@ import com.serversherpa.kiosk.core.model.SetupOptions
 import com.serversherpa.kiosk.data.FakeKioskApi
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.theme.KioskTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -33,6 +37,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w360dp-h640dp")
@@ -98,6 +103,44 @@ class ScanTypeDialogTest {
         compose.onNodeWithTag("scan-type-row-loaded").performClick()
         waitForText("Couldn't change the scan type (bad_site). Try again.")
         assertEquals(0, dismissed)
+    }
+
+    /** While a save is out, its row reads "Saving…" and nothing else answers: not Cancel, not
+     *  another row, not Back. The dialog closes once the save lands. */
+    @Test fun whileSavingTheRowSaysSavingAndNothingElseResponds() {
+        val gate = CompletableDeferred<KioskSetupResult>()
+        val bodies = ArrayList<KioskSetupIn>()
+        val api = object : FakeKioskApi() {
+            override suspend fun submitSetup(body: KioskSetupIn) = run { bodies += body; gate.await() }
+        }.apply { setupOptionsResult = { types } }
+        host(api)
+        waitForText("Loaded")
+        compose.onNodeWithTag("scan-type-row-loaded").performClick()
+        compose.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodes(hasTestTag("scan-type-row-loaded") and hasText("Saving…", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Cancel").assertIsNotEnabled()
+        compose.onNodeWithTag("scan-type-row-pre_stage").assertIsNotEnabled()
+        // The system Back, as the dialog's window gets it.
+        compose.runOnUiThread { (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(0, dismissed)
+        compose.onNodeWithText("Scan type").assertIsDisplayed()
+        assertEquals(1, bodies.size)
+        gate.complete(loadedResult)
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); dismissed == 1 }
+    }
+
+    /** A failed save on a row low in a long list: the reason shows in view, not above the scrolled list. */
+    @Test @Config(qualifiers = "w320dp-h533dp")
+    fun aSaveErrorOnALowRowIsScrolledIntoView() {
+        val twelve = SetupOptions(scan_types = (1..12).map { SetupOptionScanType("t$it", "Type $it", "#abc") })
+        host(FakeKioskApi().apply { setupOptionsResult = { twelve }; submitSetupResult = { throw ApiError(400, "bad_site") } })
+        waitForText("Type 12")
+        compose.onNodeWithTag("scan-type-row-t12").performScrollTo().performClick()
+        waitForText("Couldn't change the scan type (bad_site). Try again.")
+        compose.onNodeWithText("Couldn't change the scan type (bad_site). Try again.").assertIsDisplayed()
     }
 
     @Test fun aLoadFailureShowsRetry() {

@@ -63,25 +63,28 @@ fun ScanTypeDialog(onDismiss: () -> Unit) {
         // Cancel lives outside the scrolling list, so it never scrolls out of view.
         confirmButton = { TextButton(onClick = onDismiss, enabled = ui.saving == null) { Text("Cancel") } },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).testTag("scan-type-list")) {
+            Column {
+                // Above the scrolling list, so a failed tap on a low row still shows why.
                 ui.saveError?.let { KioskToast("Couldn't change the scan type ($it). Try again.", error = true) }
-                val options = ui.options
-                if (options == null && !ui.loadError) {
-                    Text("Loading scan types…", color = c.textMute)
-                } else if (ui.loadError) {
-                    KioskToast("Couldn't load the scan types.", error = true)
-                    MiniButton("Retry", { vm.load() })
-                } else for (o in options.orEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable(enabled = ui.saving == null) { if (o.key == ui.current) onDismiss() else vm.pick(o.key) }
-                            .testTag("scan-type-row-${o.key}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(Modifier.size(14.dp).background(parseCssColor(o.color), CircleShape))
-                        Text(if (ui.saving == o.key) "Saving…" else o.label, Modifier.weight(1f))
-                        if (o.key == ui.current) Text("✓", color = c.accent)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).testTag("scan-type-list")) {
+                    val options = ui.options
+                    if (options == null && !ui.loadError) {
+                        Text("Loading scan types…", color = c.textMute)
+                    } else if (ui.loadError) {
+                        KioskToast("Couldn't load the scan types.", error = true)
+                        MiniButton("Retry", { vm.load() })
+                    } else for (o in options.orEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .clickable(enabled = ui.saving == null) { if (o.key == ui.current) onDismiss() else vm.pick(o.key) }
+                                .testTag("scan-type-row-${o.key}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(Modifier.size(14.dp).background(parseCssColor(o.color), CircleShape))
+                            Text(if (ui.saving == o.key) "Saving…" else o.label, Modifier.weight(1f))
+                            if (o.key == ui.current) Text("✓", color = c.accent)
+                        }
                     }
                 }
             }
