@@ -8,9 +8,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
@@ -18,11 +18,12 @@ import androidx.navigation.compose.rememberNavController
 import com.serversherpa.kiosk.LocalAppContainer
 import com.serversherpa.kiosk.NativeFontsSettled
 import com.serversherpa.kiosk.core.model.KioskMove
+import com.serversherpa.kiosk.core.model.KioskSetupResult
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
-import com.serversherpa.kiosk.data.auth.AuthState
 import com.serversherpa.kiosk.core.model.SetupOptionScanType
 import com.serversherpa.kiosk.core.model.SetupOptions
 import com.serversherpa.kiosk.data.FakeKioskApi
+import com.serversherpa.kiosk.data.auth.AuthState
 import com.serversherpa.kiosk.data.fakeSession
 import com.serversherpa.kiosk.testContainer
 import com.serversherpa.kiosk.ui.theme.KioskTheme
@@ -96,6 +97,32 @@ class KioskShellTest {
         compose.onNodeWithText("Scan type").assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
         compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodesWithText("Scan type").fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** The picker's state outlives one opening: after a change, the next tap still opens the dialog and it stays. */
+    @Test fun aSecondChangeOpensTheDialogAgain() {
+        val api = FakeKioskApi().apply {
+            setupOptionsResult = { SetupOptions(scan_types = listOf(SetupOptionScanType("pre_stage", "Pre-stage", "#abc"), SetupOptionScanType("loaded", "Loaded", "#0a0"))) }
+            submitSetupResult = { KioskSetupResult("d", "i", "Move A", "s", "Dock 4", "source", "loaded", "Loaded") }
+        }
+        val c = testContainer(api = api)
+        runBlocking { c.prefs.setSetupSelection(KioskSetupSelection("i", "Move A", "s", "Dock 4", "source", "pre_stage", "Pre-stage")) }
+        compose.setContent {
+            CompositionLocalProvider(LocalAppContainer provides c) {
+                KioskTheme { KioskShell(rememberNavController(), scanTypePicker = true) { Text("page body") } }
+            }
+        }
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodes(hasText("Pre-stage ▾")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("foot-scan").performClick()
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodes(hasTestTag("scan-type-row-loaded")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("scan-type-row-loaded").performClick()
+        compose.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodes(hasText("Loaded ▾")).fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Scan type").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithTag("foot-scan").performClick()
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); compose.onAllNodes(hasTestTag("scan-type-row-pre_stage")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Scan type").assertIsDisplayed()
     }
 
     @Test fun aTimeClockStationHasNoScanItemToTap() {

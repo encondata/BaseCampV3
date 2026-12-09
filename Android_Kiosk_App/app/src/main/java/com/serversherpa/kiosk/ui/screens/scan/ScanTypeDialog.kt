@@ -21,6 +21,10 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -31,6 +35,7 @@ import com.serversherpa.kiosk.ui.components.MiniButton
 import com.serversherpa.kiosk.ui.components.kioskViewModel
 import com.serversherpa.kiosk.ui.screens.setup.parseCssColor
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
+import kotlinx.coroutines.flow.first
 
 /** True while the shell's scan type dialog is open; the Scanning page's scan box stops reclaiming focus. */
 val LocalScanTypePickerOpen: ProvidableCompositionLocal<Boolean> = compositionLocalOf { false }
@@ -40,10 +45,18 @@ val LocalScanTypePickerOpen: ProvidableCompositionLocal<Boolean> = compositionLo
 fun ScanTypeDialog(onDismiss: () -> Unit) {
     val container = LocalAppContainer.current
     val vm = kioskViewModel { ScanTypePickerViewModel(container.api, container.prefs, container.identity) }
-    val ui by vm.state.collectAsState()
     val c = LocalKioskColors.current
-    LaunchedEffect(Unit) { vm.open() }
-    LaunchedEffect(ui.saved) { if (ui.saved) onDismiss() }
+    val dismiss by rememberUpdatedState(onDismiss)
+    // The ViewModel outlives the dialog, so until this opening's open() has run its state is the
+    // last opening's (a landed save, an old list or error): none of it is drawn or acted on.
+    var opened by remember { mutableStateOf(false) }
+    val ui = if (opened) vm.state.collectAsState().value else ScanTypePickerUi()
+    LaunchedEffect(Unit) {
+        vm.open()
+        opened = true
+        vm.state.first { it.saved }
+        dismiss()
+    }
     AlertDialog(
         onDismissRequest = { if (ui.saving == null) onDismiss() },
         title = { Text("Scan type") },
