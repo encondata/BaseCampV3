@@ -114,7 +114,7 @@ class ScanTypeDialogTest {
      *  another row, not Back. The dialog closes once the save lands. */
     @Test fun whileSavingTheRowSaysSavingAndNothingElseResponds() {
         val gate = CompletableDeferred<KioskSetupResult>()
-        val bodies = ArrayList<KioskSetupIn>()
+        val bodies = java.util.Collections.synchronizedList(ArrayList<KioskSetupIn>())
         val api = object : FakeKioskApi() {
             override suspend fun submitSetup(body: KioskSetupIn) = run { bodies += body; gate.await() }
         }.apply { setupOptionsResult = { types } }
@@ -132,6 +132,8 @@ class ScanTypeDialogTest {
         compose.waitForIdle()
         assertEquals(0, dismissed)
         compose.onNodeWithText("Scan type").assertIsDisplayed()
+        // The row says "Saving…" one DataStore read before the call goes out: wait for the call.
+        compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); bodies.size == 1 }
         assertEquals(1, bodies.size)
         gate.complete(loadedResult)
         compose.waitUntil(5_000) { shadowOf(Looper.getMainLooper()).idle(); dismissed == 1 }
