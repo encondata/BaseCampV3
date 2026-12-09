@@ -3,6 +3,10 @@ package com.serversherpa.kiosk.ui.screens.scan
 import android.os.Looper
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -73,6 +77,7 @@ class ScanTypeDialogTest {
         compose.waitUntil(5_000) {
             compose.onAllNodes(hasText("✓", substring = true) and hasTestTag("scan-type-row-pre_stage")).fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithTag("scan-type-row-loaded").assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
     }
 
     @Test fun tappingTheCurrentTypeClosesWithNoCall() {
