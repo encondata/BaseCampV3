@@ -10,6 +10,7 @@ import com.serversherpa.kiosk.data.identity.Identity
 import com.serversherpa.kiosk.data.prefs.KioskPrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,8 @@ class ScanTypePickerViewModel(
     private val scope = scopeOverride ?: viewModelScope
     private val _state = MutableStateFlow(ScanTypePickerUi())
     val state: StateFlow<ScanTypePickerUi> = _state
+    /** The load in flight: a newer load supersedes it, so a late answer never lands over the newer list. */
+    private var loadJob: Job? = null
 
     fun open() {
         _state.value = ScanTypePickerUi()
@@ -53,11 +56,12 @@ class ScanTypePickerViewModel(
     }
 
     fun load() {
+        loadJob?.cancel()
         _state.update { it.copy(options = null, loadError = false) }
-        scope.launch {
+        loadJob = scope.launch {
             try {
                 val options = api.setupOptions().scan_types
-                _state.update { it.copy(options = options) }
+                _state.update { it.copy(options = options, loadError = false) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _state.update { it.copy(loadError = true) }
@@ -78,13 +82,13 @@ class ScanTypePickerViewModel(
                 // Held open once the server has the new type, so the phone never disagrees with it.
                 withContext(NonCancellable) {
                     val r = api.submitSetup(KioskSetupIn(identity.get().serial, initiativeId, siteId, key))
-                    val now = prefs.setupSelection.first()
-                    if (now != null) {
-                        prefs.setSetupSelection(now.copy(
+                    // One read-and-write: a setup cleared meanwhile stays cleared.
+                    prefs.updateSetupSelection { now ->
+                        now.copy(
                             initiativeId = r.initiative_id, initiativeName = r.initiative_name,
                             siteId = r.site_id, siteName = r.site_name, siteRole = r.site_role,
                             scanStatus = r.scan_status, scanLabel = r.scan_status_label,
-                        ))
+                        )
                     }
                 }
                 _state.update { it.copy(saving = null, saved = true) }

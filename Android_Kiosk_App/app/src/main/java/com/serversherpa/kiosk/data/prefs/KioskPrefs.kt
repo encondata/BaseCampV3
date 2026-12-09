@@ -130,11 +130,21 @@ class KioskPrefs(private val store: DataStore<Preferences>) {
         }
     }
 
-    val setupSelection: Flow<KioskSetupSelection?> = store.data.map { p ->
-        p[Keys.setupSelection]?.let { raw -> try { json.decodeFromString<KioskSetupSelection>(raw) } catch (e: Exception) { null } }
-    }
+    private fun decodeSetupSelection(raw: String?): KioskSetupSelection? =
+        raw?.let { try { json.decodeFromString<KioskSetupSelection>(it) } catch (e: Exception) { null } }
+
+    val setupSelection: Flow<KioskSetupSelection?> = store.data.map { decodeSetupSelection(it[Keys.setupSelection]) }
     suspend fun setSetupSelection(selection: KioskSetupSelection?) {
         store.edit { if (selection == null) it.remove(Keys.setupSelection) else it[Keys.setupSelection] = json.encodeToString(KioskSetupSelection.serializer(), selection) }
+    }
+
+    /** Reads and writes the saved selection in one edit, so a Clear Setup landing meanwhile is
+     *  never written back: with no selection saved (or none readable) nothing is written. */
+    suspend fun updateSetupSelection(transform: (KioskSetupSelection) -> KioskSetupSelection) {
+        store.edit { p ->
+            val cur = decodeSetupSelection(p[Keys.setupSelection]) ?: return@edit
+            p[Keys.setupSelection] = json.encodeToString(KioskSetupSelection.serializer(), transform(cur))
+        }
     }
 
     val appearance: Flow<Appearance> = store.data.map { parseAppearance(it[Keys.appearance]) }

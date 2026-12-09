@@ -1,6 +1,8 @@
 package com.serversherpa.kiosk.ui.screens.scan
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.model.KioskSetupIn
 import com.serversherpa.kiosk.core.model.KioskSetupResult
@@ -17,7 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -55,6 +59,24 @@ class ScanTypePickerViewModelTest {
         val bodies = ArrayList<KioskSetupIn>()
         init { setupOptionsResult = { types } }
         override suspend fun submitSetup(body: KioskSetupIn) = run { bodies += body; gate.await() }
+    }
+
+    /** A fake whose setupOptions() waits on a gate of its own per call, kept in call order. */
+    private class GatedOptionsApi : FakeKioskApi() {
+        val loads = ArrayList<CompletableDeferred<SetupOptions>>()
+        override suspend fun setupOptions(): SetupOptions = CompletableDeferred<SetupOptions>().also { loads += it }.await()
+    }
+
+    /** A store where, once armed, a Clear Setup lands at the worst moment of the next access:
+     *  just after a read has handed back its snapshot, or just before an edit reads. */
+    private class ClearOnNextAccess(private val inner: DataStore<Preferences>) : DataStore<Preferences> {
+        var armed = false
+        private suspend fun clearIfArmed() { if (armed) { armed = false; KioskPrefs(inner).clearSetup() } }
+        override val data: Flow<Preferences> = inner.data.onEach { clearIfArmed() }
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            clearIfArmed()
+            return inner.updateData(transform)
+        }
     }
 
     @Test fun openLoadsTheTypesAndMarksTheCurrentOne() = runTest {
@@ -150,6 +172,36 @@ class ScanTypePickerViewModelTest {
         prefs.setSetupSelection(null)
         gate.complete(loadedResult); settle()
         assertNull(prefs.setupSelection.first())
+    }
+
+    /** The server answered, then a Clear Setup lands before the phone writes: the cleared setup stays cleared. */
+    @Test fun aClearLandingBetweenTheReadAndTheWriteIsNotWrittenBack() = runTest {
+        val gate = CompletableDeferred<KioskSetupResult>()
+        val api = GatedApi(gate, types)
+        val store = ClearOnNextAccess(PreferenceDataStoreFactory.create(scope = backgroundScope) { File(tmp.root, "s.preferences_pb") })
+        val prefs = KioskPrefs(store); prefs.setSetupSelection(seeded)
+        val vm = ScanTypePickerViewModel(api, prefs, Identity(prefs), backgroundScope)
+        vm.open(); settle()
+        vm.pick("loaded"); settle()
+        assertEquals(1, api.bodies.size)
+        store.armed = true
+        gate.complete(loadedResult); settle(); settle()
+        assertFalse(store.armed)
+        assertNull(prefs.setupSelection.first())
+    }
+
+    /** Open on a slow link, close, open again: the first load failing late never covers the second's list. */
+    @Test fun aLaterLoadWinsOverAnEarlierFailingOne() = runTest {
+        val api = GatedOptionsApi()
+        val prefs = newPrefs(); prefs.setSetupSelection(seeded)
+        val vm = ScanTypePickerViewModel(api, prefs, Identity(prefs), backgroundScope)
+        vm.open(); settle()
+        vm.open(); settle()
+        assertEquals(2, api.loads.size)
+        api.loads[1].complete(types); settle()
+        api.loads[0].completeExceptionally(ApiError(500, "unknown_error")); settle()
+        assertEquals(listOf("pre_stage", "loaded"), vm.state.value.options?.map { it.key })
+        assertFalse(vm.state.value.loadError)
     }
 
     @Test fun openStartsCleanAfterAFailure() = runTest {
