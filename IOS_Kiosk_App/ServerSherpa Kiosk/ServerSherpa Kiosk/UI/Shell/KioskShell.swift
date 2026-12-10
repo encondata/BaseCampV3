@@ -13,22 +13,30 @@ struct FooterItem: Equatable {
     var status: FooterStatus? = nil
     var detail: String? = nil
     var accent = false
+    /// The Scanning page's Scan item: a button that opens the Scan type card.
+    var opensScanTypes = false
 }
 
 /// kiosk/src/layout/KioskShell.tsx's footer: Mode · Version · Move · Site · Scan · Data Sync · Dev mode.
 @MainActor func footerItems(selection: KioskSetupSelection?, sync: SyncStatus, devMode: Bool, version: String,
-                 kioskMove: KioskMove? = nil) -> [FooterItem] {
+                 kioskMove: KioskMove? = nil, scanPicker: Bool = false) -> [FooterItem] {
     var items = [FooterItem(label: "Mode", value: "iOS"), FooterItem(label: "Version", value: version)]
     if let move = selection?.initiativeName ?? kioskMove?.name { items.append(FooterItem(label: "Move", value: move)) }
     if let selection {
         items.append(FooterItem(label: "Site", value: selection.siteName))
         // a Time Clock station has no scan type ("No move" / "No site" are its names)
-        if !selection.scanLabel.isEmpty { items.append(FooterItem(label: "Scan", value: selection.scanLabel)) }
+        if !selection.scanLabel.isEmpty {
+            items.append(FooterItem(label: "Scan", value: scanPicker ? selection.scanLabel + " ▾" : selection.scanLabel,
+                                    opensScanTypes: scanPicker))
+        }
     }
     items.append(FooterItem(label: "Data Sync", status: sync.phase == .done ? .good : .bad, detail: syncDetail(sync)))
     if devMode { items.append(FooterItem(label: "Dev mode", value: "On", accent: true)) }
     return items
 }
+
+/// The Scan type card is offered only while the Scanning page is on top.
+func scanTypePickerAvailable(path: [Route]) -> Bool { path.last == .scan }
 
 @MainActor private func syncDetail(_ sync: SyncStatus) -> String {
     if sync.phase == .running { return "Downloading move data…" }
@@ -278,6 +286,8 @@ struct KioskShell<Content: View>: View {
 /// The footer's one mono line.
 struct ShellFooterLine: View {
     let items: [FooterItem]
+    /// Tapping an item with opensScanTypes. nil draws every item as text.
+    var onScanTypes: (() -> Void)? = nil
     @Environment(\.kioskPalette) private var palette
 
     var body: some View {
@@ -297,11 +307,20 @@ struct ShellFooterLine: View {
                 .foregroundStyle(status == .good ? ChipTone.green.text : ChipTone.red.text)
                 .contextMenu { if let detail = item.detail { Text(detail) } }
                 .accessibilityValue(item.detail ?? "")
+        } else if item.opensScanTypes, let onScanTypes {
+            Button(action: onScanTypes) { valuePair(item) }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle().inset(by: -10))
+                .accessibilityIdentifier("foot-scan")
         } else {
-            HStack(spacing: 4) {
-                Text(item.label.uppercased()).foregroundStyle(palette.textMute)
-                Text(item.value ?? "").foregroundStyle(item.accent ? palette.accent : palette.text)
-            }
+            valuePair(item)
+        }
+    }
+
+    private func valuePair(_ item: FooterItem) -> some View {
+        HStack(spacing: 4) {
+            Text(item.label.uppercased()).foregroundStyle(palette.textMute)
+            Text(item.value ?? "").foregroundStyle(item.accent ? palette.accent : palette.text)
         }
     }
 }
