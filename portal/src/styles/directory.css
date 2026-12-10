@@ -755,6 +755,15 @@
   .detail-grid { grid-template-columns: 1fr; }
   .dir-search { margin-left: 0; width: 100%; }
   .dir-search input { width: 100%; }
+  /* ToolList (/bulk, /dev) lets its description wrap at desktop widths;
+     in a third of a phone card it clips to one line like every other
+     list's prose (the full text stays on the cell's title). */
+  .tool-list .cell .tool-desc {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .dir-avatar { position: relative; overflow: hidden; }
