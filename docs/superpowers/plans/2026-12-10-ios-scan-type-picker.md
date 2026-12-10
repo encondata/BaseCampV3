@@ -105,7 +105,7 @@
   ```
   - `setupOptions()` awaits `setupOptionsGate` after `record`, before answering.
   - `submitSetup(_:)` awaits `submitSetupGate` after recording, before answering.
-  - The existing `submitSetupBodies` (or whatever it currently exposes for `_submitSetupBodies`) is how a test reads the sent body.
+  - The existing `submitSetupBodies: [KioskSetupIn]` is how a test reads the sent body.
 
 - [ ] **Step 1: Write the failing tests** in `ScanTypePickerModelTests.swift`:
   - The suite is `@MainActor struct ScanTypePickerModelTests`. Its fixtures are built the way `KioskSetupViewModelTests` builds them:
