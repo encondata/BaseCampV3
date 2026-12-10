@@ -12,6 +12,10 @@
 #   KIOSK_DIR              install folder (default /opt/serversherpa-kiosk)
 #   KIOSK_INSTALLER_REF    git ref install.sh is fetched from (default main)
 #
+# install.sh comes from the install folder when this script runs from one
+# (the Set up kiosk runner), else from the Devices server that served this
+# script as kiosk-setup.sh (KIOSK_SERVED_BASE below), else from GitHub.
+#
 # Testing hooks (not for normal use):
 #   KIOSK_SETUP_ENGINE     use this install.sh instead of downloading one
 #   KIOSK_VAR_LIB          replaces /var/lib in the data folder paths
@@ -232,6 +236,49 @@ safe_ref() {
 INSTALLER_REF=$(safe_ref "${KIOSK_INSTALLER_REF:-main}")
 BASE_URL="https://raw.githubusercontent.com/encondata/BaseCampV3/$INSTALLER_REF/kiosk_laptop/installer"
 
+# The Devices server fills these in when it serves this script as
+# kiosk-setup.sh: the address it serves the installer files from, and the
+# environment it belongs to. Empty in a checkout, on GitHub and in the image.
+KIOSK_SERVED_BASE=''   # filled in by the Devices server
+KIOSK_SERVED_ENV=''    # filled in by the Devices server
+
+# installer_base_ok URL: 0 when URL starts with https:// or http:// and has
+# no quotes, spaces or control characters (install.sh checks the same).
+installer_base_ok() {
+  case "$1" in https://*|http://*) ;; *) return 1 ;; esac
+  case "$1" in *[\"\'\ ]*|*[[:cntrl:]]*) return 1 ;; esac
+  return 0
+}
+
+# installer_source_init: set INSTALLER_BASE (the served base when it is a
+# sound URL, else nothing) and ENGINE_URL, where install.sh is downloaded from.
+installer_source_init() {
+  INSTALLER_BASE=''
+  if [ -n "$KIOSK_SERVED_BASE" ]; then
+    if installer_base_ok "$KIOSK_SERVED_BASE"; then
+      INSTALLER_BASE="${KIOSK_SERVED_BASE%/}"
+    else
+      printf 'Ignoring the served installer address (it must start with https:// or http:// and have no quotes, spaces or control characters); downloading from GitHub instead.\n' >&2
+    fi
+  fi
+  ENGINE_URL="${INSTALLER_BASE:-$BASE_URL}/install.sh"
+}
+installer_source_init
+
+# served_env: KIOSK_SERVED_ENV when it is prod, rc, dev or edge, else nothing.
+served_env() {
+  case "$KIOSK_SERVED_ENV" in prod|rc|dev|edge) printf '%s' "$KIOSK_SERVED_ENV" ;; esac
+}
+
+# LOCAL_ENGINE: the install.sh beside this script when it runs from a file
+# (the Set up kiosk runner runs $KIOSK_DIR/setup.sh), else nothing. Piped
+# (wget -qO- … | bash), bash has no source file; with bash <(…) it is a pipe.
+LOCAL_ENGINE=''
+SETUP_SRC="${BASH_SOURCE[0]:-}"
+if [ -n "$SETUP_SRC" ] && [ -f "$SETUP_SRC" ] && [ -f "$(dirname "$SETUP_SRC")/install.sh" ]; then
+  LOCAL_ENGINE="$(cd "$(dirname "$SETUP_SRC")" && pwd)/install.sh"
+fi
+
 is_root() { [ "$(id -u)" -eq 0 ]; }
 
 # as_root CMD...: run directly when root, else through sudo without prompting.
@@ -386,13 +433,15 @@ check_tools() {
   fi
 }
 
-# fetch_engine: make ENGINE a readable install.sh, downloading it from
-# $BASE_URL when no engine was given.
+# fetch_engine: make ENGINE a readable install.sh: the KIOSK_SETUP_ENGINE
+# hook, else the install folder's (LOCAL_ENGINE), else one downloaded from
+# ENGINE_URL (the Devices server, or GitHub).
 fetch_engine() {
   local tmp
+  [ -n "$ENGINE" ] || ENGINE="$LOCAL_ENGINE"
   if [ -n "$ENGINE" ]; then [ -f "$ENGINE" ] && [ -r "$ENGINE" ]; return $?; fi
   tmp=$(mktemp "${TMPDIR:-/tmp}/serversherpa-install.XXXXXX") || return 1
-  if download "$BASE_URL/install.sh" "$tmp" >/dev/null 2>&1 \
+  if download "$ENGINE_URL" "$tmp" >/dev/null 2>&1 \
      && [ "$(head -n 1 "$tmp")" = '#!/usr/bin/env bash' ] && bash -n "$tmp" 2>/dev/null; then
     chmod 644 "$tmp"
     ENGINE="$tmp"
@@ -407,6 +456,8 @@ engine_env() {
   ENGINE_ENV=(KIOSK_NONINTERACTIVE=1 "KIOSK_DIR=$KIOSK_DIR" "KIOSK_INSTALLER_REF=$INSTALLER_REF")
   [ -z "$ENGINE_DATA_DIR" ] || ENGINE_ENV+=("KIOSK_DATA_DIR=$ENGINE_DATA_DIR")
   [ -z "${KIOSK_TEMPLATE_DIR:-}" ] || ENGINE_ENV+=("KIOSK_TEMPLATE_DIR=$KIOSK_TEMPLATE_DIR")
+  # install.sh downloads what the kiosk image lacks from the same place.
+  [ -z "$INSTALLER_BASE" ] || ENGINE_ENV+=("KIOSK_INSTALLER_BASE=$INSTALLER_BASE")
 }
 
 # engine_checks: fill the engine-backed rows from install.sh --step check.
@@ -415,7 +466,7 @@ engine_checks() {
   for id in $ENGINE_ROWS; do row_set "$id" -- "Not checked"; done
   [ "$(row_state admin)" != fix ] && [ "$(row_state internet)" != fix ] || return 0
   if ! fetch_engine; then
-    row_set internet fix "Couldn't download the installer from $BASE_URL/install.sh."
+    row_set internet fix "Couldn't download the installer from $ENGINE_URL."
     return 0
   fi
   engine_env
@@ -691,7 +742,8 @@ checklist_screen() {
 # pick_env: set CHOSEN_ENV (CURRENT_ENV is set by the caller). 1 = quit.
 pick_env() {
   local cur="${CURRENT_ENV:-none}" def env desc note items
-  def=$cur; [ "$def" != none ] || def=prod
+  # A new laptop starts on the environment the Devices server belongs to.
+  def=$cur; [ "$def" != none ] || def=$(served_env); [ -n "$def" ] || def=prod
   # --env highlights that choice (custom only where it is offered).
   case "$OPT_ENV" in
     prod|rc|dev|edge) def=$OPT_ENV ;;
@@ -1100,8 +1152,8 @@ cleanup() {
     KEEPALIVE_PID=''
   fi
   [ -z "$STEP_LOG_DIR" ] || rm -rf "$STEP_LOG_DIR"
-  # An install.sh that fetch_engine downloaded (not one given with the hook).
-  [ -z "$ENGINE" ] || [ "$ENGINE" = "${KIOSK_SETUP_ENGINE:-}" ] || rm -f "$ENGINE"
+  # An install.sh that fetch_engine downloaded (not the hook's or the install folder's).
+  [ -z "$ENGINE" ] || [ "$ENGINE" = "${KIOSK_SETUP_ENGINE:-}" ] || [ "$ENGINE" = "$LOCAL_ENGINE" ] || rm -f "$ENGINE"
 }
 
 # engine_pgid: the running install.sh step's process group id, or nothing.
