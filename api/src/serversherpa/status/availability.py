@@ -4,11 +4,12 @@ Each asset status carries a setting per surface: "yes", "no", or "dev"
 (offered to developers only). This module is the one place that rule lives.
 """
 
+import uuid
 from typing import Literal
 
 from sqlalchemy import select
 
-from serversherpa.db.models import StatusValue
+from serversherpa.db.models import PersonRole, StatusValue
 from serversherpa.db.ordering import natural
 
 Surface = Literal["portal", "kiosk_web", "kiosk_app", "any"]
@@ -24,6 +25,16 @@ _SUB_TYPE_SURFACE: dict[str, Surface] = {
 
 def is_developer(actor) -> bool:
     return actor is not None and "developer" in actor.roles
+
+
+async def person_is_developer(db, person_id: uuid.UUID | None) -> bool:
+    """Whether the person holds a current "developer" role, for work that has no request
+    actor (a report run is judged by the person who asked for it). None is not a developer."""
+    if person_id is None:
+        return False
+    return await db.scalar(select(PersonRole.id).where(
+        PersonRole.person_id == person_id, PersonRole.role == "developer",
+        PersonRole.revoked_at.is_(None)).limit(1)) is not None
 
 
 def effective_availability(row: StatusValue) -> dict[str, str]:

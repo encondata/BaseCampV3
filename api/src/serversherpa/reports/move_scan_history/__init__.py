@@ -8,15 +8,15 @@ docs/superpowers/specs/2026-09-11-move-scan-history-design.md.
 import re
 from datetime import UTC, datetime
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.db.models import PersonRole, ReportDefinition, ReportRun
+from serversherpa.db.models import ReportDefinition, ReportRun
 from serversherpa.reports.move_report.gather import InitiativeUnavailable
 from serversherpa.reports.move_scan_history.gather import columns_for, gather
 from serversherpa.reports.move_scan_history.pdf import render_html, render_pdf
 from serversherpa.reports.move_scan_history.xlsx import XLSX_MIME, build_workbook
 from serversherpa.reports.registry import OptionsError, ReportResult
+from serversherpa.status.availability import person_is_developer
 # DEFAULT_TIMEZONE/report_timezone used to live here (this was the first
 # caller) — moved to services/timezone.py so a non-report caller
 # (labels/generate/values.py) isn't pulling in the whole report package
@@ -96,10 +96,7 @@ async def build(db: AsyncSession, run: ReportRun) -> ReportResult:
 
     # A report runs in a worker with no request actor: whether developer-only statuses show
     # follows the person who asked for it.
-    developer = run.requested_by is not None and await db.scalar(
-        select(PersonRole.id).where(
-            PersonRole.person_id == run.requested_by, PersonRole.role == "developer",
-            PersonRole.revoked_at.is_(None)).limit(1)) is not None
+    developer = await person_is_developer(db, run.requested_by)
     data = await gather(db, run.initiative_id, developer=developer)
     columns = columns_for(data, status_columns)
     generated_at = datetime.now(UTC)

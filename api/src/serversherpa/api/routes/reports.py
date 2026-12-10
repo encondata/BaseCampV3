@@ -31,6 +31,7 @@ from serversherpa.reports.move_scan_history.gather import gather as gather_scan_
 from serversherpa.reports.registry import OptionsError, get_module
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.services.storage import presign_get
+from serversherpa.status.availability import is_developer
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -345,7 +346,7 @@ async def move_scan_history_preview(
             cond is not None and await db.scalar(
                 select(Initiative.id).where(Initiative.id == ini.id, cond)) is None):
         raise _err(404, "initiative_not_found")
-    data = await gather_scan_history(db, initiative_id)
+    data = await gather_scan_history(db, initiative_id, developer=is_developer(actor))
     return ScanHistoryPreviewOut(
         initiative=ScanHistoryPreviewInitiativeOut(
             id=data.initiative_id, name=data.name, client_name=data.client_name,

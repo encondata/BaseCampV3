@@ -660,3 +660,28 @@ async def test_learning_on_the_learning_report_and_its_runs_still_show(client, d
     seen = [r["id"] for r in (await client.get("/reports/runs", headers=headers)).json()]
     assert str(run.id) in seen
     assert (await client.get(f"/reports/runs/{run.id}", headers=headers)).status_code == 200
+
+
+async def test_scan_history_preview_dev_only_column_follows_the_viewer(client, db, seeded_user):
+    """The preview offers what the report will: an unscanned status only developers are
+    offered is a chip for a developer and absent for staff."""
+    from sqlalchemy import update
+
+    from serversherpa.db.models import StatusValue
+
+    ini, _asset = await _scan_history_initiative_with_asset(db)
+    await db.execute(update(StatusValue).where(
+        StatusValue.record_type == "asset", StatusValue.key == "e_waste")
+        .values(availability={"portal": "dev", "kiosk_web": "dev", "kiosk_app": "dev"},
+                is_active=True))
+    await db.commit()
+    url = f"/reports/move-scan-history/preview?initiative_id={ini.id}"
+
+    async def keys(hdrs):
+        resp = await client.get(url, headers=hdrs)
+        assert resp.status_code == 200, resp.text
+        return {s["key"] for s in resp.json()["statuses"]}
+
+    assert "e_waste" not in await keys(await login(client))
+    developer = await _make(db, client, "developer", "prev-dev@test.example.com")
+    assert "e_waste" in await keys(developer)

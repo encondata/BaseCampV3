@@ -125,3 +125,24 @@ async def test_migration_backfills_asset_rows(db):
     assert got["zz_bf_on"] == all_("yes")
     assert got["zz_bf_off"] == all_("no")
     assert got["zz_bf_site"] is None
+
+
+async def test_person_is_developer(db):
+    from datetime import UTC, datetime
+
+    from serversherpa.db.models import Person, PersonRole
+    from serversherpa.status.availability import person_is_developer
+
+    people = [Person(first_name="P", last_name=n) for n in ("Dev", "Revoked", "Staff")]
+    db.add_all(people)
+    await db.flush()
+    dev, revoked, staff = people
+    db.add_all([PersonRole(person_id=dev.id, role="developer"),
+                PersonRole(person_id=revoked.id, role="developer",
+                           revoked_at=datetime.now(UTC)),
+                PersonRole(person_id=staff.id, role="staff")])
+    await db.commit()
+    assert await person_is_developer(db, dev.id) is True
+    assert await person_is_developer(db, revoked.id) is False
+    assert await person_is_developer(db, staff.id) is False
+    assert await person_is_developer(db, None) is False
