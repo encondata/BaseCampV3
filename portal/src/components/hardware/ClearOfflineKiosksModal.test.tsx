@@ -10,6 +10,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { ClearOfflineKioskItem } from '../../lib/api';
+import { fullDateTime } from '../../lib/format';
 import ClearOfflineKiosksModal from './ClearOfflineKiosksModal';
 
 afterEach(cleanup);
@@ -150,7 +151,8 @@ it('shows the last-seen age with the full date and time on hover', () => {
     render(<ClearOfflineKiosksModal kiosks={ROWS} totalMatched={ROWS.length} busy={false}
                                     onConfirm={() => {}} onClose={() => {}} />);
     const age = screen.getByText('2 days');
-    expect(age.getAttribute('title')).toBe(new Date('2026-09-14T10:00:00Z').toLocaleString());
+    expect(age.getAttribute('title')).toBe(fullDateTime('2026-09-14T10:00:00Z'));
+    expect(age.getAttribute('title')).not.toMatch(/AM|PM/i);
   } finally {
     vi.useRealTimers();
   }

@@ -31,10 +31,16 @@ export function ageText(iso: string | null, nowMs: number = Date.now()): string 
   return unit(Math.floor(hours / 24), 'day');
 }
 
-/** The full local date and time ("never" when unset) — the hover for ageText
- *  and what CSV exports carry. */
+/** The full local date and time on a 24-hour clock ("10/17/2026, 13:05:09",
+ *  never AM/PM; "never" when unset) — the hover for ageText and what CSV
+ *  exports carry. */
 export function fullDateTime(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleString() : 'never';
+  return iso
+    ? new Date(iso).toLocaleString(undefined, {
+      year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    })
+    : 'never';
 }
 
 export function longDate(iso: string | null): string {

@@ -60,8 +60,23 @@ describe('ageText', () => {
 });
 
 describe('fullDateTime', () => {
-  it('is the local date and time, or never', () => {
-    expect(fullDateTime('2026-10-17T12:00:00Z')).toBe(new Date('2026-10-17T12:00:00Z').toLocaleString());
+  /** An ISO timestamp for a local wall-clock time on 2026-10-17. */
+  const at = (h: number, m: number, s: number) => new Date(2026, 9, 17, h, m, s).toISOString();
+
+  it('is the local date, then the time on a 24-hour clock', () => {
+    const iso = at(13, 5, 9);
+    const text = fullDateTime(iso);
+    expect(text).toContain(new Date(iso).toLocaleDateString());
+    expect(text).toMatch(/ 13:05:09$/);
+    expect(text).not.toMatch(/AM|PM/i);
+  });
+
+  it('keeps the leading zero in the morning and shows midnight as 00', () => {
+    expect(fullDateTime(at(7, 4, 3))).toMatch(/ 07:04:03$/);
+    expect(fullDateTime(at(0, 0, 5))).toMatch(/ 00:00:05$/);
+  });
+
+  it('is never when unset', () => {
     expect(fullDateTime(null)).toBe('never');
   });
 });
