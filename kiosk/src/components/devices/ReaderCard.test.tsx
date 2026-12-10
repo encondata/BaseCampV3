@@ -15,6 +15,8 @@ vi.mock('../../lib/api', async (importOriginal) => {
   return { ...actual, ...api };
 });
 
+import { fullDateTime } from '@portal/lib/format';
+
 import type { ReaderDevice, ReaderStatus } from '../../lib/api';
 import { clearKioskSetup, writeKioskSetup } from '../../lib/kioskSetup';
 import ReaderCard from './ReaderCard';
@@ -91,11 +93,13 @@ describe('ReaderCard', () => {
     expect(dd('Firmware')?.textContent).toBe('3.21.18');
     expect(dd('Antennas')?.textContent).toBe('2 of 4 connected (1, 2)');
     expect(dd('Last tag read')?.textContent).toBe('5 minutes ago');
-    expect(dd('Last tag read')?.getAttribute('title')).toBe(new Date('2026-10-17T14:55:00Z').toLocaleString());
+    expect(dd('Last tag read')?.getAttribute('title')).toBe(fullDateTime('2026-10-17T14:55:00Z'));
+    expect(dd('Last tag read')?.getAttribute('title')).not.toMatch(/AM|PM/i);
     expect(dd('Tags, last 24 h')?.textContent).toBe('1,284');
     expect(dd('Up for')?.textContent).toBe('6 days');
     expect(dd('Paired')?.textContent).toBe('2 hours ago');
-    expect(dd('Paired')?.getAttribute('title')).toBe(new Date('2026-10-17T13:00:00Z').toLocaleString());
+    expect(dd('Paired')?.getAttribute('title')).toBe(fullDateTime('2026-10-17T13:00:00Z'));
+    expect(dd('Paired')?.getAttribute('title')).not.toMatch(/AM|PM/i);
     expect(screen.getByRole('button', { name: 'Open RFID dashboard' })).toBeTruthy();
   });
 
