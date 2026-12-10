@@ -360,7 +360,12 @@ a.kiosk-crumb:focus-visible { opacity: 1; outline: 2px solid var(--accent); outl
 @media (max-width: 600px) { .kiosk-foot-sep { display: none; } .kiosk-foot { gap: 4px 14px; } }
 
 /* ── scan type picker ──────────────────────────────────────────── */
-.stp-card { width: min(420px, 96vw); display: flex; flex-direction: column; overflow: hidden; max-height: 88vh; }
+/* The house selector: reports.css sets .modal-card.reports-modal-card.rgm-card to
+   980px wide with a 640px floor on .reports-modal-card, so match it and reset the floor. */
+.modal-card.reports-modal-card.rgm-card.stp-card {
+  width: min(420px, 96vw); min-width: 0; max-width: 96vw;
+  display: flex; flex-direction: column; overflow: hidden; max-height: 88vh;
+}
 .stp-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1 1 auto; }
 .stp-list { overflow-y: auto; min-height: 0; border-radius: 12px; margin: 0 -8px; }
 .stp-row {

@@ -165,6 +165,8 @@ describe('ScanTypeDialog review focus', () => {
   });
 
   it('two quick taps send one save', async () => {
+    // rfid_1 current, so both Staged and Packed are real picks.
+    writeKioskSetup({ ...SETUP, scanStatus: 'rfid_1', scanLabel: 'RFID 1 - Cage Exit' });
     const d = deferred<typeof ANSWER>();
     submitKioskSetup.mockReturnValue(d.promise);
     render(<ScanTypeDialog onClose={vi.fn()} />);
