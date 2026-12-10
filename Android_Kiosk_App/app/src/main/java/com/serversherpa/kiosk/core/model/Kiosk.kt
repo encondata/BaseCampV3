@@ -38,6 +38,10 @@ data class HeartbeatResult(
     val token_expires_at: String? = null,
     /** A pending Clear Setup id from the portal; repeats every beat until acknowledged. */
     val clear_setup: String? = null,
+    /** The server's scan type for this kiosk; null when it has none, or the session doesn't sync. */
+    val scan_status: String? = null,
+    /** That scan type's label; null for a key missing from the vocabulary. */
+    val scan_status_label: String? = null,
 )
 
 @Serializable data class KioskSignOutIn(val serial: String)
