@@ -30,35 +30,37 @@ class TcFormatTest {
         assertEquals("5m", formatWorked(4.6))
     }
 
-    @Test fun formatsAClockTimeAsAShortTime() {
-        assertEquals("8:02 AM", formatClock(iso(2026, 10, 20, 8, 2), zone, us))
-        assertEquals("10:00 PM", formatClock(iso(2026, 10, 20, 22, 0), zone, us))
+    @Test fun formatsAClockTimeOnA24HourClock() {
+        assertEquals("08:02", formatClock(iso(2026, 10, 20, 8, 2), zone))
+        assertEquals("22:00", formatClock(iso(2026, 10, 20, 22, 0), zone))
+        assertEquals("00:05", formatClock(iso(2026, 10, 20, 0, 5), zone))
+        assertEquals("12:30", formatClock(iso(2026, 10, 20, 12, 30), zone))
     }
 
     @Test fun aPunchTodayIsJustItsClockTime() {
         val now = local(2026, 10, 20, 15, 0).toInstant()
         val at = iso(2026, 10, 20, 0, 5)
-        assertEquals(formatClock(at, zone, us), formatPunch(at, now, zone, us))
+        assertEquals("00:05", formatPunch(at, now, zone, us))
     }
 
     @Test fun aPunchOnThePreviousLocalDaySaysYesterday() {
         val now = local(2026, 10, 20, 6, 30).toInstant()
         val at = iso(2026, 10, 19, 22, 0)
-        assertEquals("yesterday 10:00 PM", formatPunch(at, now, zone, us))
+        assertEquals("yesterday 22:00", formatPunch(at, now, zone, us))
         // across a month boundary too
         val first = local(2026, 11, 1, 7, 0).toInstant()
         val late = iso(2026, 10, 31, 23, 15)
-        assertEquals("yesterday 11:15 PM", formatPunch(late, first, zone, us))
+        assertEquals("yesterday 23:15", formatPunch(late, first, zone, us))
     }
 
     @Test fun anOlderPunchCarriesItsShortDate() {
         val now = local(2026, 10, 20, 6, 30).toInstant()
         val at = iso(2026, 10, 18, 22, 0)
-        assertEquals("Oct 18 10:00 PM", formatPunch(at, now, zone, us))
+        assertEquals("Oct 18 22:00", formatPunch(at, now, zone, us))
     }
 
     @Test fun aBadTimestampIsShownAsIsRatherThanThrowing() {
-        assertEquals("nope", formatClock("nope", zone, us))
+        assertEquals("nope", formatClock("nope", zone))
         assertEquals("nope", formatPunch("nope", local(2026, 10, 20, 6, 30).toInstant(), zone, us))
     }
 

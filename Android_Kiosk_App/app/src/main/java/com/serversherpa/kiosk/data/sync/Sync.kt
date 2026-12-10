@@ -7,6 +7,7 @@ import com.serversherpa.kiosk.core.model.KioskAssetsSync
 import com.serversherpa.kiosk.core.model.KioskContainersSync
 import com.serversherpa.kiosk.core.model.KioskPeopleSync
 import com.serversherpa.kiosk.core.model.KioskTrucksSync
+import com.serversherpa.kiosk.core.text.KioskClock
 import com.serversherpa.kiosk.data.api.KioskApi
 import com.serversherpa.kiosk.data.api.KioskJson
 import com.serversherpa.kiosk.data.db.AssetEntity
@@ -20,7 +21,6 @@ import com.serversherpa.kiosk.data.db.toEntity
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -321,9 +321,9 @@ class Sync(
             try { KioskJson.decodeFromString(SyncMeta.serializer(), it.value) } catch (e: Exception) { null }
         }
 
-        /** "2:14 PM" — the time alone; the kiosk syncs per shift. */
-        fun formatSyncedAt(iso: String): String = try {
-            DateTimeFormatter.ofPattern("h:mm a").format(Instant.parse(iso).atZone(ZoneId.systemDefault()))
+        /** "14:14" — the time alone, on a 24-hour clock; the kiosk syncs per shift. */
+        fun formatSyncedAt(iso: String, zone: ZoneId = ZoneId.systemDefault()): String = try {
+            KioskClock.time(Instant.parse(iso), zone)
         } catch (e: Exception) { iso }
 
         private fun codeOf(e: Exception) = if (e is ApiError) e.code else "unknown_error"

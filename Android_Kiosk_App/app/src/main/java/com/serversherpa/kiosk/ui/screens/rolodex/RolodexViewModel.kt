@@ -23,6 +23,7 @@ import com.serversherpa.kiosk.core.people.searchWords
 import com.serversherpa.kiosk.core.people.sectionLetter
 import com.serversherpa.kiosk.core.people.sortKey
 import com.serversherpa.kiosk.core.people.validate
+import com.serversherpa.kiosk.core.text.KioskClock
 import com.serversherpa.kiosk.data.api.KioskApi
 import com.serversherpa.kiosk.data.api.KioskJson
 import com.serversherpa.kiosk.data.db.KioskDatabase
@@ -128,7 +129,7 @@ fun rolodexErrorText(code: String?): String = when (code) {
 /** The offline banner (spec §3.15): the time the list was loaded, with the day when it isn't today. */
 internal fun offlineBannerText(cachedAt: Instant, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String {
     val at = cachedAt.atZone(zone)
-    val time = at.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+    val time = KioskClock.time(at)
     val stamp = if (at.toLocalDate() == now.atZone(zone).toLocalDate()) time
     else at.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)) + ", " + time
     return "Offline · showing the list from $stamp. Changes need a connection."

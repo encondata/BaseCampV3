@@ -157,7 +157,7 @@ class InternetTestUiTest {
 
         awaitText("Turns off at", substring = true)
         val offAt = checkNotNull(c.internetTest.turnsOffAtMs())
-        val time = DateTimeFormatter.ofPattern("h:mm a").format(Instant.ofEpochMilli(offAt).atZone(ZoneId.systemDefault()))
+        val time = DateTimeFormatter.ofPattern("HH:mm").format(Instant.ofEpochMilli(offAt).atZone(ZoneId.systemDefault()))
         compose.onNodeWithText("Turns off at $time").assertIsDisplayed()
         compose.onNodeWithText("Internet").assertExists()
         compose.onNodeWithText("portal: sync, uploads, heartbeat").assertExists()

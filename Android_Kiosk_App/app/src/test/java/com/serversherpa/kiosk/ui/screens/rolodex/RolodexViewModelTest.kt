@@ -1256,11 +1256,11 @@ class RolodexViewModelTest {
     @Test fun theOfflineBannerNamesTheTimeAndTheDayWhenItIsntToday() {
         val zone = ZoneId.of("America/Chicago")
         assertEquals(
-            "Offline · showing the list from 3:42 PM. Changes need a connection.",
+            "Offline · showing the list from 15:42. Changes need a connection.",
             offlineBannerText(T1, now = T2, zone = zone),
         )
         assertEquals(
-            "Offline · showing the list from Oct 22, 3:42 PM. Changes need a connection.",
+            "Offline · showing the list from Oct 22, 15:42. Changes need a connection.",
             offlineBannerText(T1, now = Instant.parse("2026-10-23T15:00:00Z"), zone = zone),
         )
     }

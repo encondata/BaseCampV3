@@ -41,13 +41,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.serversherpa.kiosk.LocalAppContainer
+import com.serversherpa.kiosk.core.text.KioskClock
 import com.serversherpa.kiosk.ui.components.SettingsRow
 import com.serversherpa.kiosk.ui.theme.FragmentMono
 import com.serversherpa.kiosk.ui.theme.LocalKioskColors
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.launch
 
 /**
@@ -296,9 +296,9 @@ internal fun speedText(kbps: Int?): String = when {
 /** A drop percent without trailing zeros: "0.05", "10", "0". */
 internal fun dropText(pct: Double): String = BigDecimal.valueOf(pct).stripTrailingZeros().toPlainString()
 
-/** [ms] as "3:45 PM" in the device's zone. */
-internal fun clockTime(ms: Long): String =
-    DateTimeFormatter.ofPattern("h:mm a").format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+/** [ms] as "15:45", on a 24-hour clock, in the device's zone. */
+internal fun clockTime(ms: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    KioskClock.time(Instant.ofEpochMilli(ms), zone)
 
 /** The dial's chosen preset; an id the dial doesn't offer reads as Off. */
 internal fun DialSetting.selectedPreset(dial: Dial): Preset = dial.presets.firstOrNull { it.id == preset } ?: Preset.OFF
