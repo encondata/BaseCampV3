@@ -18,12 +18,10 @@ it('never shows negative or fractional minutes', () => {
   expect(formatWorked(4.6)).toBe('5m');
 });
 
-it('formats a clock time as a short locale time', () => {
-  const iso = new Date(2026, 9, 20, 8, 2).toISOString();
-  expect(formatClock(iso)).toBe(
-    new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
-  );
-  expect(formatClock(iso)).toMatch(/8:02/);
+it('formats a clock time as HH:MM on a 24-hour clock', () => {
+  expect(formatClock(new Date(2026, 9, 20, 8, 2).toISOString())).toBe('08:02');
+  expect(formatClock(new Date(2026, 9, 20, 22, 0).toISOString())).toBe('22:00');
+  expect(formatClock(new Date(2026, 9, 20, 0, 5).toISOString())).toBe('00:05');
 });
 
 it('a punch today is just its clock time', () => {
@@ -36,7 +34,7 @@ it('a punch on the previous local day says yesterday', () => {
   const now = new Date(2026, 9, 20, 6, 30);
   const iso = new Date(2026, 9, 19, 22, 0).toISOString();
   expect(formatPunch(iso, now)).toBe(`yesterday ${formatClock(iso)}`);
-  expect(formatPunch(iso, now)).toMatch(/^yesterday 10:00/);
+  expect(formatPunch(iso, now)).toBe('yesterday 22:00');
   // across a month boundary too
   const first = new Date(2026, 10, 1, 7, 0);
   const late = new Date(2026, 9, 31, 23, 15).toISOString();
@@ -49,7 +47,7 @@ it('an older punch carries its short date', () => {
   const iso = at.toISOString();
   const date = at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   expect(formatPunch(iso, now)).toBe(`${date} ${formatClock(iso)}`);
-  expect(formatPunch(iso, now)).toMatch(/18/);
+  expect(formatPunch(iso, now)).toMatch(/18 22:00$/);
 });
 
 it('kioskZone is the browser\'s own IANA zone', () => {

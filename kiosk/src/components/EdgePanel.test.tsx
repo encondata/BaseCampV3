@@ -26,6 +26,7 @@ vi.mock('../auth/KioskAuthContext', () => ({ useKioskAuth: () => auth }));
 vi.mock('../lib/localDb', () => ({ clearDb: vi.fn(async () => {}) }));
 vi.mock('../lib/sync', () => ({ resetSyncStatus: vi.fn() }));
 
+import { dateTime } from '../lib/clock';
 import EdgePanel from './EdgePanel';
 
 beforeEach(() => { vi.clearAllMocks(); auth.isAdmin = false; });
@@ -38,6 +39,8 @@ describe('EdgePanel', () => {
     expect(screen.getByText('Offline')).toBeTruthy();
     expect(screen.getByText(/3 scans waiting for Jane Doe to sign in online/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Wipe this laptop' })).toBeNull();
+    expect(screen.getByText(`Last contact ${dateTime(status.cloud.last_contact)}`)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`^Synced ${dateTime(status.sync.synced_at)}`))).toBeTruthy();
   });
 
   it('Sync now and Retry failed call the edge then refresh', async () => {

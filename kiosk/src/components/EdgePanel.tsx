@@ -8,12 +8,13 @@ import { useNavigate } from 'react-router-dom';
 
 import { useKioskAuth } from '../auth/KioskAuthContext';
 import { ApiError, edgeRetryFailed, edgeSyncNow, edgeWipe } from '../lib/api';
+import { dateTime } from '../lib/clock';
 import { useEdgeStatus } from '../lib/edgeStatus';
 import { clearDb } from '../lib/localDb';
 import { resetSyncStatus } from '../lib/sync';
 
 function when(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleString() : 'never';
+  return iso ? dateTime(iso) : 'never';
 }
 
 export default function EdgePanel() {

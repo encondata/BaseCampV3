@@ -186,10 +186,9 @@ describe('Welcome (station)', () => {
   it('keeps the date and time live', async () => {
     vi.setSystemTime(new Date('2026-10-20T15:24:10'));
     renderFlow();
-    const time = (d: Date) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    expect(screen.getByText(time(new Date('2026-10-20T15:24:10')))).toBeTruthy();
+    expect(screen.getByText('15:24')).toBeTruthy();
     act(() => { vi.advanceTimersByTime(60_000); });
-    expect(screen.getByText(time(new Date('2026-10-20T15:25:10')))).toBeTruthy();
+    expect(screen.getByText('15:25')).toBeTruthy();
   });
 
   it('a badge UUID + Enter shows Is this you? with name, job title and employee ID', async () => {

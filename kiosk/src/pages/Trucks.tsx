@@ -68,6 +68,7 @@ import { buildScanIndex, matchScan, scanTypeFor, sentScanValue, type ScanAsset }
 import { playScanSound } from '../lib/sound';
 import { useSyncStatus } from '../lib/sync';
 import { buildTruckIndex, filterTrucks, matchTruck, type TruckRow } from '../lib/truckMatch';
+import { scanTime } from '../lib/clock';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 type Action = 'load' | 'unload';
@@ -174,13 +175,6 @@ function ScanMessage({ message }: { message: Message | null }) {
   return message.kind === 'error'
     ? <p className="form-error" role="alert">{message.text}</p>
     : <p className="ct-note" role="status">{message.text}</p>;
-}
-
-/** Matches the Scanning list's time column. */
-function scannedAt(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
 }
 
 /** "NAP11 → ACC4", with an em dash for a leg the truck has not been given. */
@@ -637,7 +631,7 @@ export default function Trucks() {
                       <span className="chip tag ct-again">{againText(row.again)}</span>
                     )}
                   </td>
-                  <td className="mono">{scannedAt(row.at)}</td>
+                  <td className="mono">{scanTime(row.at)}</td>
                 </tr>
               ))}
             </tbody>

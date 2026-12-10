@@ -60,6 +60,7 @@ import { getAll } from '../lib/localDb';
 import { buildScanIndex, matchScan, scanTypeFor, sentScanValue, type ScanAsset } from '../lib/scanMatch';
 import { playScanSound } from '../lib/sound';
 import { useSyncStatus } from '../lib/sync';
+import { scanTime } from '../lib/clock';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 type Action = 'pack' | 'unpack';
@@ -145,13 +146,6 @@ function ScanMessage({ message }: { message: Message | null }) {
   return message.kind === 'error'
     ? <p className="form-error" role="alert">{message.text}</p>
     : <p className="ct-note" role="status">{message.text}</p>;
-}
-
-/** Matches the Scanning list's time column. */
-function scannedAt(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
 }
 
 export default function Containers() {
@@ -580,7 +574,7 @@ export default function Containers() {
                       <span className="chip tag ct-again">{againText(row.again)}</span>
                     )}
                   </td>
-                  <td className="mono">{scannedAt(row.at)}</td>
+                  <td className="mono">{scanTime(row.at)}</td>
                 </tr>
               ))}
             </tbody>

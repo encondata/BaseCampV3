@@ -18,6 +18,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { displayRfid } from '@portal/lib/format';
 
+import { dateTime } from '../lib/clock';
 import { getAll, readMeta } from '../lib/localDb';
 import { useSyncStatus } from '../lib/sync';
 
@@ -265,7 +266,7 @@ export default function LocalDataInspector() {
             <dt>assets</dt><dd>{state.meta.assets ?? '—'}</dd>
             <dt>people</dt><dd>{state.meta.people ?? '—'}</dd>
             <dt>syncedAt</dt>
-            <dd>{state.meta.syncedAt ? new Date(state.meta.syncedAt).toLocaleString() : '—'}</dd>
+            <dd>{state.meta.syncedAt ? dateTime(state.meta.syncedAt) : '—'}</dd>
           </dl>
         ) : (
           <p className="page-hint">No sync recorded.</p>

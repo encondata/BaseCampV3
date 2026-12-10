@@ -1,3 +1,5 @@
+import { clockTime } from '../lib/clock';
+
 /** "5m" under an hour, otherwise hours and two-digit minutes ("7h 24m",
  *  "8h 00m"). Minutes, because that is what the API counts in. */
 export function formatWorked(minutes: number): string {
@@ -7,9 +9,9 @@ export function formatWorked(minutes: number): string {
   return `${hours}h ${String(total % 60).padStart(2, '0')}m`;
 }
 
-/** A punch time as the locale's short clock time ("8:02 AM"). */
+/** A punch time as HH:MM on a 24-hour clock ("08:02", "22:00"). */
 export function formatClock(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return clockTime(iso);
 }
 
 function localDay(d: Date): number {
@@ -17,8 +19,8 @@ function localDay(d: Date): number {
 }
 
 /** A punch on Clock Out's table: its clock time, prefixed "yesterday" when
- *  it falls on the previous local day ("yesterday 10:00 PM"), or its short
- *  date when older ("Oct 18 10:00 PM"), so an overnight span reads right. */
+ *  it falls on the previous local day ("yesterday 22:00"), or its short
+ *  date when older ("Oct 18 22:00"), so an overnight span reads right. */
 export function formatPunch(iso: string, now: Date = new Date()): string {
   const at = new Date(iso);
   const time = formatClock(iso);

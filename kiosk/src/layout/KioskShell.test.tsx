@@ -8,6 +8,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useSearchParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { dateTime } from '../lib/clock';
+
 // applyPreferences reads prefers-reduced-motion; jsdom has no matchMedia.
 beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({
@@ -246,7 +248,8 @@ it('the session end hovers on the signed-in person instead', () => {
   );
   const person = document.querySelector('.kiosk-person') as HTMLElement;
   expect(person.textContent).toBe('Alex Worker');
-  expect(person.title).toMatch(/^Session ends /);
+  expect(person.title).toBe(`Session ends ${dateTime('2026-09-14T19:00:42.000Z')}`);
+  expect(person.title).not.toMatch(/AM|PM/i);
 });
 
 it('footer carries no registration state, signed in or out', () => {
@@ -384,6 +387,8 @@ it('Data Sync is one green word after a sync, with the counts on hover', () => {
     .find((el) => el.textContent === 'Data Sync') as HTMLElement;
   expect(item.className).toContain('is-good');
   expect(item.title).toContain('15 assets · 4 people · 6 containers');
+  expect(item.title).toContain(` · synced ${dateTime('2026-09-13T18:14:00Z')}`);
+  expect(item.title).not.toMatch(/AM|PM/i);
 });
 
 it('Data Sync is red before any sync, and says how to fix it on hover', () => {
@@ -452,6 +457,19 @@ it('laptop mode: the footer shows a bad Cloud item and Sign-in Offline', () => {
   expect(cloud.title).toContain('3 queued');
   expect(screen.getByText('Sign-in')).toBeTruthy();
   expect(screen.getByText('Offline')).toBeTruthy();
+  edgeMock.status = null;
+});
+
+it('laptop mode: the Cloud hover gives the last contact on a 24-hour clock', () => {
+  edgeMock.status = {
+    cloud: { online: true, last_contact: '2026-10-01T12:00:00+00:00' },
+    outbox: { queued: 0, sending: 0, needs_sign_in: 0 },
+    session: { offline: false },
+  };
+  render(<MemoryRouter><KioskShell><p>body</p></KioskShell></MemoryRouter>);
+  const cloud = screen.getByText('Cloud').closest('.kiosk-foot-item') as HTMLElement;
+  expect(cloud.title).toContain(`last contact ${dateTime('2026-10-01T12:00:00+00:00')}`);
+  expect(cloud.title).not.toMatch(/AM|PM/i);
   edgeMock.status = null;
 });
 

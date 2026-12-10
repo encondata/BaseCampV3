@@ -59,6 +59,7 @@ import { switchedText } from '../lib/stationPrinter';
 import { useStationPrinter } from '../lib/useStationPrinter';
 import { useSyncStatus } from '../lib/sync';
 import { useWebLabelSettings } from '../lib/webLabelSettings';
+import { scanTime } from '../lib/clock';
 import {
   readWebLabelProblems, readWebLabelStatus, subscribeWebLabelStatus, type WebLabelBlocked,
   type WebLabelStatus,
@@ -117,12 +118,6 @@ function notRecordedNotice(n: number): string {
 
 function sameIds(a: ReadonlySet<string>, b: readonly string[]): boolean {
   return a.size === b.length && b.every((id) => a.has(id));
-}
-
-function printTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
 }
 
 /** "1 template needs a laptop update." */
@@ -642,7 +637,7 @@ export default function PrintingStation() {
                   <td className="mono">{e.asset?.asset_id ?? e.scannedValue}</td>
                   <td>{e.asset?.name ?? '—'}</td>
                   <td className="mono">{e.asset?.serial_number || '—'}</td>
-                  <td className="mono">{printTime(e.scannedAt)}</td>
+                  <td className="mono">{scanTime(e.scannedAt)}</td>
                   <td>
                     <span className="scan-chip">
                       {statusText(e, recorded, notRecorded)}
