@@ -160,6 +160,12 @@ struct ScanTypePickerModelTests {
         await waitUntil { api.calls.contains("submitSetup") }
         #expect(api.calls.filter { $0 == "submitSetup" }.count == 1)
         #expect(model.saving == "packed")
+        #expect(!model.done)                    // the current-type pick did not close the card mid-save
+        model.pick("packed")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(api.calls.filter { $0 == "submitSetup" }.count == 1)
+        #expect(model.saving == "packed")
+        #expect(!model.done)
         release()
         await waitUntil { model.done }
     }
