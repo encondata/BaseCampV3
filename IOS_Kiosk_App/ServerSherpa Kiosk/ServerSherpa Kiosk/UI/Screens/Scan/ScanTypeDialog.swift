@@ -50,6 +50,7 @@ struct ScanTypeDialog: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.paperLine, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) { if model.saving == nil { onClose() } }
     }
 
     private var list: some View {

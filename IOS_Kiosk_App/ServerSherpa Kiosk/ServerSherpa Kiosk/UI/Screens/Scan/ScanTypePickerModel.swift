@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Changes the scan type of the setup Kiosk Setup saved: the server first (through Kiosk
-/// Setup's own save, same move and site), then the phone. It never touches the setup state
+/// Setup's own save, same move and site), then the device. It never touches the setup state
 /// and never syncs, since the move and site are unchanged. Android `ScanTypePickerViewModel`.
 @MainActor @Observable
 final class ScanTypePickerModel {
@@ -60,7 +60,7 @@ final class ScanTypePickerModel {
     }
 
     /// Ignored while saving. The current type just closes the card; any other is saved on the
-    /// server first, then on the phone.
+    /// server first, then on the device.
     func pick(_ key: String) {
         guard saving == nil else { return }
         if key == current { done = true; return }
@@ -69,7 +69,7 @@ final class ScanTypePickerModel {
         saveError = nil
         let body = KioskSetupIn(serial: identity.current.serial, initiativeId: sel.initiativeId, siteId: sel.siteId, scanStatus: key)
         // The task outlives the card (it holds no strong reference to the model): once the server
-        // has the new type the phone must follow, or the two would disagree.
+        // has the new type the device must follow, or the two would disagree.
         Task { @MainActor [weak self, api, prefs] in
             do {
                 let r = try await api.submitSetup(body)

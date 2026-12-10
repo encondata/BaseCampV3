@@ -228,6 +228,6 @@ struct ScanTypePickerModelTests {
         model.pick("packed")
         await waitUntil { model.done }
         await vm.onScan("A-1")
-        #expect(outbox.snapshot.rows[0].scanStatus == "packed")
+        #expect(outbox.snapshot.rows.first?.scanStatus == "packed")
     }
 }
