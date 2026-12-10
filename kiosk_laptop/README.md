@@ -349,13 +349,15 @@ the desktop user is signed in, otherwise at their next sign-in.
   `launch`, `.sh` or `.ps1`, and on Linux `kiosk_session.py`). A copy
   that isn't a sound script is skipped and logged, and never changes the
   update's result.
-  - Where from, on macOS and Linux: the running kiosk container's
-    `/opt/kiosk-installer`, copied out after the image update or rollback,
-    so the scripts match the app the laptop runs. From there, `setup.sh`,
+  - Where from, on macOS and Linux: `/opt/kiosk-installer` in the image the
+    kiosk container runs (by its image ID, through a stopped copy that is
+    removed again; never the container's own files, which the app could
+    change), copied out after the image update or rollback, so the scripts
+    match the app the laptop runs. The compose file isn't taken. From there, `setup.sh`,
     `install.sh` and `update.sh` itself are refreshed too (each swapped in
     with a rename, so replacing the running `update.sh` is safe). Each file
     must pass `bash -n` (or, for `kiosk_session.py`, a Python compile check).
-    The compose file is never re-rendered by the update. On macOS the job
+    On macOS the job
     can't write the root-owned install folder, so those three are left for
     the next install command run.
   - An image without `/opt/kiosk-installer` (built before it existed): the

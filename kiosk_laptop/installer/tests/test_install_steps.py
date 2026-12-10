@@ -934,3 +934,37 @@ def test_setup_runner_quotes_an_install_folder_with_a_quote(sh, tmp_path):
     (inst / "setup.sh").write_text('#!/usr/bin/env bash\necho ran\n')
     r = _run_runner(tmp_path, tmp_path / "r.sh")
     assert r.stdout == "ran\n"
+
+
+def test_a_compose_copy_from_the_image_without_the_placeholder_is_downloaded_instead(sh, tmp_path):
+    files = image_files()
+    files["docker-compose.yml"] = "services: {}\n"
+    fake = installer_docker(tmp_path, files)
+    bindir = tmp_path / "cbin"; bindir.mkdir()
+    (bindir / "curl").write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -*) ;; '
+                                 '*) echo "$1" >> "$(dirname "$0")/curl.log" ;; esac; shift; done\n'
+                                 'printf "services:\\n  edge:\\n    image: __IMAGE__\\n" > "$out"\n')
+    (bindir / "curl").chmod(0o755)
+    out = tmp_path / "compose.yml"
+    r = sh(f'PATH="{bindir}:$PATH"; DOCKER=("{fake}"); CFG_CHANNEL=stable; KIOSK_DATA_DIR=/d; render_compose "{out}"',
+           env={"KIOSK_TEMPLATE_DIR": "", "KIOSK_IMAGE": "", "KIOSK_INSTALLER_BASE": "https://devices.x.test/laptop"})
+    assert "isn't the template" in r.stdout
+    assert (bindir / "curl.log").read_text().splitlines() == ["https://devices.x.test/laptop/docker-compose.yml"]
+    assert "image: ghcr.io/encondata/serversherpa-kiosk-laptop:stable" in out.read_text()
+
+
+def test_a_compose_template_from_the_image_is_used_as_is(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    out = tmp_path / "compose.yml"
+    sh(f'DOCKER=("{fake}"); CFG_CHANNEL=stable; KIOSK_DATA_DIR=/d; curl() {{ echo CURL >&2; return 1; }}; '
+       f'render_compose "{out}"', env={"KIOSK_TEMPLATE_DIR": "", "KIOSK_IMAGE": ""})
+    text = out.read_text()
+    assert text.startswith("# image\n") and '"/d:/data"' in text
+
+
+def test_extract_installer_unpacks_without_the_archives_owner(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    dest = tmp_path / "dest"; dest.mkdir()
+    calls = tmp_path / "tar.calls"
+    sh(f'DOCKER=("{fake}"); tar() {{ echo "tar $*" >> "{calls}"; command tar "$@"; }}; extract_installer i "{dest}"')
+    assert "--no-same-owner" in calls.read_text()

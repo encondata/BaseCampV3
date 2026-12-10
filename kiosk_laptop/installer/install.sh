@@ -231,15 +231,16 @@ COMPANIONS_FROM=''   # template | image | download, once prepare_companions ran
 
 # extract_installer IMAGE DEST_DIR: copy IMAGE's /opt/kiosk-installer into
 # DEST_DIR (docker create + docker cp + docker rm; nothing runs). docker cp
-# streams a tar that this script unpacks, because on macOS docker runs as the
-# desktop user, who can't write root's temp folder. The image is never pulled
+# streams a tar that this script unpacks (without the archive's owners),
+# because on macOS docker runs as the desktop user, who can't write root's
+# temp folder. The container is always removed. The image is never pulled
 # here (--pull never). Non-zero when the image or the folder is missing, or a
 # file in INSTALLER_FILES isn't in it.
 extract_installer() {
   local image="$1" dest="$2" cid f rc=0
   cid=$("${DOCKER[@]}" create --pull never "$image" 2>/dev/null | tail -n 1) || return 1
   [ -n "$cid" ] || return 1
-  "${DOCKER[@]}" cp "$cid:$IMAGE_INSTALLER_DIR/." - 2>/dev/null | tar -xf - -C "$dest" 2>/dev/null || rc=1
+  "${DOCKER[@]}" cp "$cid:$IMAGE_INSTALLER_DIR/." - 2>/dev/null | tar --no-same-owner -xf - -C "$dest" 2>/dev/null || rc=1
   "${DOCKER[@]}" rm -f "$cid" >/dev/null 2>&1 || true
   [ "$rc" = 0 ] || return 1
   for f in $INSTALLER_FILES; do
@@ -521,12 +522,18 @@ image_ref() {
   printf '%s' "${KIOSK_IMAGE:-ghcr.io/encondata/serversherpa-kiosk-laptop:$CFG_CHANNEL}"
 }
 
-# render_compose FILE: the runtime compose file from the template.
+# render_compose FILE: the runtime compose file from the template. A copy
+# from the kiosk image that isn't the template (no __IMAGE__) is replaced by
+# a download (BASE_URL), as if the image had no installer files.
 render_compose() {
   local file="$1" tpl image data
   tpl=$(mktemp "${TMPDIR:-/tmp}/kiosk-compose.XXXXXX")
   TMP_FILES+=("$tpl")
   fetch_companion docker-compose.yml "$tpl"
+  if [ "$COMPANIONS_FROM" = image ] && ! grep -q '__IMAGE__' "$tpl"; then
+    info "The kiosk image's docker-compose.yml isn't the template (no __IMAGE__); downloading it from $BASE_URL."
+    download_companion docker-compose.yml "$tpl"
+  fi
   image=$(image_ref)
   data="$KIOSK_DATA_DIR"
   check_config_value "Image" "$image"

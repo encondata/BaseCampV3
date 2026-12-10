@@ -411,20 +411,35 @@ file_mode() {
   printf '%s' "$m"
 }
 
-# The installer files the kiosk image carries, in this folder.
+# The installer files the kiosk image carries, in this folder. Only the
+# helper scripts are taken (the compose file is install.sh's business).
 IMAGE_INSTALLER_DIR='/opt/kiosk-installer'
-INSTALLER_FILES='setup.sh install.sh update.sh hostnet.sh launch.sh kiosk_session.py docker-compose.yml'
-HELPER_SRC_DIR=''   # the running container's installer files, copied out (refresh_helpers)
+HELPER_FILES='setup.sh install.sh update.sh hostnet.sh launch.sh kiosk_session.py'
+HELPER_SRC_DIR=''   # the running image's helper scripts, copied out (refresh_helpers)
 
-# extract_running_installer DEST: copy /opt/kiosk-installer out of the running
-# kiosk container into the folder DEST (docker cp streams a tar). Non-zero
-# when there is no container or no folder, or a file in INSTALLER_FILES isn't
-# in it.
+# extract_running_installer DEST: copy the helper scripts in /opt/kiosk-installer
+# out of the image the kiosk container runs into the folder DEST. Never out of
+# the container itself: the kiosk app (root inside it) can change its own
+# filesystem, and these scripts run as root on the host. The image is
+# read-only, so a stopped copy of it is made (docker create, by the running
+# image's ID, never pulled), copied from (docker cp streams a tar, unpacked
+# here without the archive's owners) and removed again, whatever happened.
+# Non-zero when there is no container, the image can't be found (Docker
+# Desktop's containerd store can't create from an ID with no name left), or a
+# file in HELPER_FILES isn't in the folder.
 extract_running_installer() {
-  local dest="$1" f
-  "${DOCKER[@]}" cp "$KIOSK_CONTAINER:$IMAGE_INSTALLER_DIR/." - 2>/dev/null | tar -xf - -C "$dest" 2>/dev/null \
-    || return 1
-  for f in $INSTALLER_FILES; do
+  local dest="$1" image cid f members='' rc=0
+  image=$(current_digest) || image=''
+  [ -n "$image" ] || return 1
+  cid=$("${DOCKER[@]}" create --pull never "$image" 2>/dev/null | tail -n 1) || cid=''
+  [ -n "$cid" ] || return 1
+  for f in $HELPER_FILES; do members="$members ./$f"; done
+  # shellcheck disable=SC2086  # one member name per word
+  "${DOCKER[@]}" cp "$cid:$IMAGE_INSTALLER_DIR/." - 2>/dev/null \
+    | tar --no-same-owner -xf - -C "$dest" $members 2>/dev/null || rc=1
+  "${DOCKER[@]}" rm -f "$cid" >/dev/null 2>&1 || true
+  [ "$rc" = 0 ] || return 1
+  for f in $HELPER_FILES; do
     [ -f "$dest/$f" ] || return 1
   done
   return 0
@@ -544,7 +559,7 @@ run_hostnet_limited() {
   return "$rc"
 }
 
-# helpers_from_image: copy the running kiosk container's installer files into
+# helpers_from_image: copy the running kiosk image's helper scripts into
 # a temp folder (HELPER_SRC_DIR) when config.env pins no ref (empty or main)
 # and no KIOSK_TEMPLATE_DIR is set. Non-zero, with HELPER_SRC_DIR empty, when
 # they can't be used (the GitHub refresh runs instead).
@@ -574,16 +589,14 @@ helpers_from_image() {
 # ever swapped in by a rename (a temp file in the folder, then mv), never
 # rewritten in place: replacing update.sh while it runs is safe only because
 # mv gives the folder a new inode and this bash keeps reading the old one.
-# docker-compose.yml is never re-rendered here (the install command does
-# that); the image's copy only has to look like the template. The GitHub
+# docker-compose.yml is never taken or re-rendered here (the install command
+# does that). The GitHub
 # refresh (no folder in the image, or a pinned ref) is today's: never
 # update.sh, setup.sh or install.sh.
 refresh_helpers() {
   local name
   if helpers_from_image; then
     log "Refreshing helper scripts from the running kiosk image ($IMAGE_INSTALLER_DIR)"
-    grep -q '__IMAGE__' "$HELPER_SRC_DIR/docker-compose.yml" 2>/dev/null \
-      || log "docker-compose.yml: the image's copy isn't the template (no __IMAGE__); ignored"
   else
     HELPER_REF=$(installer_ref)
     log "Refreshing helper scripts (ref $HELPER_REF)"

@@ -974,7 +974,11 @@ def test_the_refresh_follows_the_image_a_rollback_put_back(tmp_path):
 # ── helpers from the running kiosk container's /opt/kiosk-installer ──
 from conftest import docker_calls, image_files, installer_docker  # noqa: E402
 
-CP_CALL = "cp serversherpa-kiosk-edge-1:/opt/kiosk-installer/. -"
+# The helpers come out of the running container's IMAGE (by its ID, through a
+# stopped copy), never out of the container itself.
+CREATE_CALL = "create --pull never sha256:old"
+CP_CALL = "cp cid123:/opt/kiosk-installer/. -"
+CONTAINER_CP = "cp serversherpa-kiosk-edge-1:"
 REFRESHED = ("launch.sh", "kiosk_session.py", "setup.sh", "install.sh", "update.sh", "hostnet.sh")
 
 
@@ -1009,7 +1013,9 @@ def test_helpers_come_from_the_running_container_including_update_sh(tmp_path):
     r, k, curl = _from_image(tmp_path, files, body='OS=Linux; refresh_helpers; echo rc=$?')
     assert "rc=0" in r.stdout, r.stdout + r.stderr
     assert curl == ""                                                  # nothing downloaded
-    assert CP_CALL in docker_calls(tmp_path)
+    calls = docker_calls(tmp_path)
+    assert calls.index(CREATE_CALL) < calls.index(CP_CALL) < calls.index("rm -f cid123")
+    assert not any(c.startswith(CONTAINER_CP) for c in calls)
     assert "Refreshing helper scripts from the running kiosk image (/opt/kiosk-installer)" in r.stdout
     for name in REFRESHED:
         assert (k / name).read_text() == files[name], name
@@ -1050,14 +1056,42 @@ def test_a_session_py_from_the_image_that_doesnt_compile_is_not_installed(tmp_pa
     assert not [p for p in tmp_path.rglob("*.pyc")]                    # the compile check leaves nothing
 
 
-def test_a_compose_file_without_the_image_placeholder_is_ignored(tmp_path):
+def test_the_compose_file_is_neither_taken_nor_needed(tmp_path):
     files = image_files("img")
-    files["docker-compose.yml"] = "services: {}\n"
+    del files["docker-compose.yml"]
     r, k, curl = _from_image(tmp_path, files)
     assert "rc=0" in r.stdout and curl == ""
-    assert "docker-compose.yml" in r.stdout and "ignored" in r.stdout
+    assert "docker-compose.yml" not in r.stdout
     assert (k / "docker-compose.yml").read_text() == "rendered compose\n"
     assert (k / "update.sh").read_text() == files["update.sh"]
+
+
+def test_files_come_without_the_archives_owner(tmp_path):
+    r, k, _ = _from_image(tmp_path, image_files("img"),
+                          body='OS=Linux; tar() { echo "tar $*" >> "$KIOSK_DIR/tar.calls"; command tar "$@"; }; '
+                               'refresh_helpers; echo rc=$?')
+    assert "--no-same-owner" in (k / "tar.calls").read_text()
+
+
+def test_the_copy_is_removed_when_the_folder_is_missing(tmp_path):
+    r, _, curl = _from_image(tmp_path, None)
+    calls = docker_calls(tmp_path)
+    assert CREATE_CALL in calls and "rm -f cid123" in calls and "/hostnet.sh" in curl
+
+
+def test_no_running_container_means_github_and_no_copy(tmp_path):
+    k = tmp_path / "k"; k.mkdir()
+    (k / "hostnet.sh").write_text(OLD_HOSTNET); (k / "launch.sh").write_text(OLD_HOSTNET)
+    fake = installer_docker(tmp_path, image_files("img"),
+                            extra='case "$*" in *"{{.Image}}"*) echo "No such object" >&2; exit 1 ;; esac\n')
+    bindir = _curl_stub(tmp_path)
+    env = {**os.environ, "KIOSK_UPDATE_LIB": "1", "KIOSK_DIR": str(k), "TMPDIR": str(tmp_path),
+           "PATH": f"{bindir}:{os.environ['PATH']}"}
+    env.pop("KIOSK_TEMPLATE_DIR", None)
+    r = subprocess.run([BASH, "-c", f'source "{UPDATE_SH}"; DOCKER=("{fake}"); refresh_helpers; echo rc=$?'],
+                       capture_output=True, text=True, env=env)
+    assert "rc=0" in r.stdout and "Refreshing helper scripts (ref main)" in r.stdout
+    assert not any(c.startswith(("create", "cp")) for c in docker_calls(tmp_path))
 
 
 def test_session_py_from_the_image_is_skipped_on_macos(tmp_path):
@@ -1068,7 +1102,7 @@ def test_session_py_from_the_image_is_skipped_on_macos(tmp_path):
 def test_without_the_folder_the_revision_label_github_refresh_runs(tmp_path):
     r, k, curl = _from_image(tmp_path, None)
     assert "rc=0" in r.stdout
-    assert CP_CALL in docker_calls(tmp_path)
+    assert CP_CALL in docker_calls(tmp_path) and "rm -f cid123" in docker_calls(tmp_path)
     assert f"Refreshing helper scripts (ref {SHA_B})" in r.stdout
     assert f"/BaseCampV3/{SHA_B}/kiosk_laptop/installer/hostnet.sh" in curl
     assert "update.sh" not in curl and "setup.sh" not in curl and "install.sh" not in curl
@@ -1086,7 +1120,7 @@ def test_an_incomplete_folder_falls_back_to_github(tmp_path):
 def test_a_pinned_ref_uses_github_not_the_image(tmp_path, pinned):
     r, k, curl = _from_image(tmp_path, image_files("img"), config=f"KIOSK_INSTALLER_REF={pinned}\n")
     assert "rc=0" in r.stdout
-    assert CP_CALL not in docker_calls(tmp_path)
+    assert not any(c.startswith(("create", "cp")) for c in docker_calls(tmp_path))
     assert f"/BaseCampV3/{pinned}/kiosk_laptop/installer/hostnet.sh" in curl
     assert (k / "update.sh").read_text() == "#!/usr/bin/env bash\necho old-update.sh\n"
 
@@ -1094,7 +1128,7 @@ def test_a_pinned_ref_uses_github_not_the_image(tmp_path, pinned):
 @pytest.mark.parametrize("config", ["", "KIOSK_INSTALLER_REF=\n", "KIOSK_INSTALLER_REF=main\n"])
 def test_main_or_no_ref_uses_the_image(tmp_path, config):
     r, _, curl = _from_image(tmp_path, image_files("img"), config=config)
-    assert CP_CALL in docker_calls(tmp_path) and curl == "" and "from the running kiosk image" in r.stdout
+    assert CREATE_CALL in docker_calls(tmp_path) and curl == "" and "from the running kiosk image" in r.stdout
 
 
 def test_a_template_folder_still_wins_over_the_image(tmp_path):
@@ -1122,7 +1156,7 @@ def test_the_image_refresh_runs_after_the_image_step(tmp_path):
     k = tmp_path / "k"; k.mkdir()
     for n in ("launch.sh", "hostnet.sh", "update.sh"):
         (k / n).write_text(OLD_HOSTNET)
-    fake = installer_docker(tmp_path, image_files("img"))
+    fake = installer_docker(tmp_path, image_files("img"), extra='case "$*" in *"{{.Image}}"*) echo sha256:old ;; esac\n')
     st = tmp_path / "status.json"; st.write_text('{"outbox": {"queued": 2, "sending": 0}}')
     env = {**os.environ, "KIOSK_UPDATE_LIB": "1", "KIOSK_DIR": str(k), "TMPDIR": str(tmp_path)}
     env.pop("KIOSK_TEMPLATE_DIR", None)
