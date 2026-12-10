@@ -481,7 +481,7 @@ export const STATUS_CSV_COLUMNS: [string, (v: StatusValue) => string][] = [
 
 // Fit: default columns + trailing ≤ LIST_FIT.page (1172px).
 // Active holds three chips ("Portal ✕ · Web ✕ · App ✕", measured ≈ 202px at the default list
-// size) on one line, so it carries a 210px floor (202px plus margin); it was ellipsizing at
+// size) on one line, so it carries a 248px floor (the widest row, "Portal Dev · Web Dev · App Dev", measures 241px); it was ellipsizing at
 // 75px (1024px viewport) and 150px (1440px). Lists scroll sideways below their floors.
 export const STATUS_COLUMNS: ColumnDef[] = [
   { key: 'record_type', label: 'Type', width: '0.8fr', default: true },
@@ -490,7 +490,7 @@ export const STATUS_COLUMNS: ColumnDef[] = [
   { key: 'description', label: 'Description', width: '2fr', default: true },
   { key: 'color', label: 'Color', width: '0.8fr', default: true },
   { key: 'sort_order', label: 'Order', width: '0.6fr', default: true },
-  { key: 'is_active', label: 'Active', width: '1.4fr', min: 210, default: true },
+  { key: 'is_active', label: 'Active', width: '1.4fr', min: 248, default: true },
   { key: 'usage_count', label: 'In use', width: '0.7fr', default: true },
 ];
 
