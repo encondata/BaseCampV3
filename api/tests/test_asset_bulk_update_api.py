@@ -422,3 +422,20 @@ async def test_template_reference_lists_follow_portal(client, db, seeded_user, a
              if c.value]
     assert any(c.startswith(f"{shown} ") for c in cells)
     assert not any(c.startswith(f"{hidden} ") for c in cells)
+
+
+@pytest.mark.parametrize("by", ["key", "label"])
+async def test_unchanged_inactive_status_is_accepted(client, db, seeded_user, admin_hdrs, by):
+    from serversherpa.db.models import StatusValue
+    key, _ = await _two_keys(db)
+    row = await db.scalar(select(StatusValue).where(
+        StatusValue.record_type == "asset", StatusValue.key == key))
+    row.is_active = False
+    row.availability = {"portal": "no", "kiosk_web": "no", "kiosk_app": "no"}
+    await db.commit()
+    cell = key if by == "key" else row.label
+    await mk_asset(db, 100, "SN-A", status=key)
+    resp = await upload(client, admin_hdrs, CSV + f'100,,,,,,,,,,,"{cell}",\n')
+    preview = resp.json()["preview"]
+    assert preview["rows"] == [], preview
+    assert preview["counts"]["unchanged"] == 1 and preview["can_commit"]
