@@ -22,7 +22,7 @@ import KioskSetupTab from '../../components/hardware/kiosk/KioskSetupTab';
 import WatchButton from '../../components/notifications/WatchButton';
 import { SUPER_ADMIN_RANK } from '../../lib/access';
 import {
-  ApiError, getDevice, getDeviceConfigHistory, listKioskSounds, listStatusValues,
+  ApiError, getDevice, getDeviceConfigHistory, listKioskSounds,
   type DeviceConfigHistoryItem, type DeviceDetail, type KioskSoundItem, type StatusValue,
 } from '../../lib/api';
 import { stationTypeLabel } from '../../lib/devices';
@@ -31,6 +31,7 @@ import { agoText, isReaderStation, syncLine } from '../../lib/kioskConfig';
 import '../../styles/directory.css';
 import '../../styles/profile.css';
 import '../../styles/settings.css';
+import { listKioskAssetStatuses } from '../../lib/kioskStatuses';
 import '../../styles/initiatives.css';
 import '../../styles/reports.css';
 import '../../styles/hardware.css';
@@ -107,10 +108,17 @@ export default function KioskDetail() {
     loadSounds();
   }, [load, loadHistory, loadSounds]);
 
+  const loaded = detail !== null;
+  const subType = detail?.sub_type ?? null;
   useEffect(() => {
     // the checkpoint labels; a failure leaves the raw keys showing
-    listStatusValues().then(setStatuses).catch(() => setStatuses(null));
-  }, []);
+    if (!loaded) return;
+    let cancelled = false;
+    listKioskAssetStatuses(subType)
+      .then((list) => { if (!cancelled) setStatuses(list); })
+      .catch(() => { if (!cancelled) setStatuses(null); });
+    return () => { cancelled = true; };
+  }, [loaded, subType]);
 
   const onSaved = (next: DeviceDetail) => {
     setDetail(next);

@@ -129,7 +129,7 @@ async def test_detail_setup_and_scan_type_options(client, db, seeded_user):
     db.add(StatusValue(record_type="asset", key="old_gone", label="Old Gone",
                        color="#000000", sort_order=99, is_active=False))
     await db.flush()
-    device = await _kiosk(db, current_initiative_id=move.id, site_id=dest.id,
+    device = await _kiosk(db, sub_type="android", current_initiative_id=move.id, site_id=dest.id,
                           scan_status="pre_stage")
     hdrs = await login_staff(client, seeded_user)
     body = (await client.get(f"/devices/{device.id}", headers=hdrs)).json()
@@ -298,7 +298,7 @@ async def test_config_write_locks_the_device_row(client, db, seeded_user):
 
 async def test_super_admin_changes_scan_type(client, db, seeded_user):
     move, origin, _ = await _move(db)
-    device = await _kiosk(db, current_initiative_id=move.id, site_id=origin.id,
+    device = await _kiosk(db, sub_type="android", current_initiative_id=move.id, site_id=origin.id,
                           scan_status="pre_stage")
     hdrs = await _super_admin_headers(db, client)
     r = await client.patch(f"/devices/{device.id}/scan-type", headers=hdrs,
@@ -337,6 +337,91 @@ async def test_scan_type_without_a_move_is_422_no_move(client, db, seeded_user):
     r = await client.patch(f"/devices/{device.id}/scan-type", headers=hdrs,
                            json={"scan_status": "active"})
     assert r.status_code == 422 and r.json()["detail"]["code"] == "no_move"
+
+
+async def test_web_kiosk_options_hide_rfid_and_active(client, db, seeded_user):
+    move, origin, _ = await _move(db)
+    db.add(StatusValue(record_type="asset", key="rfid_seen", label="Seen by RFID",
+                       color="#111111", sort_order=50, is_active=True))
+    await db.flush()
+    device = await _kiosk(db, sub_type="web", current_initiative_id=move.id,
+                          site_id=origin.id, scan_status="pre_stage")
+    hdrs = await _super_admin_headers(db, client)
+    body = (await client.get(f"/devices/{device.id}", headers=hdrs)).json()
+    keys = [o["key"] for o in body["scan_type_options"]]
+    assert "pre_stage" in keys
+    assert "active" not in keys and "rfid_seen" not in keys
+    for key in ("active", "rfid_seen"):
+        r = await client.patch(f"/devices/{device.id}/scan-type", headers=hdrs,
+                               json={"scan_status": key})
+        assert r.status_code == 422, key
+        assert r.json()["detail"]["code"] == "bad_scan_status"
+
+
+async def test_scan_type_options_follow_device_kind(client, db, seeded_user):
+    move, origin, _ = await _move(db)
+    db.add(StatusValue(record_type="asset", key="app_only", label="App Only",
+                       color="#111111", sort_order=50,
+                       availability={"portal": "yes", "kiosk_web": "no",
+                                     "kiosk_app": "yes"}))
+    await db.flush()
+    phone = await _kiosk(db, sub_type="android", current_initiative_id=move.id,
+                         site_id=origin.id)
+    laptop = await _kiosk(db, name="Laptop", sub_type="laptop",
+                          current_initiative_id=move.id, site_id=origin.id)
+    hdrs = await _super_admin_headers(db, client)
+    for dev, expected in ((phone, True), (laptop, False)):
+        body = (await client.get(f"/devices/{dev.id}", headers=hdrs)).json()
+        assert ("app_only" in [o["key"] for o in body["scan_type_options"]]) is expected
+        r = await client.patch(f"/devices/{dev.id}/scan-type", headers=hdrs,
+                               json={"scan_status": "app_only"})
+        assert r.status_code == (200 if expected else 422), r.text
+
+
+async def test_scan_type_dev_row_needs_developer_portal_user(client, db, seeded_user):
+    from serversherpa.db.models import Person, PersonRole
+    from tests.test_sites_api import make_login
+    move, origin, _ = await _move(db)
+    db.add(StatusValue(record_type="asset", key="dev_only", label="Dev Only",
+                       color="#111111", sort_order=50,
+                       availability={"portal": "yes", "kiosk_web": "dev",
+                                     "kiosk_app": "dev"}))
+    await db.flush()
+    device = await _kiosk(db, sub_type="android", current_initiative_id=move.id,
+                          site_id=origin.id)
+    plain = await _super_admin_headers(db, client)
+    r = await client.patch(f"/devices/{device.id}/scan-type", headers=plain,
+                           json={"scan_status": "dev_only"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "bad_scan_status"
+    person = Person(first_name="Both", last_name="Roles")
+    db.add(person)
+    await db.flush()
+    db.add_all([PersonRole(person_id=person.id, role="super_admin"),
+                PersonRole(person_id=person.id, role="developer")])
+    await db.commit()
+    both = await make_login(db, client, person, "both@test.example.com")
+    r = await client.patch(f"/devices/{device.id}/scan-type", headers=both,
+                           json={"scan_status": "dev_only"})
+    assert r.status_code == 200, r.text
+    assert r.json()["scan_status"] == "dev_only"
+
+
+async def test_kiosk_keeps_scanning_as_hidden_status(client, db, seeded_user):
+    move, origin, _ = await _move(db)
+    row = await db.get(StatusValue, ("asset", "pre_stage"))
+    device = await _kiosk(db, sub_type="android", current_initiative_id=move.id,
+                          site_id=origin.id, scan_status="pre_stage")
+    row.availability = {"portal": "no", "kiosk_web": "no", "kiosk_app": "no"}
+    await db.commit()
+    hdrs = await _super_admin_headers(db, client)
+    body = (await client.get(f"/devices/{device.id}", headers=hdrs)).json()
+    assert body["setup"]["scan_status"] == "pre_stage"
+    assert "pre_stage" not in [o["key"] for o in body["scan_type_options"]]
+    r = await client.post("/kiosk/setup", headers=hdrs, json={
+        "serial": device.serial, "initiative_id": str(move.id),
+        "site_id": str(origin.id), "scan_status": "pre_stage"})
+    assert r.status_code == 200, r.text
+    assert r.json()["scan_status"] == "pre_stage"
 
 
 # ── history ──────────────────────────────────────────────────────────

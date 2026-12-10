@@ -124,7 +124,7 @@ const ownAssetOnMove: AssetWatch = {
 
 const status = (key: string, label: string): StatusValue => ({
   record_type: 'asset', key, label, description: '', color: '#888888', sort_order: 0,
-  is_active: true, usage_count: null, progress_weight: null,
+  is_active: true, usage_count: null, availability: null, progress_weight: null,
 });
 // As GET /status-values?record_type=asset lists them, for the Watch asset dialog's picker.
 const STATUSES = [

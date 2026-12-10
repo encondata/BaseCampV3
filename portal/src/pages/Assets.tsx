@@ -91,6 +91,7 @@ export default function Assets() {
   const { watchFor, reload: reloadWatches } = useAssetWatches();
 
   const [assets, setAssets] = useState<AssetItem[] | null>(null);
+  // What the portal may set: feeds the edit dialog and the inline god-mode cells.
   const [statuses, setStatuses] = useState<StatusValue[]>([]);
   const [models, setModels] = useState<AssetModelItem[]>([]);
   const [clients, setClients] = useState<OrgRef[]>([]);
@@ -147,7 +148,7 @@ export default function Assets() {
 
   useEffect(() => {
     void load();
-    void listAssetStatuses().then(setStatuses).catch(() => {});
+    void listAssetStatuses('portal').then(setStatuses).catch(() => {});
     if (canViewCategories) {
       void listAssetModels().then(setModels).catch(() => {});
     }

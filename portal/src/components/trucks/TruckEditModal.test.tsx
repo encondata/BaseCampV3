@@ -35,11 +35,11 @@ vi.mock('../../lib/api', async (importActual) => ({
 const STATUSES: StatusValue[] = [
   {
     record_type: 'truck', key: 'created', label: 'Created', description: '',
-    color: '#8a8f98', sort_order: 0, is_active: true, usage_count: null, progress_weight: null,
+    color: '#8a8f98', sort_order: 0, is_active: true, usage_count: null, availability: null, progress_weight: null,
   },
   {
     record_type: 'truck', key: 'en_route', label: 'En route', description: '',
-    color: '#178a4c', sort_order: 1, is_active: true, usage_count: null, progress_weight: null,
+    color: '#178a4c', sort_order: 1, is_active: true, usage_count: null, availability: null, progress_weight: null,
   },
 ];
 

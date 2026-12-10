@@ -232,7 +232,7 @@ export default function Warehouse() {
     void listContainerStatuses().then(setContainerStatuses).catch(() => {});
     void listContainerTypes().then(setContainerTypes).catch(() => {});
     if (canViewSites) void listSites().then(setAllSites).catch(() => {});
-    void listAssetStatuses().then(setAssetStatuses).catch(() => {});
+    void listAssetStatuses('portal').then(setAssetStatuses).catch(() => {});
     void listClients().then(setClients).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -79,7 +79,7 @@ const WATCH_A1: AssetWatch = {
 
 const status = (key: string, label: string): StatusValue => ({
   record_type: 'asset', key, label, description: '', color: '#888888', sort_order: 0,
-  is_active: true, usage_count: null, progress_weight: null,
+  is_active: true, usage_count: null, availability: null, progress_weight: null,
 });
 
 beforeEach(() => {
@@ -444,4 +444,10 @@ it('Cancel closes the modal without reading the watches again', async () => {
 
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(api.listMyAssetWatches).toHaveBeenCalledTimes(1);
+});
+
+it('the edit dialog and inline god cells ask portal, and nothing asks any', async () => {
+  mount();
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('portal'));
+  expect(api.listAssetStatuses).not.toHaveBeenCalledWith('any');
 });

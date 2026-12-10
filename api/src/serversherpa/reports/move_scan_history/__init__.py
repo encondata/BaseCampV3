@@ -16,6 +16,7 @@ from serversherpa.reports.move_scan_history.gather import columns_for, gather
 from serversherpa.reports.move_scan_history.pdf import render_html, render_pdf
 from serversherpa.reports.move_scan_history.xlsx import XLSX_MIME, build_workbook
 from serversherpa.reports.registry import OptionsError, ReportResult
+from serversherpa.status.availability import person_is_developer
 # DEFAULT_TIMEZONE/report_timezone used to live here (this was the first
 # caller) — moved to services/timezone.py so a non-report caller
 # (labels/generate/values.py) isn't pulling in the whole report package
@@ -93,7 +94,10 @@ async def build(db: AsyncSession, run: ReportRun) -> ReportResult:
     status_columns = run_options.get(
         "status_columns", def_options.get("status_columns", "pipeline"))
 
-    data = await gather(db, run.initiative_id)
+    # A report runs in a worker with no request actor: whether developer-only statuses show
+    # follows the person who asked for it.
+    developer = await person_is_developer(db, run.requested_by)
+    data = await gather(db, run.initiative_id, developer=developer)
     columns = columns_for(data, status_columns)
     generated_at = datetime.now(UTC)
     safe_name = _FILENAME_UNSAFE_RE.sub("-", data.name).strip() or "initiative"

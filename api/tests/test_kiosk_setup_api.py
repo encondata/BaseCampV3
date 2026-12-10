@@ -400,3 +400,90 @@ async def test_setup_blocked_in_read_only_mode(client, db, seeded_user):
         "site_id": DUMMY_SITE_ID, "scan_status": active.key,
     })
     assert resp.status_code == 423, resp.text
+
+
+# ── availability: surface filter and developer rows ──────────────────
+
+def _avail(portal="yes", web="yes", app="yes"):
+    return {"portal": portal, "kiosk_web": web, "kiosk_app": app}
+
+
+async def _seed_availability_rows(db):
+    db.add_all([
+        StatusValue(record_type="asset", key="av_app_only", label="Av App Only",
+                    color="#111111", sort_order=70,
+                    availability=_avail(web="no", app="yes")),
+        StatusValue(record_type="asset", key="av_web_only", label="Av Web Only",
+                    color="#222222", sort_order=71,
+                    availability=_avail(web="yes", app="no")),
+        StatusValue(record_type="asset", key="av_dev", label="Av Dev",
+                    color="#333333", sort_order=72,
+                    availability=_avail(web="dev", app="dev")),
+        StatusValue(record_type="asset", key="av_both", label="Av Both",
+                    color="#444444", sort_order=73, availability=_avail()),
+    ])
+    await db.commit()
+
+
+async def test_setup_options_surface_kiosk_app(client, db, seeded_user):
+    hdrs = await login(client)
+    await _seed_availability_rows(db)
+    r = await client.get("/kiosk/setup-options?surface=kiosk_app", headers=hdrs)
+    assert r.status_code == 200, r.text
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_app_only" in keys and "av_both" in keys
+    assert "av_web_only" not in keys and "av_dev" not in keys
+    assert r.json()["developer_only_included"] is False
+
+
+async def test_setup_options_developer_sees_dev_rows(client, db, seeded_user):
+    await _seed_availability_rows(db)
+    hdrs = await _make(db, client, "developer", "av-dev@test.example.com")
+    r = await client.get("/kiosk/setup-options?surface=kiosk_app", headers=hdrs)
+    assert r.status_code == 200, r.text
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_app_only" in keys and "av_dev" in keys
+    assert "av_web_only" not in keys
+    assert r.json()["developer_only_included"] is True
+
+
+async def test_setup_options_without_surface_needs_both_kiosks(client, db, seeded_user):
+    hdrs = await login(client)
+    await _seed_availability_rows(db)
+    r = await client.get("/kiosk/setup-options", headers=hdrs)
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_app_only" not in keys and "av_web_only" not in keys
+    assert "av_dev" not in keys and "av_both" in keys
+
+
+async def test_setup_options_unknown_surface_is_422(client, db, seeded_user):
+    hdrs = await login(client)
+    for surface in ("nope", "portal", "any"):
+        r = await client.get(f"/kiosk/setup-options?surface={surface}", headers=hdrs)
+        assert r.status_code == 422, surface
+        assert r.json()["detail"]["code"] == "unknown_surface"
+
+
+async def test_setup_options_without_surface_answers_as_non_developer(client, db, seeded_user):
+    """Old edge builds call without `surface` and cache every 200 in a shared cache."""
+    await _seed_availability_rows(db)
+    hdrs = await _make(db, client, "developer", "av-dev2@test.example.com")
+    r = await client.get("/kiosk/setup-options", headers=hdrs)
+    assert r.status_code == 200, r.text
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_dev" not in keys and "av_both" in keys
+    assert r.json()["developer_only_included"] is False
+    r = await client.get("/kiosk/setup-options?surface=kiosk_app", headers=hdrs)
+    assert "av_dev" in [t["key"] for t in r.json()["scan_types"]]
+    assert r.json()["developer_only_included"] is True
+
+
+async def test_setup_options_surface_kiosk_web(client, db, seeded_user):
+    hdrs = await login(client)
+    await _seed_availability_rows(db)
+    r = await client.get("/kiosk/setup-options?surface=kiosk_web", headers=hdrs)
+    assert r.status_code == 200, r.text
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_web_only" in keys and "av_both" in keys
+    assert "av_app_only" not in keys and "av_dev" not in keys
+    assert r.json()["developer_only_included"] is False

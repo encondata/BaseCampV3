@@ -126,7 +126,7 @@ export default function WatchAssetModal({
 
   useEffect(() => {
     let live = true;
-    listAssetStatuses()
+    listAssetStatuses('any')
       .then((list) => { if (live) setStatuses(list); })
       .catch(() => { if (live) setStatusesFailed(true); });
     return () => { live = false; };
@@ -134,10 +134,17 @@ export default function WatchAssetModal({
 
   // What the picker offers: the active statuses (the route lists only those), except the one it
   // has now.
-  const options = useMemo(
-    () => (statuses ?? []).filter((s) => s.key !== currentStatus)
-      .map((s) => ({ value: s.key, label: s.label })),
-    [statuses, currentStatus]);
+  const options = useMemo(() => {
+    const out = (statuses ?? []).filter((s) => s.key !== currentStatus)
+      .map((s) => ({ value: s.key, label: s.label }));
+    // the status this watch already waits for stays pickable once it isn't offered any more,
+    // so saving the watch again never needs a different one
+    if (statuses && watch?.status && watch.status !== currentStatus
+        && !out.some((o) => o.value === watch.status)) {
+      out.push({ value: watch.status, label: watch.status_label ?? watch.status });
+    }
+    return out;
+  }, [statuses, currentStatus, watch]);
 
   const canSave = condition === 'next_update' || options.some((o) => o.value === status);
   // The notice is Status becomes', and only for as long as its list is not in.

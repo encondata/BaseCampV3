@@ -159,7 +159,7 @@ const INITIATIVE: InitiativeDetailOut = {
 
 const status = (key: string, label: string, color: string): StatusValue => ({
   record_type: 'asset', key, label, description: '', color, sort_order: 0,
-  is_active: true, usage_count: null, progress_weight: 50,
+  is_active: true, usage_count: null, availability: null, progress_weight: 50,
 });
 
 beforeEach(() => {

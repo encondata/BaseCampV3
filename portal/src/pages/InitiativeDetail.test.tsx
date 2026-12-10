@@ -198,7 +198,7 @@ const ROW_WATCH: AssetWatch = {
 
 const status = (key: string, label: string): StatusValue => ({
   record_type: 'asset', key, label, description: '', color: '#888888', sort_order: 0,
-  is_active: true, usage_count: null, progress_weight: null,
+  is_active: true, usage_count: null, availability: null, progress_weight: null,
 });
 
 beforeEach(() => {
@@ -437,6 +437,31 @@ it('assets row: Actions → Edit opens the asset edit dialog', async () => {
   await user.click(screen.getByRole('menuitem', { name: 'Edit' }));
 
   expect(await screen.findByRole('heading', { name: /Edit — switch-01/ })).not.toBeNull();
+});
+
+it('assets: the edit dialog gets the portal status list while the progress keeps the unfiltered one', async () => {
+  const user = userEvent.setup();
+  const status = (key: string, label: string) => ({ key, label, color: '#888888' });
+  api.listAssetStatuses.mockImplementation(async (surface?: string) => (surface === 'portal'
+    ? [status('shipped', 'Shipped')]
+    : [status('shipped', 'Shipped'), status('kiosk_only', 'Kiosk Only')]));
+  renderPage('assets');
+
+  // the unfiltered list (no surface) feeds progress and donut; 'portal' feeds the dialog and god cells
+  await waitFor(() => {
+    expect(api.listAssetStatuses).toHaveBeenCalledWith();
+    expect(api.listAssetStatuses).toHaveBeenCalledWith('portal');
+  });
+  const row = await assetRow();
+  await user.click(within(row).getByRole('button', { name: /Actions/ }));
+  await user.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  await screen.findByRole('heading', { name: /Edit — switch-01/ });
+  const statusInput = screen.getByText('Status', { selector: 'label' })
+    .parentElement!.querySelector('input')!;
+  await user.click(statusInput);
+  const offered = [...document.querySelectorAll('.combo-menu .kbar-item')].map((o) => o.textContent);
+  expect(offered.some((t) => t?.includes('Shipped'))).toBe(true);
+  expect(offered.some((t) => t?.includes('Kiosk Only'))).toBe(false);
 });
 
 it('assets row: Actions → Remove still confirms, and a declined confirm removes nothing',

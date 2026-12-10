@@ -347,6 +347,8 @@ export interface SetupOptions {
   scan_types: SetupOptionScanType[];
   /** Every site, for a Time Clock station set up without a move. */
   sites: SetupOptionSite[];
+  /** True when the server also offered developer-only statuses. */
+  developer_only_included?: boolean;
 }
 
 export interface KioskSetupResult {
@@ -362,7 +364,7 @@ export interface KioskSetupResult {
 }
 
 export async function getSetupOptions(): Promise<SetupOptions> {
-  const resp = await apiFetch('/kiosk/setup-options');
+  const resp = await apiFetch('/kiosk/setup-options?surface=kiosk_web');
   return jsonFrom<SetupOptions>(resp);
 }
 

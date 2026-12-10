@@ -42,7 +42,7 @@ const ENDED = 'This watch has already ended. Press Watch to set a new one.';
 
 const status = (key: string, label: string): StatusValue => ({
   record_type: 'asset', key, label, description: '', color: '#888888', sort_order: 0,
-  is_active: true, usage_count: null, progress_weight: null,
+  is_active: true, usage_count: null, availability: null, progress_weight: null,
 });
 
 // As GET /status-values?record_type=asset lists them: the active ones. In storage is what the
@@ -216,6 +216,7 @@ it('offers the active asset statuses, by label, and leaves the status it has now
   await openPicker(user);
 
   expect(api.listAssetStatuses).toHaveBeenCalledTimes(1);
+  expect(api.listAssetStatuses).toHaveBeenCalledWith('any');
   expect(offered()).toEqual(['In transit', 'Shipped', 'Delivered']);
 });
 
@@ -431,6 +432,15 @@ it('opened on a Status becomes watch, that and its status are preselected once t
 
   await act(async () => { pending.resolve(STATUSES); });
 
+  expect(picker().value).toBe('Shipped');
+  expect(inFooter('Save').disabled).toBe(false);
+});
+
+it('a Status becomes watch on a status no longer offered keeps it picked, so it can be saved again', async () => {
+  api.listAssetStatuses.mockResolvedValue(STATUSES.filter((s) => s.key !== 'shipped'));
+  open({ watch: STATUS_WATCH });
+
+  await waitFor(() => expect(picker().disabled).toBe(false));
   expect(picker().value).toBe('Shipped');
   expect(inFooter('Save').disabled).toBe(false);
 });

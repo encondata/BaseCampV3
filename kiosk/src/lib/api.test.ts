@@ -268,3 +268,11 @@ it('lookupAssets encodes the serial and query', async () => {
   const urls = (fetchMock.mock.calls as unknown as Call[]).map((c) => c[0]);
   expect(urls).toContain('http://api.test/kiosk/assets/lookup?serial=k%201&q=10%202%263');
 });
+
+it('getSetupOptions asks as kiosk_web', async () => {
+  const fetchMock = vi.fn(async () => json({ initiatives: [], scan_types: [], sites: [] }));
+  vi.stubGlobal('fetch', fetchMock);
+  await api.getSetupOptions();
+  const urls = (fetchMock.mock.calls as unknown as Call[]).map((c) => c[0]);
+  expect(urls).toContain('http://api.test/kiosk/setup-options?surface=kiosk_web');
+});

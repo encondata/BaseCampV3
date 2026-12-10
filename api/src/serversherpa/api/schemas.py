@@ -1409,9 +1409,23 @@ class StatusValueOut(BaseModel):
     is_active: bool
     # 0-100 or null (excluded from the weighted-progress calc)
     progress_weight: int | None = None
+    # where an asset status may be picked, per surface (yes / no / dev); the
+    # effective dict for every asset row, null for other record types
+    availability: dict[str, str] | None = None
     # populated only on the devtools-gated listing — an entity-scoped read
     # has no business paying for the count query
     usage_count: int | None = None
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _effective_availability(cls, data, handler):
+        """An asset row never reports a raw null: rows nobody has edited
+        yet read through the is_active fallback."""
+        out = handler(data)
+        if getattr(data, "record_type", None) == "asset":
+            from serversherpa.status.availability import effective_availability
+            out.availability = effective_availability(data)
+        return out
 
 
 class StatusValueCreateIn(BaseModel):
@@ -1429,6 +1443,8 @@ class StatusValueCreateIn(BaseModel):
     # code (the routes' _err convention), not pydantic's own type-coercion
     # error shape.
     progress_weight: Any = None
+    # Any for the same reason: the route validates it (invalid_availability)
+    availability: Any = None
 
 
 class StatusValueUpdateIn(BaseModel):
@@ -1444,6 +1460,7 @@ class StatusValueUpdateIn(BaseModel):
     # see StatusValueCreateIn.progress_weight — Any so validation stays in
     # the route with the shared error code
     progress_weight: Any = None
+    availability: Any = None
 
 
 class SiteLookupOut(BaseModel):
@@ -3926,6 +3943,8 @@ class SetupOptionsOut(BaseModel):
     scan_types: list[SetupOptionScanType]
     # every active site, for a Time Clock station's no-move Site step
     sites: list[SetupOptionSite]
+    # a returned scan type is there only because the caller is a developer
+    developer_only_included: bool = False
 
 
 class KioskReaderIn(BaseModel):

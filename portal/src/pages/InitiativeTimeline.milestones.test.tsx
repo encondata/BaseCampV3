@@ -76,7 +76,7 @@ function initiative(over: Partial<InitiativeItem> = {}): InitiativeItem {
 
 const STATUSES: StatusValue[] = [{
   record_type: 'initiative', key: 'scheduled', label: 'Scheduled', description: '',
-  color: '#1668a7', sort_order: 0, is_active: true, usage_count: null, progress_weight: null,
+  color: '#1668a7', sort_order: 0, is_active: true, usage_count: null, availability: null, progress_weight: null,
 }];
 
 const DENVER = initiative();

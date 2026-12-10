@@ -7,7 +7,9 @@ or, when that is blank, by `serial_number` among live assets (case-
 insensitive). Every other cell is a new value; a blank cell means "no
 change" and nothing is ever cleared. Make + model resolve against the
 catalog (assets/model_index), client and site against non-archived records
-by name, status against active asset statuses by key or label. An unknown
+by name, status against the asset statuses offered on Portal to the person
+running it, by key or label (a cell repeating the asset's current status is
+always accepted as no change, offered or not). An unknown
 or ambiguous value — or a serial shared by several live assets — leaves the
 row in `attention` with candidates until the admin picks one (an override)
 or skips the row; anything that cannot be fixed by a pick is an `error`
@@ -48,6 +50,7 @@ from serversherpa.scans.manual import (
     stamp_rule_failure,
 )
 from serversherpa.services.audit import audit, diff, snapshot
+from serversherpa.status.availability import person_is_developer, pickable_asset_statuses
 from serversherpa.status_rules.engine import RuleExecutionError
 
 __all__ = ["BulkImportError"]
@@ -160,12 +163,13 @@ def _asset_number(text: str) -> int | None:
 
 # ── reference data ──────────────────────────────────────────────────
 
-async def load_reference(db: AsyncSession, numbered: list[tuple[int, dict]]) -> dict:
+async def load_reference(db: AsyncSession, numbered: list[tuple[int, dict]], *,
+                         developer: bool) -> dict:
     """Everything preview (and apply) needs, loaded once for the whole file:
     the file's assets by Asset ID (live and archived) and by serial (every
     live asset sharing it), the holders of the file's RFID tags and new
-    serials, the model catalog, non-archived clients and sites, active
-    asset statuses, and name maps (archived / inactive included) for the
+    serials, the model catalog, non-archived clients and sites, the asset
+    statuses offered on Portal (to a developer, when `developer`), and name maps (archived / inactive included) for the
     diff's old values.
 
     `asset_id` values past Postgres's bigint range are left out of the
@@ -219,7 +223,7 @@ async def load_reference(db: AsyncSession, numbered: list[tuple[int, dict]]) -> 
         .order_by(StatusValue.sort_order, natural(StatusValue.key))))
     clients = [c for c in all_clients if c.archived_at is None]
     sites = [s for s in all_sites if s.archived_at is None]
-    statuses = [s for s in all_statuses if s.is_active]
+    statuses = await pickable_asset_statuses(db, "portal", developer)
 
     def index(objs, keys) -> dict[str, list]:
         out: dict[str, list] = {}
@@ -242,6 +246,7 @@ async def load_reference(db: AsyncSession, numbered: list[tuple[int, dict]]) -> 
         "client_names": {c.id: c.name for c in all_clients},
         "site_names": {s.id: s.name for s in all_sites},
         "status_labels": {s.key: s.label for s in all_statuses},
+        "all_statuses": {s.key: s for s in all_statuses},
     }
 
 
@@ -353,6 +358,14 @@ def _yes_no(value: bool | None) -> str | None:
 
 # ── preview ─────────────────────────────────────────────────────────
 
+def _names_current_status(ref: dict, asset: Asset, cell: str) -> bool:
+    """Whether the cell repeats the asset's own status, by key or label. Any
+    availability counts, so an export re-uploaded as-is is never flagged."""
+    current = ref["all_statuses"].get(asset.status)
+    return bool(cell and current is not None
+                and _squash(cell) in {_squash(current.key), _squash(current.label)})
+
+
 def _resolve_row(ref: dict, n: int, row: dict, picks: dict[str, str]) -> dict:
     errors: list[str] = []
     issues: list[dict] = []
@@ -414,7 +427,10 @@ def _resolve_row(ref: dict, n: int, row: dict, picks: dict[str, str]) -> dict:
             names = ref[f"{col}_names"]
             change(attr, col, str(obj.id), names.get(getattr(asset, attr)), obj.name)
 
-    status = _resolve(ref, "status", row["status"], picks.get("status"), issues, errors)
+    status = None
+    if not (asset is not None and not picks.get("status")
+            and _names_current_status(ref, asset, row["status"])):
+        status = _resolve(ref, "status", row["status"], picks.get("status"), issues, errors)
     if status is not None and asset is not None and asset.status != status.key:
         change("status", "status", status.key,
                ref["status_labels"].get(asset.status, asset.status), status.label)
@@ -456,10 +472,13 @@ def _flag_duplicates(rows: list[dict], key: str, sentence) -> None:
 
 async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]], *,
                        overrides: dict[int, dict[str, str]] | None = None,
-                       skip: set[int] | None = None, ref: dict | None = None) -> dict:
+                       skip: set[int] | None = None, ref: dict | None = None,
+                       developer: bool) -> dict:
     """`ref` lets a caller that already loaded the reference data pass it
-    in instead of paying for a second load."""
-    ref = ref if ref is not None else await load_reference(db, numbered)
+    in instead of paying for a second load. `developer` is whether the person
+    running the preview may pick developer-only statuses."""
+    ref = ref if ref is not None else await load_reference(
+        db, numbered, developer=developer)
     overrides = overrides or {}
     skip = skip or set()
     out: list[dict] = []
@@ -572,10 +591,12 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
     # loaded once, up front, and kept alive for the whole apply: `preview_rows`
     # reuses it instead of loading its own copy, and the write loop below reads
     # every approved row's asset straight out of it instead of re-querying
-    ref = await load_reference(db, numbered)
+    developer = await person_is_developer(db, job.committed_by or job.created_by)
+    ref = await load_reference(db, numbered, developer=developer)
     assets = _assets_by_id(ref)
 
-    preview = await preview_rows(db, numbered, overrides=overrides, skip=skip, ref=ref)
+    preview = await preview_rows(db, numbered, overrides=overrides, skip=skip, ref=ref,
+                                 developer=developer)
     if not preview["can_commit"]:
         invalid = invalid_rows(preview)
         job.status, job.error = "failed", "rows_invalid"
@@ -698,11 +719,10 @@ def build_template_csv() -> str:
     return build_rows_csv(SAMPLE_ROWS)
 
 
-async def _reference_lists(db: AsyncSession) -> list[tuple[str, list[str]]]:
-    statuses = (await db.execute(
-        select(StatusValue.key, StatusValue.label)
-        .where(StatusValue.record_type == RECORD_TYPE, StatusValue.is_active.is_(True))
-        .order_by(StatusValue.sort_order, natural(StatusValue.key)))).all()
+async def _reference_lists(db: AsyncSession, *,
+                           developer: bool) -> list[tuple[str, list[str]]]:
+    statuses = [(s.key, s.label)
+                for s in await pickable_asset_statuses(db, "portal", developer)]
     models = await db.scalars(select(AssetModel).order_by(natural(AssetModel.make), natural(AssetModel.model)))
     clients = await db.scalars(
         select(Client.name).where(Client.archived_at.is_(None)).order_by(natural(Client.name)))
@@ -713,16 +733,17 @@ async def _reference_lists(db: AsyncSession) -> list[tuple[str, list[str]]]:
             ("Clients", list(clients)), ("Sites", list(sites))]
 
 
-async def build_template_xlsx(db: AsyncSession) -> bytes:
-    return build_rows_xlsx(SAMPLE_ROWS, await _reference_lists(db))
+async def build_template_xlsx(db: AsyncSession, *, developer: bool) -> bytes:
+    return build_rows_xlsx(SAMPLE_ROWS, await _reference_lists(db, developer=developer))
 
 
 async def export_rows(db: AsyncSession) -> list[dict]:
     """Every live asset in template shape, by Asset ID, so an export
     re-uploads as all-unchanged. That does not always hold: an asset on an
-    archived client or site, in an inactive status, or on a model whose
-    "make model" another catalog row spells the same comes back needing
-    attention, since the sheet round-trips names, not ids."""
+    archived client or site, or on a model whose "make model" another
+    catalog row spells the same comes back needing attention, since the
+    sheet round-trips names, not ids. An inactive status is fine: an
+    unchanged status is accepted even when it is no longer offered."""
     model_names = {m.id: (m.make, m.model) for m in await db.scalars(select(AssetModel))}
     client_names = {c.id: c.name for c in await db.scalars(select(Client))}
     site_names = {s.id: s.name for s in await db.scalars(select(Site))}
@@ -747,5 +768,6 @@ async def export_rows(db: AsyncSession) -> list[dict]:
     return out
 
 
-async def build_export_xlsx(db: AsyncSession) -> bytes:
-    return build_rows_xlsx(await export_rows(db), await _reference_lists(db))
+async def build_export_xlsx(db: AsyncSession, *, developer: bool) -> bytes:
+    return build_rows_xlsx(await export_rows(db),
+                          await _reference_lists(db, developer=developer))

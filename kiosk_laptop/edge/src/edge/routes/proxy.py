@@ -61,6 +61,19 @@ def cache_key(path: str, query: str) -> str:
     return f"{path}?{query}" if query else path
 
 
+def shareable(path: str, body: str) -> bool:
+    """False for a setup-options body that lists scan types only because the
+    signed-in person is a developer: the cache is shared by everyone on this
+    laptop, so that list must never land in it."""
+    if not path.startswith("/kiosk/setup-options"):
+        return True
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return True
+    return not (isinstance(data, dict) and data.get("developer_only_included") is True)
+
+
 def store_cache(store: Store, key: str, status: int, body: str) -> None:
     store.run("INSERT INTO cache (key, status, body, stored_at) VALUES (?, ?, ?, ?) "
               "ON CONFLICT(key) DO UPDATE SET status = excluded.status, body = excluded.body, "
@@ -258,7 +271,7 @@ async def forward(request: Request, path: str) -> Response:
             resp = await st.upstream.request(method, target, content=body, headers=headers)
     except CloudOffline:
         return _offline_answer(st.store, session, method, path, query, cacheable)
-    if cacheable and resp.status_code == 200:
+    if cacheable and resp.status_code == 200 and shareable(path, resp.text):
         store_cache(st.store, target, 200, resp.text)
     if path == HEARTBEAT and resp.status_code == 200:
         _apply_clear_setup(st.store, resp)

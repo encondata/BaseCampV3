@@ -12,10 +12,11 @@ import SettingsCard from './SettingsCard';
 import type { SectionProps } from './types';
 
 const labelOf = (key: string, statuses: StatusValue[] | null) =>
-  statuses?.find((s) => s.record_type === 'asset' && s.key === key)?.label ?? key;
+  statuses?.find((s) => s.key === key)?.label ?? key;
 
 function options(statuses: StatusValue[] | null, current: string[]): ComboOption[] {
-  const active = (statuses ?? []).filter((s) => s.record_type === 'asset' && s.is_active);
+  // the server already sent only what this kiosk's surface offers
+  const active = statuses ?? [];
   const out: ComboOption[] = active.map((s) => ({ value: s.key, label: s.label }));
   // a stored key that's retired (or a vocabulary that failed to load) still shows
   for (const k of current) {

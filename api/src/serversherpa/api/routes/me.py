@@ -81,6 +81,7 @@ from serversherpa.services.auth import revoke_family
 from serversherpa.services.password_policy import apply_password
 from serversherpa.services.sessions import live_session_rows
 from serversherpa.services.storage import presign_get
+from serversherpa.status.availability import is_developer
 
 router = APIRouter(prefix="/auth/me", tags=["me"])
 
@@ -518,7 +519,8 @@ async def create_my_asset_watch(
     try:
         watch = await add_asset_watch(
             db, user.person.id, asset_id=body.asset_id, initiative_id=body.initiative_id,
-            condition=body.condition, status=body.status)
+            condition=body.condition, status=body.status,
+            developer=is_developer(user))
         out = await asset_watch_out(db, watch)
     except AssetWatchError as err:
         raise _watch_http(err) from None
@@ -534,7 +536,8 @@ async def update_my_asset_watch(
     asset, and a new time."""
     try:
         watch = await change_asset_watch(db, user.person.id, watch_id,
-                                         condition=body.condition, status=body.status)
+                                         condition=body.condition, status=body.status,
+                                         developer=is_developer(user))
         out = await asset_watch_out(db, watch)
     except AssetWatchError as err:
         raise _watch_http(err) from None

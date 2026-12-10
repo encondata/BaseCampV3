@@ -11,12 +11,12 @@
  * components/statusRules/RuleEditorModal.tsx (house form styling: .pf-form
  * 2-col grid, .modal-section headings, .pf-error).
  *
- * Self-contained: fetches listInitiatives() + listStatusValues() +
- * listSites() itself on mount (Promise.all) rather than taking them as
- * props — the move/scan-type/site vocabularies are cheap lookups this
- * modal is the only consumer of. Moves are filtered to unarchived
- * planned/in_progress MOVE initiatives (the only ones a device should be
- * assigned to); scan types to active asset-record-type status values.
+ * Self-contained: fetches listInitiatives() + listSites() itself on mount
+ * (Promise.all) rather than taking them as props — the move/site
+ * vocabularies are cheap lookups this modal is the only consumer of. Moves
+ * are filtered to unarchived planned/in_progress MOVE initiatives (the only
+ * ones a device should be assigned to). Scan types are the asset statuses
+ * offered on the device's own surface (follows the Type select).
  *
  * Registration dates (`token_expires_at`/`registered_at`) are never
  * editable here — that's RegisterDaysModal + the page's Register/Renew/
@@ -26,9 +26,10 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 
 import {
-  ApiError, createDevice, listInitiatives, listSites, listStatusValues, patchDevice,
+  ApiError, createDevice, listInitiatives, listSites, patchDevice,
   type DeviceItem, type DeviceWrite, type InitiativeItem, type SiteItem, type StatusValue,
 } from '../../lib/api';
+import { listKioskAssetStatuses } from '../../lib/kioskStatuses';
 
 interface TypeOption { value: string; label: string }
 
@@ -54,7 +55,6 @@ interface FormState {
 
 interface LoadedData {
   initiatives: InitiativeItem[];
-  statuses: StatusValue[];
   sites: SiteItem[];
 }
 
@@ -129,6 +129,7 @@ export default function DeviceEditModal({
   const isCreate = device === null;
 
   const [data, setData] = useState<LoadedData | null>(null);
+  const [statuses, setStatuses] = useState<StatusValue[]>([]);
   const [loadError, setLoadError] = useState('');
   const [form, setForm] = useState<FormState>(() => formFromDevice(device));
   const [saving, setSaving] = useState(false);
@@ -136,9 +137,9 @@ export default function DeviceEditModal({
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listInitiatives(), listStatusValues(), listSites()])
-      .then(([initiatives, statuses, sites]) => {
-        if (!cancelled) setData({ initiatives, statuses, sites });
+    Promise.all([listInitiatives(), listSites()])
+      .then(([initiatives, sites]) => {
+        if (!cancelled) setData({ initiatives, sites });
       })
       .catch(() => {
         if (!cancelled) setLoadError("Couldn't load form data — try again.");
@@ -146,13 +147,37 @@ export default function DeviceEditModal({
     return () => { cancelled = true; };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    listKioskAssetStatuses(form.subType || null)
+      .then((list) => {
+        if (cancelled) return;
+        setStatuses(list);
+        // a new device's pick is dropped when a Type change leaves it unoffered
+        if (isCreate) {
+          setForm((f) => (f.scanStatus && !list.some((x) => x.key === f.scanStatus)
+            ? { ...f, scanStatus: '' } : f));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError("Couldn't load form data — try again.");
+      });
+    return () => { cancelled = true; };
+  }, [form.subType, isCreate]);
+
   const moveOptions = useMemo(() => (data?.initiatives ?? []).filter((i) =>
     i.initiative_type === 'move' && (i.status === 'planned' || i.status === 'in_progress') && i.archived_at == null,
   ), [data]);
 
-  const scanOptions = useMemo(() => (data?.statuses ?? []).filter((s) =>
-    s.record_type === 'asset' && s.is_active,
-  ), [data]);
+  // The device's current scan type always shows, even when its surface doesn't offer it.
+  const scanOptions = useMemo(() => (
+    device?.scan_status && !statuses.some((s) => s.key === device.scan_status)
+      ? [...statuses, {
+        key: device.scan_status, label: device.scan_status_label ?? device.scan_status,
+        color: device.scan_status_color ?? '#888888',
+      } as StatusValue]
+      : statuses
+  ), [statuses, device]);
 
   const scanPreview = scanOptions.find((s) => s.key === form.scanStatus);
 

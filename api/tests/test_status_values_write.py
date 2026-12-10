@@ -415,3 +415,111 @@ async def test_progress_weight_edit_is_audited(client, db, seeded_user):
     assert audit_row is not None
     assert audit_row.changes["progress_weight"]["to"] == 50
     assert audit_row.changes["progress_weight"]["from"] == 15
+
+
+# ---------------------------------------------------------------------------
+# availability — per-surface picker settings on asset statuses
+# ---------------------------------------------------------------------------
+
+ALL_YES = {"portal": "yes", "kiosk_web": "yes", "kiosk_app": "yes"}
+
+
+def _asset_body(key, **extra):
+    return {"record_type": "asset", "key": key, "label": key.title(),
+            "color": "#336699", **extra}
+
+
+async def test_create_asset_status_defaults_to_yes_everywhere(
+        client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av1@test.example.com")
+    resp = await client.post("/status-values", headers=hdrs,
+                             json=_asset_body("avdefault"))
+    assert resp.status_code == 201
+    assert resp.json()["availability"] == ALL_YES
+    assert resp.json()["is_active"] is True
+
+
+async def test_create_asset_status_with_availability(client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av2@test.example.com")
+    sent = {"portal": "no", "kiosk_web": "dev", "kiosk_app": "yes"}
+    resp = await client.post("/status-values", headers=hdrs,
+                             json=_asset_body("avsent", availability=sent))
+    assert resp.status_code == 201
+    assert resp.json()["availability"] == sent
+    assert resp.json()["is_active"] is True
+
+
+async def test_create_asset_status_all_no_is_inactive(client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av2b@test.example.com")
+    resp = await client.post("/status-values", headers=hdrs, json=_asset_body(
+        "avnone", availability={"portal": "no", "kiosk_web": "no",
+                                "kiosk_app": "no"}))
+    assert resp.status_code == 201
+    assert resp.json()["is_active"] is False
+
+
+async def test_patch_availability_syncs_is_active(client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av3@test.example.com")
+    all_no = {"portal": "no", "kiosk_web": "no", "kiosk_app": "no"}
+    resp = await client.patch("/status-values/asset/staged", headers=hdrs,
+                              json={"availability": all_no})
+    assert resp.status_code == 200
+    assert resp.json()["availability"] == all_no
+    assert resp.json()["is_active"] is False
+
+    only_app_dev = {**all_no, "kiosk_app": "dev"}
+    resp = await client.patch("/status-values/asset/staged", headers=hdrs,
+                              json={"availability": only_app_dev})
+    assert resp.json()["is_active"] is True
+
+    rows = (await db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "status_value", AuditLog.action == "update",
+        AuditLog.entity_id == "asset:staged"))).all()
+    assert rows and all("availability" in r.changes for r in rows)
+
+
+async def test_patch_is_active_on_asset_is_422_use_availability(
+        client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av4@test.example.com")
+    resp = await client.patch("/status-values/asset/staged", headers=hdrs,
+                              json={"is_active": False})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "use_availability"
+
+
+async def test_bad_availability_is_422(client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av5@test.example.com")
+    bad = [
+        {"portal": "yes", "kiosk_web": "yes"},
+        {**ALL_YES, "extra": "yes"},
+        {**ALL_YES, "portal": "maybe"},
+        ["yes", "yes", "yes"],
+    ]
+    for value in bad:
+        resp = await client.patch("/status-values/asset/staged", headers=hdrs,
+                                  json={"availability": value})
+        assert resp.status_code == 422, value
+        assert resp.json()["detail"]["code"] == "invalid_availability"
+        resp = await client.post("/status-values", headers=hdrs, json=_asset_body(
+            "avbad", availability=value))
+        assert resp.status_code == 422, value
+        assert resp.json()["detail"]["code"] == "invalid_availability"
+
+
+async def test_availability_on_site_status_is_422(client, db, seeded_user):
+    hdrs = await _make(db, client, "developer", "av6@test.example.com")
+    resp = await client.post("/status-values", headers=hdrs, json={
+        "record_type": "site", "key": "avsite", "label": "Av Site",
+        "color": "#336699", "availability": ALL_YES})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "availability_not_supported"
+    resp = await client.patch("/status-values/site/planned", headers=hdrs,
+                              json={"availability": ALL_YES})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "availability_not_supported"
+    # the site checkbox keeps working
+    resp = await client.patch("/status-values/site/planned", headers=hdrs,
+                              json={"is_active": False})
+    assert resp.status_code == 200
+    assert resp.json()["is_active"] is False
+    assert resp.json()["availability"] is None

@@ -20,7 +20,7 @@ import {
 
 const api = vi.hoisted(() => ({
   listInitiatives: vi.fn(),
-  listStatusValues: vi.fn(),
+  listAssetStatuses: vi.fn(),
   listSites: vi.fn(),
   createDevice: vi.fn(),
   patchDevice: vi.fn(),
@@ -70,13 +70,13 @@ const INITIATIVES: InitiativeItem[] = [
 
 const STATUSES: StatusValue[] = [
   { record_type: 'asset', key: 'idle', label: 'Idle', description: '', color: '#178a4c',
-    sort_order: 1, is_active: true, usage_count: null, progress_weight: null },
+    sort_order: 1, is_active: true, usage_count: null, availability: null, progress_weight: null },
   { record_type: 'asset', key: 'scanning', label: 'Scanning', description: '', color: '#a36207',
-    sort_order: 2, is_active: true, usage_count: null, progress_weight: null },
+    sort_order: 2, is_active: true, usage_count: null, availability: null, progress_weight: null },
   { record_type: 'asset', key: 'retired', label: 'Retired', description: '', color: '#c03540',
-    sort_order: 3, is_active: false, usage_count: null, progress_weight: null },
+    sort_order: 3, is_active: false, usage_count: null, availability: null, progress_weight: null },
   { record_type: 'site', key: 'active', label: 'Active', description: '', color: '#178a4c',
-    sort_order: 1, is_active: true, usage_count: null, progress_weight: null },
+    sort_order: 1, is_active: true, usage_count: null, availability: null, progress_weight: null },
 ];
 
 const SITES: SiteItem[] = [
@@ -109,7 +109,9 @@ const DEVICE: DeviceItem = {
 beforeEach(() => {
   vi.clearAllMocks();
   api.listInitiatives.mockResolvedValue(INITIATIVES);
-  api.listStatusValues.mockResolvedValue(STATUSES);
+  // the server sends only what the surface offers
+  api.listAssetStatuses.mockResolvedValue(
+    STATUSES.filter((s) => s.record_type === 'asset' && s.is_active));
   api.listSites.mockResolvedValue(SITES);
 });
 
@@ -265,4 +267,81 @@ it('shows the mapped error text when the save call rejects with bad_scan_status'
   await user.click(screen.getByRole('button', { name: 'Save' }));
 
   expect(await screen.findByText('Pick a valid scan type.')).not.toBeNull();
+});
+
+it('asks for the statuses of the surface the sub type runs on, following the Type select', async () => {
+  const user = userEvent.setup();
+  renderCreate(ALL_KIOSK_TYPE_OPTIONS);
+  await screen.findByLabelText('Name');
+
+  // no sub type yet: both kiosk lists, intersected
+  await waitFor(() => {
+    expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_web');
+    expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app');
+  });
+
+  await user.selectOptions(screen.getByLabelText('Type'), 'android');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_app'));
+
+  await user.selectOptions(screen.getByLabelText('Type'), 'web');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_web'));
+});
+
+it('an existing android device asks kiosk_app and a laptop asks kiosk_web', async () => {
+  renderEdit({ ...DEVICE, sub_type: 'android' });
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app'));
+  expect(api.listAssetStatuses).not.toHaveBeenCalledWith('kiosk_web');
+  cleanup();
+  api.listAssetStatuses.mockClear();
+  renderEdit({ ...DEVICE, sub_type: 'laptop' });
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_web'));
+});
+
+it('keeps showing the current scan type when its surface does not offer it, and saving leaves it alone', async () => {
+  const user = userEvent.setup();
+  api.patchDevice.mockResolvedValue(DEVICE);
+  // android kiosk on 'retired'; the kiosk_app list only offers idle/scanning
+  api.listAssetStatuses.mockResolvedValue(
+    STATUSES.filter((s) => s.record_type === 'asset' && s.is_active));
+  renderEdit({ ...DEVICE, sub_type: 'android', scan_status: 'retired',
+               scan_status_label: 'Retired', scan_status_color: '#c03540' });
+
+  const select = await screen.findByLabelText('Scan Type') as HTMLSelectElement;
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app'));
+  expect(select.value).toBe('retired');
+  expect(Array.from(select.options).map((o) => o.textContent)).toContain('Retired');
+
+  const version = screen.getByLabelText('Version') as HTMLInputElement;
+  await user.clear(version);
+  await user.type(version, '9.9.9');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(api.patchDevice).toHaveBeenCalledTimes(1));
+  expect(api.patchDevice).toHaveBeenCalledWith('d1', { version: '9.9.9' });
+});
+
+it('create mode: a Type change that no longer offers the picked scan type clears it', async () => {
+  const user = userEvent.setup();
+  api.listAssetStatuses.mockImplementation(async (surface: string) => {
+    const asset = STATUSES.filter((s) => s.record_type === 'asset' && s.is_active);
+    return surface === 'kiosk_web' ? asset.filter((s) => s.key !== 'scanning') : asset;
+  });
+  renderCreate(ALL_KIOSK_TYPE_OPTIONS);
+  await screen.findByLabelText('Name');
+  await user.selectOptions(screen.getByLabelText('Type'), 'android');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_app'));
+  const select = screen.getByLabelText('Scan Type') as HTMLSelectElement;
+  await user.selectOptions(select, 'scanning');
+  expect(select.value).toBe('scanning');
+
+  await user.selectOptions(screen.getByLabelText('Type'), 'web');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_web'));
+  await waitFor(() => expect(select.value).toBe(''));
+
+  // the form state is cleared too, not just the select's display: it is what gets sent
+  api.createDevice.mockResolvedValue({ ...DEVICE, id: 'new-2' });
+  await user.type(screen.getByLabelText('Name'), 'kiosk-web-1');
+  await user.click(screen.getByRole('button', { name: /Create kiosk/i }));
+  await waitFor(() => expect(api.createDevice).toHaveBeenCalledTimes(1));
+  expect(api.createDevice.mock.calls[0][0]).toMatchObject({ sub_type: 'web', scan_status: null });
 });

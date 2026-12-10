@@ -38,6 +38,7 @@ from serversherpa.scans.manual import (
     stamp_rule_failure,
 )
 from serversherpa.services.audit import audit, diff, snapshot
+from serversherpa.status.availability import is_developer
 from serversherpa.status.labels import UNKNOWN_COLOR, status_labels
 from serversherpa.status_rules.engine import RuleExecutionError
 
@@ -131,7 +132,7 @@ async def bulk_update_template(
                                  'attachment; filename="assets-update-template.csv"'})
     if format == "xlsx":
         return Response(
-            await bulk_update.build_template_xlsx(db), media_type=XLSX_MEDIA_TYPE,
+            await bulk_update.build_template_xlsx(db, developer=is_developer(actor)), media_type=XLSX_MEDIA_TYPE,
             headers={"Content-Disposition":
                      'attachment; filename="assets-update-template.xlsx"'})
     raise _err(422, "unknown_format")
@@ -152,7 +153,7 @@ async def bulk_update_export(
                                  'attachment; filename="assets-export.csv"'})
     if format == "xlsx":
         return Response(
-            await bulk_update.build_export_xlsx(db), media_type=XLSX_MEDIA_TYPE,
+            await bulk_update.build_export_xlsx(db, developer=is_developer(actor)), media_type=XLSX_MEDIA_TYPE,
             headers={"Content-Disposition":
                      'attachment; filename="assets-export.xlsx"'})
     raise _err(422, "unknown_format")
@@ -186,7 +187,8 @@ async def create_bulk_update_job(
           action="asset_bulk_update_job_create",
           changes={"job_id": {"from": None, "to": str(job.id)},
                    "filename": {"from": None, "to": filename}})
-    preview = bulk_update.listing(await bulk_update.preview_rows(db, numbered))
+    preview = bulk_update.listing(await bulk_update.preview_rows(
+        db, numbered, developer=is_developer(actor)))
     await db.commit()
     return {"job_id": str(job.id), "preview": preview}
 
@@ -205,7 +207,8 @@ async def preview_bulk_update_job(
         raise _err(409, "job_not_editable")
     overrides, skip = _bulk_picks(await _bulk_body(request))
     numbered = [(r["row"], r["cells"]) for r in job.payload or []]
-    preview = await bulk_update.preview_rows(db, numbered, overrides=overrides, skip=skip)
+    preview = await bulk_update.preview_rows(
+        db, numbered, overrides=overrides, skip=skip, developer=is_developer(actor))
     return bulk_update.listing(preview)
 
 
@@ -231,7 +234,8 @@ async def commit_bulk_update_job(
     approve_all = body.get("approve_all") is True
 
     numbered = [(r["row"], r["cells"]) for r in job.payload or []]
-    preview = await bulk_update.preview_rows(db, numbered, overrides=overrides, skip=skip)
+    preview = await bulk_update.preview_rows(
+        db, numbered, overrides=overrides, skip=skip, developer=is_developer(actor))
     if not preview["can_commit"]:
         raise _err(422, "rows_invalid", rows=bulk_update.invalid_rows(preview))
 

@@ -16,6 +16,10 @@ from serversherpa.api.schemas import (
 from serversherpa.db.models import StatusValue
 from serversherpa.db.ordering import natural
 from serversherpa.services.audit import audit, diff, snapshot
+from serversherpa.status.availability import (
+    SURFACES, derived_is_active, is_developer, pickable_asset_statuses,
+    validate_availability,
+)
 from serversherpa.status.labels import active_statuses
 from serversherpa.status.registry import (
     STATUS_RECORD_TYPES, STATUS_REGISTRY, StatusRecordType,
@@ -24,7 +28,7 @@ from serversherpa.status.registry import (
 router = APIRouter(prefix="/status-values", tags=["status-values"])
 
 STATUS_FIELDS = ["label", "description", "color", "sort_order", "is_active",
-                  "progress_weight"]
+                  "progress_weight", "availability"]
 
 # every mutable column is NOT NULL (0012_status_values.py:33-38), but the
 # update schema types them `X | None` and exclude_unset INCLUDES an explicitly
@@ -60,6 +64,13 @@ def _validate_progress_weight(value: object) -> int | None:
     if not (0 <= value <= 100):
         raise _err(422, "invalid_progress_weight")
     return value
+
+
+def _validate_availability(value: object) -> dict[str, str]:
+    try:
+        return validate_availability(value)
+    except ValueError:
+        raise _err(422, "invalid_availability") from None
 
 
 async def _usage_counts(db: DbSession, rt: StatusRecordType) -> dict[str, int]:
@@ -100,11 +111,20 @@ async def list_status_values(
     db: DbSession,
     actor: CurrentUser,
     record_type: str | None = None,
+    surface: str | None = None,
 ) -> list[StatusValueOut]:
+    if surface is not None and record_type != "asset":
+        raise _err(422, "surface_not_supported")
     if record_type is not None:
         rt = _record_type(record_type)
         if not actor.access.can(rt.resource, "view"):
             raise _err(403, "forbidden")
+        if surface is not None:
+            if surface not in (*SURFACES, "any"):
+                raise _err(422, "unknown_surface")
+            return [StatusValueOut.model_validate(r)
+                    for r in await pickable_asset_statuses(
+                        db, surface, is_developer(actor))]
         return [StatusValueOut.model_validate(r) for r in await active_statuses(db, rt.id)]
 
     # the unfiltered listing spans every record type — that is the Variables
@@ -136,11 +156,20 @@ async def create_status_value(
     if existing is not None:
         raise _err(409, "status_value_exists")
     weight = _validate_progress_weight(body.progress_weight)
+    availability = None
+    if rt.id == "asset":
+        availability = (_validate_availability(body.availability)
+                        if body.availability is not None
+                        else {s: "yes" for s in SURFACES})
+    elif body.availability is not None:
+        raise _err(422, "availability_not_supported")
     row = StatusValue(
         record_type=rt.id, key=body.key, label=body.label,
         description=body.description, color=body.color,
-        sort_order=body.sort_order, is_active=True,
-        progress_weight=weight,
+        sort_order=body.sort_order,
+        is_active=(True if availability is None
+                   else derived_is_active(availability)),
+        availability=availability, progress_weight=weight,
         updated_at=datetime.now(UTC),
     )
     db.add(row)
@@ -172,6 +201,16 @@ async def update_status_value(
     # rather than reject null outright, unlike the fields above
     if "progress_weight" in data:
         data["progress_weight"] = _validate_progress_weight(data["progress_weight"])
+    # availability is the asset vocabulary's picker setting and the source of
+    # its is_active; other record types keep the plain checkbox
+    if rt.id == "asset":
+        if "is_active" in data:
+            raise _err(422, "use_availability")
+        if "availability" in data:
+            data["availability"] = _validate_availability(data["availability"])
+            data["is_active"] = derived_is_active(data["availability"])
+    elif "availability" in data:
+        raise _err(422, "availability_not_supported")
     before = snapshot(row, STATUS_FIELDS)
     # no in-loop guard: `value is not None` would silently DROP is_active=False
     # (the whole retirement mechanism). exclude_unset already means "the caller

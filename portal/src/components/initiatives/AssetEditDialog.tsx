@@ -8,7 +8,7 @@
       unopened null collapses to false the first time this dialog is
       saved. Per the design spec this is acceptable: a move asset either
       gets explicitly verified/flagged here or it doesn't. ────────────── */
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 
 import ComboBox from '../ComboBox';
 import {
@@ -26,6 +26,16 @@ export default function AssetEditDialog({ asset, moveStatuses, onClose, onSaved 
   onSaved: () => Promise<void> | void;
 }) {
   const [status, setStatus] = useState(asset.status);
+  // The row's current status always shows, even when the portal doesn't offer
+  // it (retired, or hidden from this surface).
+  const statusOptions = useMemo(() => {
+    const out: { value: string; label: string; sub?: string }[] =
+      moveStatuses.map((s) => ({ value: s.key, label: s.label }));
+    if (!moveStatuses.some((s) => s.key === asset.status)) {
+      out.push({ value: asset.status, label: asset.status_label, sub: 'Not in the active list' });
+    }
+    return out;
+  }, [moveStatuses, asset.status, asset.status_label]);
   const [wave, setWave] = useState(asset.priority_wave ?? '');
   const [owner, setOwner] = useState(asset.owner ?? '');
   const [disposition, setDisposition] = useState(asset.disposition ?? '');
@@ -54,7 +64,8 @@ export default function AssetEditDialog({ asset, moveStatuses, onClose, onSaved 
     setError('');
     try {
       await updateInitiativeAsset(asset.id, {
-        status,
+        // an untouched status is not re-sent
+        ...(status !== asset.status ? { status } : {}),
         priority_wave: wave || null,
         disposition: disposition || null,
         owner: owner || null,
@@ -111,7 +122,7 @@ export default function AssetEditDialog({ asset, moveStatuses, onClose, onSaved 
                   value={status}
                   disabled={saving}
                   onChange={setStatus}
-                  options={moveStatuses.map((s) => ({ value: s.key, label: s.label }))}
+                  options={statusOptions}
                 /></div>
               <div><label>Wave</label>
                 <input value={wave} maxLength={30} disabled={saving}

@@ -102,10 +102,10 @@ const asset = (over: Partial<AssetItem> = {}): AssetItem => ({
 const STATUSES: StatusValue[] = [
   { record_type: 'asset', key: 'in_transit', label: 'In Transit',
     description: '', color: '#1668a7', sort_order: 1, is_active: true,
-    usage_count: null, progress_weight: 50 },
+    usage_count: null, availability: null, progress_weight: 50 },
   { record_type: 'asset', key: 'labeled', label: 'Labeled',
     description: '', color: '#178a4c', sort_order: 2, is_active: true,
-    usage_count: null, progress_weight: 10 },
+    usage_count: null, availability: null, progress_weight: 10 },
 ];
 
 const ASSETS: AssetItem[] = [

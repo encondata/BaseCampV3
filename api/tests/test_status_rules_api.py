@@ -549,3 +549,52 @@ async def test_rule_names_are_looked_up_once_for_the_whole_list(client, db, seed
     await add_rule("B")
     await add_rule("C")
     assert await list_rules(3) == one
+
+
+async def test_rule_schema_offers_kiosk_only_status(client, db, seeded_user):
+    from tests.test_status_values_write import _make
+    await db.execute(text(
+        "UPDATE status_values SET availability = CAST(:a AS jsonb) "
+        "WHERE record_type = 'asset' AND key = 'racked'"),
+        {"a": '{"portal": "no", "kiosk_web": "no", "kiosk_app": "yes"}'})
+    await db.execute(text(
+        "UPDATE status_values SET availability = CAST(:a AS jsonb) "
+        "WHERE record_type = 'asset' AND key = 'in_transit'"),
+        {"a": '{"portal": "dev", "kiosk_web": "dev", "kiosk_app": "dev"}'})
+    await db.commit()
+
+    async def triggers(hdrs):
+        resp = await client.get("/status-rules/schema", headers=hdrs)
+        assert resp.status_code == 200, resp.text
+        return {s["value"] for s in resp.json()["trigger_statuses"]}
+
+    admin = await login_admin(client, db, seeded_user)
+    seen = await triggers(admin)
+    assert "racked" in seen and "in_transit" not in seen
+    developer = await _make(db, client, "developer", "rules-dev@test.example.com")
+    assert "in_transit" in await triggers(developer)
+
+
+async def test_rule_schema_hides_developer_status_everywhere(client, db, seeded_user):
+    from tests.test_status_values_write import _make
+    await db.execute(text(
+        "UPDATE status_values SET availability = CAST(:a AS jsonb) "
+        "WHERE record_type = 'asset' AND key = 'in_transit'"),
+        {"a": '{"portal": "dev", "kiosk_web": "dev", "kiosk_app": "dev"}'})
+    await db.commit()
+
+    async def every_asset_list(hdrs):
+        body = (await client.get("/status-rules/schema", headers=hdrs)).json()
+        lists = [{o["value"] for o in body["trigger_statuses"]}]
+        fields = {f["key"]: f for f in body["condition_fields"]}
+        for key in ("asset.status", "initiative_asset.status"):
+            lists.append({o["value"] for o in fields[key]["options"]})
+        actions = {a["key"]: a for a in body["actions"]}
+        for key in ("set_asset_status", "set_initiative_asset_status"):
+            lists.append({o["value"] for o in actions[key]["params"][0]["options"]})
+        return lists
+
+    admin = await login_admin(client, db, seeded_user)
+    assert all("in_transit" not in s and "racked" in s for s in await every_asset_list(admin))
+    developer = await _make(db, client, "developer", "rules-dev2@test.example.com")
+    assert all("in_transit" in s for s in await every_asset_list(developer))

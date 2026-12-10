@@ -330,7 +330,7 @@ class OkHttpKioskApi(
     // ── setup & sync ────────────────────────────────────────────────
 
     override suspend fun setupOptions(): SetupOptions =
-        parse(authed { url(apiUrl("/kiosk/setup-options")).get() }, SetupOptions.serializer())
+        parse(authed { url(apiUrl("/kiosk/setup-options?surface=kiosk_app")).get() }, SetupOptions.serializer())
 
     override suspend fun submitSetup(body: KioskSetupIn): KioskSetupResult =
         parse(authed { url(apiUrl("/kiosk/setup")).post(jsonBody(KioskSetupIn.serializer(), body)) }, KioskSetupResult.serializer())

@@ -59,6 +59,7 @@ async def mk_asset(db, number, serial, name=None, archived=False, **fields):
 
 
 async def preview(db, rows, **kw):
+    kw.setdefault("developer", False)
     return await bu.preview_rows(db, bu.number_json_rows(rows), **kw)
 
 
@@ -625,7 +626,7 @@ async def test_template_round_trips_through_parse_upload(db):
     await mk_client(db, "Acme")
     await mk_client(db, "Gone", archived=True)
     await mk_site(db, "DC West")
-    blob = await bu.build_template_xlsx(db)
+    blob = await bu.build_template_xlsx(db, developer=False)
     assert bu.parse_upload("t.xlsx", blob) == from_csv
     wb = openpyxl.load_workbook(io.BytesIO(blob))
     assert wb.sheetnames == ["Assets", "Reference"]
@@ -656,7 +657,7 @@ async def test_export_of_two_assets_previews_as_all_unchanged(db):
     assert rows[1]["has_rails"] == "" and rows[1]["status"] == "unknown"
 
     for numbered in (bu.parse_upload("e.csv", bu.build_rows_csv(rows).encode()),
-                     bu.parse_upload("e.xlsx", await bu.build_export_xlsx(db))):
-        p = await bu.preview_rows(db, numbered)
+                     bu.parse_upload("e.xlsx", await bu.build_export_xlsx(db, developer=False))):
+        p = await bu.preview_rows(db, numbered, developer=False)
         assert p["counts"] == {"update": 0, "unchanged": 2, "attention": 0, "error": 0,
                                "skipped": 0}, p["rows"]

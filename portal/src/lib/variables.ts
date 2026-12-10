@@ -1,7 +1,7 @@
 // Pure helpers for the Variables page. Kept out of the component so they can
 // be tested without a live API — same convention as lib/sites.ts.
 import { naturalCompare } from './naturalSort';
-import type { AssetCategoryOut, SiteLookup, StatusValue, WorkerLevel } from './api';
+import type { Availability, AvailabilityValue, AssetCategoryOut, SiteLookup, StatusValue, WorkerLevel } from './api';
 import type { ColumnDef } from './listTools';
 
 /* ── list column registries ──────────────────────────────────────────
@@ -142,6 +142,18 @@ export function previewOrder(
   return [...sorted.slice(0, idx), newLevel, ...sorted.slice(idx)];
 }
 
+export const AVAILABILITY_LABEL: Record<AvailabilityValue, string> = {
+  yes: 'Yes', no: 'No', dev: 'Developers only',
+};
+export const SURFACE_LABEL: Record<keyof Availability, string> = {
+  portal: 'Portal', kiosk_web: 'Kiosk web', kiosk_app: 'Kiosk app',
+};
+export const SURFACES: (keyof Availability)[] = ['portal', 'kiosk_web', 'kiosk_app'];
+export const AVAILABILITY_VALUES: AvailabilityValue[] = ['yes', 'no', 'dev'];
+
+const availabilityChanged = (a: Availability, b: Availability) =>
+  SURFACES.some((k) => a[k] !== b[k]);
+
 export interface StatusForm {
   record_type: string;
   key: string;
@@ -150,6 +162,8 @@ export interface StatusForm {
   color: string;
   sort_order: string;   // form state is a string; coerced on the way out
   is_active: boolean;
+  // Asset rows only; other record types carry the seeded value but never send it.
+  availability: Availability;
   // asset only (editor gates on record_type); form state is a
   // string, and unlike sort_order an EMPTY string is a *valid* input here
   // (it means "null" — the status is excluded from progress). See
@@ -215,6 +229,10 @@ export function recordTypeOptions(
     .map((t) => ({ value: t, label: t }));
 }
 
+const ALL_YES: Availability = { portal: 'yes', kiosk_web: 'yes', kiosk_app: 'yes' };
+const ALL_NO: Availability = { portal: 'no', kiosk_web: 'no', kiosk_app: 'no' };
+export const DEFAULT_AVAILABILITY: Availability = ALL_YES;
+
 export function statusFormFromValue(v: StatusValue): StatusForm {
   return {
     record_type: v.record_type,
@@ -224,12 +242,14 @@ export function statusFormFromValue(v: StatusValue): StatusForm {
     color: v.color,
     sort_order: String(v.sort_order),
     is_active: v.is_active,
+    availability: v.availability ?? (v.is_active ? ALL_YES : ALL_NO),
     progress_weight: v.progress_weight == null ? '' : String(v.progress_weight),
   };
 }
 
 export function statusCreatePayload(form: StatusForm): Record<string, unknown> {
   return {
+    ...(form.record_type === 'asset' ? { availability: form.availability } : {}),
     record_type: form.record_type,
     key: form.key,
     label: form.label,
@@ -256,7 +276,13 @@ export function statusUpdatePayload(
   if (Number(form.sort_order) !== original.sort_order) {
     out.sort_order = Number(form.sort_order);
   }
-  if (form.is_active !== original.is_active) out.is_active = form.is_active;
+  if (original.record_type === 'asset') {
+    // The server derives is_active from availability and refuses it here.
+    const before = original.availability ?? (original.is_active ? ALL_YES : ALL_NO);
+    if (availabilityChanged(form.availability, before)) out.availability = form.availability;
+  } else if (form.is_active !== original.is_active) {
+    out.is_active = form.is_active;
+  }
   // Only asset rows render this field; for any other record
   // type form.progress_weight stays at whatever statusFormFromValue seeded
   // it to, so it diffs to "unchanged" and never affects unrelated saves.
@@ -434,7 +460,29 @@ export function needsAssetCategoryCreate(
   return original === null && createdKey === null;
 }
 
+// CSV export of the Statuses tab. The three availability columns are empty
+// for record types that have no such settings.
+const availabilityCsv = (surface: keyof Availability) => (v: StatusValue) =>
+  v.availability ? AVAILABILITY_LABEL[v.availability[surface]] : '';
+
+export const STATUS_CSV_COLUMNS: [string, (v: StatusValue) => string][] = [
+  ['Record type', (v) => v.record_type],
+  ['Key', (v) => v.key],
+  ['Label', (v) => v.label],
+  ['Description', (v) => v.description],
+  ['Color', (v) => v.color],
+  ['Sort order', (v) => String(v.sort_order)],
+  ['Active', (v) => String(v.is_active)],
+  ['Portal', availabilityCsv('portal')],
+  ['Kiosk web', availabilityCsv('kiosk_web')],
+  ['Kiosk app', availabilityCsv('kiosk_app')],
+  ['In use', (v) => String(v.usage_count ?? 0)],
+];
+
 // Fit: default columns + trailing ≤ LIST_FIT.page (1172px).
+// Active holds three chips ("Portal ✕ · Web ✕ · App ✕", measured ≈ 202px at the default list
+// size) on one line, so it carries a 248px floor (the widest row, "Portal Dev · Web Dev · App Dev", measures 241px); it was ellipsizing at
+// 75px (1024px viewport) and 150px (1440px). Lists scroll sideways below their floors.
 export const STATUS_COLUMNS: ColumnDef[] = [
   { key: 'record_type', label: 'Type', width: '0.8fr', default: true },
   { key: 'key', label: 'Key', width: '1fr', default: true },
@@ -442,7 +490,7 @@ export const STATUS_COLUMNS: ColumnDef[] = [
   { key: 'description', label: 'Description', width: '2fr', default: true },
   { key: 'color', label: 'Color', width: '0.8fr', default: true },
   { key: 'sort_order', label: 'Order', width: '0.6fr', default: true },
-  { key: 'is_active', label: 'Active', width: '0.6fr', default: true },
+  { key: 'is_active', label: 'Active', width: '1.4fr', min: 248, default: true },
   { key: 'usage_count', label: 'In use', width: '0.7fr', default: true },
 ];
 

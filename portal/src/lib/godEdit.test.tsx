@@ -144,3 +144,14 @@ it('toggle is a no-op while godMode is off', () => {
 
   expect(screen.getByTestId('editing').textContent).toBe('false');
 });
+
+it('a combo cell keeps showing the current value when the lookup does not offer it', () => {
+  const field: GodField<Row & { label: string }> = {
+    column: 'status', field: 'status', kind: 'combo',
+    fromRow: () => 'retired', options: () => [{ value: 'shipped', label: 'Shipped' }],
+    currentLabel: (r) => r.label,
+  };
+  render(<GodCell row={{ id: 'r1', name: 'x', label: 'Retired' }} gf={field}
+                  patch={vi.fn()} onRowSaved={vi.fn()} errorMap={{}} />);
+  expect(screen.getByDisplayValue('Retired')).toBeTruthy();
+});

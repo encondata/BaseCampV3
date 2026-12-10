@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ updateAsset: vi.fn() }));
@@ -13,7 +13,7 @@ vi.mock('../../auth/AuthContext', () => ({
 
 import AssetEditModal from './AssetEditModal';
 import { ApiError } from '../../lib/api';
-import type { AssetItem } from '../../lib/api';
+import type { AssetItem, StatusValue } from '../../lib/api';
 
 afterEach(cleanup);
 
@@ -40,5 +40,24 @@ describe('AssetEditModal rule failures', () => {
     fireEvent.click(screen.getByText('Save'));
     expect(await screen.findByText("Rule 'Stage it' failed: unknown status no-such-status"))
       .toBeTruthy();
+  });
+});
+
+describe('AssetEditModal current status', () => {
+  const shipped = { key: 'shipped', label: 'Shipped' } as StatusValue;
+
+  it('keeps the current status that is not offered, and saving does not send a status change', async () => {
+    api.updateAsset.mockResolvedValue(makeAsset());
+    render(<AssetEditModal asset={makeAsset({ status: 'retired', status_label: 'Retired' })}
+                           statuses={[shipped]} clients={[]} sites={[]}
+                           existingSerials={new Set()} canChange
+                           onClose={() => {}} onSaved={async () => {}} />);
+    const input = screen.getByDisplayValue('Retired');
+    fireEvent.focus(input);
+    fireEvent.mouseDown(input);
+    expect(await screen.findByText('Not in the active list')).toBeTruthy();
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(api.updateAsset).toHaveBeenCalled());
+    expect(api.updateAsset.mock.calls[0][1]).not.toHaveProperty('status');
   });
 });

@@ -37,6 +37,7 @@ from serversherpa.services.device_online import is_offline
 from serversherpa.services.kiosk_config import ConfigError
 from serversherpa.services.move_password import KIOSK_MOVE_SOURCE
 from serversherpa.services.router_agent import resolve_router_copies
+from serversherpa.status.availability import is_developer
 
 router = APIRouter(prefix="/devices", tags=["devices"])
 sounds_router = APIRouter(prefix="/kiosk-sounds", tags=["devices"])
@@ -614,7 +615,7 @@ def sync_state_for(device: Device) -> str:
     return "pending"
 
 
-async def _detail_for(db: DbSession, device_id: uuid.UUID) -> dict:
+async def _detail_for(db: DbSession, device_id: uuid.UUID, developer: bool) -> dict:
     """The list row plus config, sync state, setup and scan type options."""
     row = (await db.execute(
         _device_query().where(Device.id == device_id))).one_or_none()
@@ -632,7 +633,7 @@ async def _detail_for(db: DbSession, device_id: uuid.UUID) -> dict:
             site_role = "source"
         elif d.site_id == initiative.destination_site_id:
             site_role = "destination"
-    options = (await allowed_scan_types(db, d)
+    options = (await allowed_scan_types(db, d, developer)
                if d.device_type == "kiosk" else [])
     personal_person = personal_biometric = None
     owner = (await db.get(Person, d.personal_person_id)
@@ -691,7 +692,7 @@ async def get_device(
     device_id: uuid.UUID, db: DbSession,
     actor: AuthContext = require_permission("scanning_hardware", "view"),
 ) -> dict:
-    return await _detail_for(db, device_id)
+    return await _detail_for(db, device_id, is_developer(actor))
 
 
 # sub_types whose kiosk app doesn't sync settings yet (phase 1): editable
@@ -735,7 +736,7 @@ async def _store_portal_config(db: DbSession, device_id: uuid.UUID, doc: Any,
     if changed:
         device.updated_at = now
     await db.commit()
-    return await _detail_for(db, device_id)
+    return await _detail_for(db, device_id, is_developer(actor))
 
 
 @router.put("/{device_id}/config", response_model=DeviceDetail)
@@ -776,13 +777,15 @@ async def patch_device_scan_type(
     actor: AuthContext = require_permission("scanning_hardware", "change"),
 ) -> dict:
     """Change the kiosk's scan type, limited to Kiosk Setup's options (see
-    routes/kiosk.allowed_scan_types). The kiosk picks it up on its next
-    check-in."""
+    routes/kiosk.allowed_scan_types: the statuses this kiosk's surface
+    offers, developer-only ones only when the caller is a developer). The
+    kiosk picks it up on its next check-in."""
     _require_super_admin(actor)
     device = await _locked_kiosk(db, device_id)
     if device.current_initiative_id is None:
         raise _err(422, "no_move")
-    allowed = {t.key for t in await allowed_scan_types(db, device)}
+    allowed = {t.key for t in await allowed_scan_types(
+        db, device, is_developer(actor))}
     if body.scan_status not in allowed:
         raise _err(422, "bad_scan_status")
     if device.scan_status != body.scan_status:
@@ -794,7 +797,7 @@ async def patch_device_scan_type(
               changes={"source": "portal",
                        "scan_status": {"from": before, "to": body.scan_status}})
     await db.commit()
-    return await _detail_for(db, device_id)
+    return await _detail_for(db, device_id, is_developer(actor))
 
 
 # GET /devices/{id}/personal-candidates answers at most this many people
@@ -888,7 +891,7 @@ async def put_device_personal(
               changes={"person_id": {"from": str(before) if before else None,
                                      "to": str(after) if after else None}})
     await db.commit()
-    return await _detail_for(db, device_id)
+    return await _detail_for(db, device_id, is_developer(actor))
 
 
 @router.delete("/{device_id}/biometric", status_code=204)

@@ -417,4 +417,4 @@ async def test_label_station_offers_only_labeled_as_its_scan_type(client, db, se
     body, device_id = await _setup_body(db)
     await client.post("/kiosk/setup", headers=hdrs, json={**body, "station_type": "label"})
     device = await _device(db, device_id)
-    assert [t.key for t in await allowed_scan_types(db, device)] == ["labeled"]
+    assert [t.key for t in await allowed_scan_types(db, device, False)] == ["labeled"]

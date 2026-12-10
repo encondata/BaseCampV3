@@ -254,7 +254,7 @@ final class URLSessionKioskApi: KioskApi {
     // MARK: setup & sync
 
     func setupOptions() async throws -> SetupOptions {
-        try Self.parse(await authed { try Self.request(Self.url("\($0)/kiosk/setup-options")) })
+        try Self.parse(await authed { try Self.request(Self.url("\($0)/kiosk/setup-options?surface=kiosk_app")) })
     }
 
     func submitSetup(_ body: KioskSetupIn) async throws -> KioskSetupResult {

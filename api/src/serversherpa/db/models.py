@@ -686,6 +686,10 @@ class StatusValue(Base):
     # 0-100 or null (excluded from the weighted-progress calc); generic
     # column, seeded for the asset vocabulary's workflow statuses
     progress_weight: Mapped[int | None] = mapped_column(Integer)
+    # Asset statuses only: {"portal","kiosk_web","kiosk_app"} -> yes/no/dev.
+    # NULL reads as all "yes" (active) or all "no" (inactive); see
+    # status/availability.py.
+    availability: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class Site(Base):

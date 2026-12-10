@@ -45,7 +45,7 @@ const api = vi.hoisted(() => ({
   getDevice: vi.fn(),
   getDeviceConfigHistory: vi.fn(),
   listKioskSounds: vi.fn(),
-  listStatusValues: vi.fn(),
+  listAssetStatuses: vi.fn(),
   putDeviceConfig: vi.fn(),
   resetDeviceConfig: vi.fn(),
   setDeviceScanType: vi.fn(),
@@ -128,7 +128,7 @@ beforeEach(() => {
   api.getDevice.mockResolvedValue(detail());
   api.getDeviceConfigHistory.mockResolvedValue(HISTORY);
   api.listKioskSounds.mockResolvedValue([]);
-  api.listStatusValues.mockResolvedValue([
+  api.listAssetStatuses.mockResolvedValue([
     { record_type: 'asset', key: 'pre_stage', label: 'Pre-Stage', description: '', color: '#888',
       sort_order: 1, is_active: true, usage_count: null, progress_weight: null },
   ]);
@@ -895,4 +895,12 @@ it.each([
   expect(screen.queryByRole('button', { name: 'Watching' })).toBeNull();
   expect(headerActions()).toBeNull();
   expect(api.getWatchState).not.toHaveBeenCalled();
+});
+
+it('loads the checkpoint statuses for the kiosk\'s own surface, not the full listing', async () => {
+  api.getDevice.mockResolvedValue(detail({ sub_type: 'android' }));
+  renderAt('/hardware/kiosks/k1');
+  expect(await screen.findByRole('heading', { name: /Kiosk 97F0/ })).not.toBeNull();
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app'));
+  expect(api.listAssetStatuses).not.toHaveBeenCalledWith('kiosk_web');
 });
