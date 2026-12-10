@@ -296,3 +296,26 @@ it('an existing android device asks kiosk_app and a laptop asks kiosk_web', asyn
   renderEdit({ ...DEVICE, sub_type: 'laptop' });
   await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_web'));
 });
+
+it('keeps showing the current scan type when its surface does not offer it, and saving leaves it alone', async () => {
+  const user = userEvent.setup();
+  api.patchDevice.mockResolvedValue(DEVICE);
+  // android kiosk on 'retired'; the kiosk_app list only offers idle/scanning
+  api.listAssetStatuses.mockResolvedValue(
+    STATUSES.filter((s) => s.record_type === 'asset' && s.is_active));
+  renderEdit({ ...DEVICE, sub_type: 'android', scan_status: 'retired',
+               scan_status_label: 'Retired', scan_status_color: '#c03540' });
+
+  const select = await screen.findByLabelText('Scan Type') as HTMLSelectElement;
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app'));
+  expect(select.value).toBe('retired');
+  expect(Array.from(select.options).map((o) => o.textContent)).toContain('Retired');
+
+  const version = screen.getByLabelText('Version') as HTMLInputElement;
+  await user.clear(version);
+  await user.type(version, '9.9.9');
+  await user.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => expect(api.patchDevice).toHaveBeenCalledTimes(1));
+  expect(api.patchDevice).toHaveBeenCalledWith('d1', { version: '9.9.9' });
+});

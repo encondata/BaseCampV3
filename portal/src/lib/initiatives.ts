@@ -584,7 +584,8 @@ export function MOVE_ASSET_EDIT_FIELDS(
     { column: 'vendor_involved', field: 'vendor_involved', kind: 'bool',
       fromRow: (r) => triFromBool(r.vendor_involved), toPatch: boolTriToPatch },
     { column: 'status', field: 'status', kind: 'select',
-      fromRow: (r) => r.status, options: lookups.statuses },
+      fromRow: (r) => r.status, options: lookups.statuses,
+      currentLabel: (r) => r.status_label },
   ];
 }
 

@@ -311,10 +311,9 @@ export default function InitiativeDetail() {
   const [assetsError, setAssetsError] = useState('');
   const [assetsQuery, setAssetsQuery] = useState('');
   // moveStatuses (unfiltered) feeds the progress bar and donut; the edit
-  // dialog gets what the portal may set, the inline god cells any-surface.
+  // dialog and the inline god cells get what the portal may set.
   const [moveStatuses, setMoveStatuses] = useState<StatusValue[]>([]);
   const [portalStatuses, setPortalStatuses] = useState<StatusValue[]>([]);
-  const [anyStatuses, setAnyStatuses] = useState<StatusValue[]>([]);
   const [editingAsset, setEditingAsset] = useState<InitiativeAssetRow | null>(null);
   // The row whose Watch modal is open, and the person's own asset watches: a row menu's
   // "Watch…" reads "Watching…" for an asset they watch on this initiative.
@@ -445,8 +444,8 @@ export default function InitiativeDetail() {
     });
   }, [assets, assetsFilters, assetsQuery, assetsSortKey, assetsSortDir, assetsHaystack]);
   const assetGodFields = useMemo(() => MOVE_ASSET_EDIT_FIELDS({
-    statuses: () => anyStatuses.map((s) => ({ value: s.key, label: s.label })),
-  }), [anyStatuses]);
+    statuses: () => portalStatuses.map((s) => ({ value: s.key, label: s.label })),
+  }), [portalStatuses]);
   const assetGodFieldFor = (column: string) => assetGodFields.find((f) => f.column === column);
   // Direct state splice, not a runAssets()/refetch — mirrors People's
   // replacePerson: the freshly-patched row comes back from PATCH already.
@@ -498,7 +497,6 @@ export default function InitiativeDetail() {
     if (!initiative || initiative.initiative_type !== 'move') return;
     void listAssetStatuses().then(setMoveStatuses).catch(() => {});
     void listAssetStatuses('portal').then(setPortalStatuses).catch(() => {});
-    void listAssetStatuses('any').then(setAnyStatuses).catch(() => {});
   }, [initiative?.id, initiative?.initiative_type]);
 
   useEffect(() => {

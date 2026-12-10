@@ -161,7 +161,15 @@ export default function DeviceEditModal({
     i.initiative_type === 'move' && (i.status === 'planned' || i.status === 'in_progress') && i.archived_at == null,
   ), [data]);
 
-  const scanOptions = statuses;
+  // The device's current scan type always shows, even when its surface doesn't offer it.
+  const scanOptions = useMemo(() => (
+    device?.scan_status && !statuses.some((s) => s.key === device.scan_status)
+      ? [...statuses, {
+        key: device.scan_status, label: device.scan_status_label ?? device.scan_status,
+        color: device.scan_status_color ?? '#888888',
+      } as StatusValue]
+      : statuses
+  ), [statuses, device]);
 
   const scanPreview = scanOptions.find((s) => s.key === form.scanStatus);
 

@@ -27,6 +27,7 @@ export interface GodField<T> {
   fromRow: (row: T) => string;           // row -> input value ('' for null)
   toPatch?: (raw: string) => unknown;    // default: trimmed string, '' -> null
   options?: () => ComboOption[];         // combo/select sources (page lookups, lazily read)
+  currentLabel?: (row: T) => string;     // label for a current value the options don't offer
 }
 
 export function defaultToPatch(raw: string): unknown {
@@ -144,6 +145,14 @@ export function GodCell<T>({ row, gf, patch, onRowSaved, errorMap, disabled, idO
 
   const toPatch = gf.toPatch ?? defaultToPatch;
 
+  // The record's current value always shows, even when the lookup doesn't offer it.
+  const optionList = (): ComboOption[] => {
+    const opts = gf.options?.() ?? [];
+    return seed && gf.currentLabel && !opts.some((o) => o.value === seed)
+      ? [...opts, { value: seed, label: gf.currentLabel(row) }]
+      : opts;
+  };
+
   async function commit(raw: string) {
     if (inFlight.current) return;
 
@@ -198,7 +207,7 @@ export function GodCell<T>({ row, gf, patch, onRowSaved, errorMap, disabled, idO
   } else if (gf.kind === 'combo') {
     control = (
       <ComboBox
-        options={gf.options?.() ?? []}
+        options={optionList()}
         value={value}
         onChange={(v) => { setValue(v); void commit(v); }}
         disabled={saving}
@@ -227,7 +236,7 @@ export function GodCell<T>({ row, gf, patch, onRowSaved, errorMap, disabled, idO
         onClick={stop}
       >
         <option value="">—</option>
-        {(gf.options?.() ?? []).map((o) => (
+        {optionList().map((o) => (
           <option key={o.value} value={o.value}>{o.label}</option>
         ))}
       </select>
