@@ -681,6 +681,9 @@ ui_init() {
   if [ "${KIOSK_SETUP_PLAIN:-0}" != 1 ] && command -v whiptail >/dev/null 2>&1 && tty_ok; then
     UI=whiptail
   fi
+  # Open the answers here, in the main shell, so screens that read inside
+  # $(...) (the picker, the Custom server boxes) share one read position.
+  if [ "$UI" = plain ] && [ "$KIOSK_SETUP_YES" != 1 ]; then plain_open || true; fi
 }
 
 # wt ARGS...: run whiptail on the tty; prints its answer, returns its rc.
@@ -709,14 +712,18 @@ wt_size() {
   printf '%s %s' "$h" "$w"
 }
 
+# plain_open: open the answer tty on fd 7, once; 1 when it won't open.
+plain_open() {
+  [ "$PLAIN_FD_OPEN" != 1 ] || return 0
+  { : <"$TTY_IN"; } 2>/dev/null || return 1
+  exec 7<"$TTY_IN"
+  PLAIN_FD_OPEN=1
+}
+
 # plain_read VAR: one line from the tty into VAR; 1 on EOF or no tty.
 plain_read() {
   local line
-  if [ "$PLAIN_FD_OPEN" != 1 ]; then
-    { : <"$TTY_IN"; } 2>/dev/null || return 1
-    exec 7<"$TTY_IN"
-    PLAIN_FD_OPEN=1
-  fi
+  plain_open || return 1
   IFS= read -r line <&7 || [ -n "$line" ] || return 1
   printf -v "$1" '%s' "$line"
 }
@@ -799,6 +806,23 @@ ui_menu() {
   done
 }
 
+# ui_input TITLE TEXT DEFAULT: prints the answer (in plain mode an empty
+# answer is DEFAULT); 1 on Cancel, Esc or EOF.
+ui_input() {
+  local ans size
+  if [ "$UI" = whiptail ]; then
+    size=$(wt_size "$2" 8)
+    # shellcheck disable=SC2086  # size is "HEIGHT WIDTH"
+    wt --backtitle "$BACKTITLE" --title "$1" --inputbox "$2" $size "$3" || return 1   # Cancel 1, Esc 255
+    return 0
+  fi
+  plain_title "$1"; tty_say "$2"
+  [ -z "$3" ] || tty_say "Press Enter to keep: $3"
+  plain_ask '> '
+  plain_read ans || { tty_say ''; return 1; }
+  printf '%s' "${ans:-$3}"
+}
+
 # ui_msg TITLE TEXT
 ui_msg() {
   local ans size
@@ -874,6 +898,49 @@ checklist_screen() {
   done
 }
 
+# ask_address TEXT DEFAULT: one Custom server address box, asked again with
+# the reason (and the answer as its default) until the answer is usable.
+# Prints the address without surrounding spaces or trailing slashes; 1 = back
+# (an empty answer, Cancel or Esc).
+ask_address() {
+  local def="$2" ans why
+  while :; do
+    ans=$(ui_input "Custom server" "$1" "$def") || return 1
+    ans="${ans#"${ans%%[![:space:]]*}"}"
+    ans="${ans%"${ans##*[![:space:]]}"}"
+    ans=$(trim_slashes "$ans")
+    [ -n "$ans" ] || return 1
+    if why=$(check_server_url "$ans"); then printf '%s' "$ans"; return 0; fi
+    ui_msg "Custom server" "$why"
+    def=$ans
+  done
+}
+
+# ask_typed: the Custom server boxes (API address, portal address, app
+# version); sets TYPED_API, TYPED_PORTAL and TYPED_CHANNEL once all three are
+# in. 1 = back to the picker. Each box starts from an earlier try in this
+# run, else the flags, else this laptop's custom settings.
+ask_typed() {
+  local api0="$TYPED_API" portal0="$TYPED_PORTAL" chan0="$TYPED_CHANNEL" api portal chan def
+  [ -n "$api0" ] || api0=$OPT_API_URL
+  [ -n "$portal0" ] || portal0=$OPT_PORTAL_URL
+  if [ "${CURRENT_ENV:-none}" = custom ]; then
+    [ -n "$api0" ] || api0=$(trim_slashes "$SAVED_API")
+    [ -n "$portal0" ] || portal0=$(trim_slashes "$SAVED_PORTAL")
+  fi
+  [ -n "$chan0" ] || chan0=${OPT_CHANNEL:-$SAVED_CHANNEL}
+  case "$chan0" in stable|beta|edge) ;; *) chan0=stable ;; esac
+  api=$(ask_address "Type the API address of the server, like http://10.10.48.20:8000. Leave it empty to go back." \
+    "$api0") || return 1
+  # A changed API address suggests its own portal address.
+  if [ "$api" = "$api0" ] && [ -n "$portal0" ]; then def=$portal0; else def=$(derive_portal "$api"); fi
+  portal=$(ask_address "Type the portal address of the server (where its web app opens). Leave it empty to go back." \
+    "$def") || return 1
+  chan=$(ui_menu "Custom server" "Choose the app version for this laptop." "$chan0" \
+    stable "Stable  released versions" beta "Beta  release candidates" edge "Edge  every build of main") || return 1
+  TYPED_API=$api; TYPED_PORTAL=$portal; TYPED_CHANNEL=$chan
+}
+
 # pick_env: set CHOSEN_ENV (CURRENT_ENV is set by the caller). 1 = quit.
 pick_env() {
   local cur="${CURRENT_ENV:-none}" def env desc note items
@@ -909,7 +976,9 @@ pick_env() {
   fi
   while :; do
     items=()
-    for env in prod rc dev edge custom; do
+    # Custom (keep current settings) only on a custom laptop; Custom server
+    # (typed) on every laptop.
+    for env in prod rc dev edge custom typed; do
       [ "$env" != custom ] || [ "$cur" = custom ] || continue
       desc=$(env_desc "$env")
       [ "$env" != "$cur" ] || desc="$desc (current)"
@@ -918,6 +987,9 @@ pick_env() {
     env=$(ui_menu "$TITLE_ENV" \
       "Choose the servers and app version for this laptop. Press Enter to keep the highlighted choice." \
       "$def" "${items[@]}") || return 1
+    # Custom server asks for its addresses before the note (which names the
+    # typed API address); going back there shows this menu again.
+    if [ "$env" = typed ]; then ask_typed || continue; fi
     note=$(server_set_note "$cur" "$env")
     if [ -z "$note" ] || ui_yesno "Switch servers" "$note" "Continue" "Back"; then
       CHOSEN_ENV=$env

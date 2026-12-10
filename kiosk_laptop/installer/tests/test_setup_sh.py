@@ -1176,3 +1176,175 @@ def test_yes_mode_installs_a_custom_server(setup, tmp_path):
     download = next(l for l in (tmp_path / "engine.log").read_text().splitlines() if l.startswith("download|"))
     assert f"--api-url {OLD} --portal-url http://10.0.0.5:5173 --channel stable" in download
     assert download.split("|")[2] == f"{tmp_path}/{CUSTOM_DIR}"
+
+
+# ── Custom server boxes in the picker ─────────────────────────────────
+
+OLD_PORTAL = "http://10.0.0.5:5173"
+LAB = "https://api.lab.example.com"
+LAB_PORTAL = "https://portal.lab.example.com"
+API_TEXT = "Type the API address of the server, like http://10.10.48.20:8000. Leave it empty to go back."
+PORTAL_TEXT = "Type the portal address of the server (where its web app opens). Leave it empty to go back."
+VERSION_ITEMS = ["stable", "Stable  released versions", "beta", "Beta  release candidates",
+                 "edge", "Edge  every build of main"]
+CUSTOM_ITEM = "Custom server  Type a server address (a LAN or test server)"
+ASK = ('ui_init; load_saved_config; CURRENT_ENV=$(current_env); ask_typed; echo "rc=$?"; '
+       'echo "TYPED_API=$TYPED_API TYPED_PORTAL=$TYPED_PORTAL TYPED_CHANNEL=$TYPED_CHANNEL"')
+PICK = ('ui_init; load_saved_config; CURRENT_ENV=$(current_env); pick_env; '
+        'echo "rc=$? chosen=$CHOSEN_ENV TYPED_CHANNEL=$TYPED_CHANNEL TYPED_API=$TYPED_API"')
+
+
+def calls_of(tmp_path, kind):
+    """The whiptail calls with KIND (--inputbox, --menu, ...), each as its argument list."""
+    return [c.splitlines() for c in wt_calls(tmp_path) if kind in c.splitlines()]
+
+
+def arg_after(call, flag):
+    return call[call.index(flag) + 1]
+
+
+def test_ui_input_whiptail(setup, tmp_path):
+    r = setup('ui_init; ui_input T "Say" pre; echo " rc=$?"', answers=["0 typed"])
+    assert r.stdout == "typed rc=0\n"
+    call = wt_calls(tmp_path)[0].splitlines()
+    assert arg_after(call, "--inputbox") == "Say" and arg_after(call, "--title") == "T"
+    assert "--backtitle" in call and call[-1] == "pre"
+    for answers in ([], ["1"]):   # Esc, Cancel
+        assert setup('ui_init; ui_input T Say pre; echo " rc=$?"', answers=answers).stdout == " rc=1\n"
+
+
+def test_ui_input_plain(setup, tmp_path):
+    plain = {"KIOSK_SETUP_PLAIN": "1"}
+    r = setup('ui_init; ui_input T Say pre; echo; ui_input T Say pre; echo', env=plain, tty="\nhello\n")
+    assert r.stdout.splitlines() == ["pre", "hello"]
+    out = (tmp_path / "tty.out").read_text()
+    assert "== T ==\n\nSay\nPress Enter to keep: pre\n> " in out
+    (tmp_path / "tty.out").unlink()
+    assert setup('ui_init; ui_input T Say ""; echo " rc=$?"', env=plain, tty="x\n").stdout == "x rc=0\n"
+    assert "Press Enter to keep" not in (tmp_path / "tty.out").read_text()
+    assert setup('ui_init; ui_input T Say pre; echo " rc=$?"', env=plain, tty="").stdout == " rc=1\n"
+
+
+def test_ask_typed_takes_three_answers(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    r = setup(ASK, answers=[f"0 {OLD}/", f"0 {OLD_PORTAL}", "0 beta"])
+    assert r.stdout.splitlines() == ["rc=0", f"TYPED_API={OLD} TYPED_PORTAL={OLD_PORTAL} TYPED_CHANNEL=beta"]
+    api, portal, version = (c.splitlines() for c in wt_calls(tmp_path))
+    assert arg_after(api, "--inputbox") == API_TEXT and api[-1] == ""
+    assert arg_after(portal, "--inputbox") == PORTAL_TEXT and portal[-1] == ""   # no api. name to change
+    assert arg_after(version, "--menu") == "Choose the app version for this laptop."
+    assert arg_after(version, "--default-item") == "stable" and version[-6:] == VERSION_ITEMS
+    for call in (api, portal, version):
+        assert arg_after(call, "--title") == "Custom server"
+
+
+def test_ask_typed_derives_the_portal_box(setup, tmp_path):
+    setup(ASK, answers=[f"0 {LAB}"])   # then Esc in the portal box
+    assert calls_of(tmp_path, "--inputbox")[1][-1] == LAB_PORTAL
+
+
+def test_ask_typed_bad_address_says_why_and_asks_again(setup, tmp_path):
+    r = setup(ASK, answers=["0 10.0.0.5", "0", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable"])
+    calls = [c.splitlines() for c in wt_calls(tmp_path)]
+    assert arg_after(calls[1], "--msgbox") == MUST_START and arg_after(calls[1], "--title") == "Custom server"
+    assert arg_after(calls[2], "--inputbox") == API_TEXT and calls[2][-1] == "10.0.0.5"
+    assert r.stdout.splitlines() == ["rc=0", f"TYPED_API={OLD} TYPED_PORTAL={OLD_PORTAL} TYPED_CHANNEL=stable"]
+
+
+def test_ask_typed_bad_portal_says_why_and_asks_again(setup, tmp_path):
+    r = setup(ASK, answers=[f"0 {OLD}", "0 portal.lab ", "0", "0 http://a b", "0", f"0 {OLD_PORTAL}//", "0 edge"])
+    calls = [c.splitlines() for c in wt_calls(tmp_path)]
+    assert arg_after(calls[2], "--msgbox") == MUST_START
+    assert arg_after(calls[3], "--inputbox") == PORTAL_TEXT and calls[3][-1] == "portal.lab"
+    assert arg_after(calls[4], "--msgbox") == NO_SPECIALS
+    assert calls[5][-1] == "http://a b"
+    assert r.stdout.splitlines() == ["rc=0", f"TYPED_API={OLD} TYPED_PORTAL={OLD_PORTAL} TYPED_CHANNEL=edge"]
+
+
+@pytest.mark.parametrize("answers", [
+    ["0 "], ["0    "], ["1"], [],                      # empty, only spaces, Cancel, Esc in the API box
+    ["0 http://x", "0 "], ["0 http://x", "1"],          # the portal box
+    ["0 http://x", "0 http://y", "1"],                  # Cancel at the version menu
+])
+def test_ask_typed_goes_back(setup, tmp_path, answers):
+    r = setup(ASK, answers=answers)
+    # Nothing is kept until all three answers are in.
+    assert r.stdout.splitlines() == ["rc=1", "TYPED_API= TYPED_PORTAL= TYPED_CHANNEL="]
+
+
+def test_ask_typed_starts_from_a_custom_laptops_settings(setup, tmp_path):
+    write_config(tmp_path, OLD, OLD_PORTAL, "edge", f"{tmp_path}/{CUSTOM_DIR}")
+    r = setup('ui_init; load_saved_config; CURRENT_ENV=$(current_env); echo "env=$CURRENT_ENV"; ask_typed',
+              answers=[f"0 {OLD}/", f"0 {OLD_PORTAL}", "0 edge"])
+    assert r.stdout == "env=custom\n"
+    api, portal, version = (c.splitlines() for c in wt_calls(tmp_path))
+    assert api[-1] == OLD
+    assert portal[-1] == OLD_PORTAL   # the API answer is unchanged (once trimmed)
+    assert arg_after(version, "--default-item") == "edge"
+
+
+def test_ask_typed_starts_from_the_flags(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    setup(f'OPT_API_URL={LAB}; OPT_CHANNEL=edge; ' + ASK, answers=[f"0 {LAB}", f"0 {LAB_PORTAL}", "0 edge"])
+    api, portal, version = (c.splitlines() for c in wt_calls(tmp_path))
+    assert api[-1] == LAB and portal[-1] == LAB_PORTAL and arg_after(version, "--default-item") == "edge"
+    (tmp_path / "wt.log").unlink()
+    setup(f'OPT_API_URL={OLD}; OPT_PORTAL_URL={OLD_PORTAL}; ' + ASK, answers=[f"0 {OLD}"])
+    api, portal = calls_of(tmp_path, "--inputbox")
+    assert api[-1] == OLD and portal[-1] == OLD_PORTAL
+
+
+def test_picker_offers_custom_server_on_every_laptop(setup, tmp_path):
+    r = setup(PICK, answers=["0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable"])
+    assert f"rc=0 chosen=typed TYPED_CHANNEL=stable TYPED_API={OLD}" in r.stdout
+    menu = wt_calls(tmp_path)[0].splitlines()
+    assert arg_after(menu, "typed") == CUSTOM_ITEM
+    assert not calls_of(tmp_path, "--yesno")
+    for config in ((*PROD, "stable"), (OLD, OLD_PORTAL, "stable")):
+        (tmp_path / "wt.log").unlink()
+        write_config(tmp_path, *config)
+        setup(PICK, answers=["1"])
+        menu = wt_calls(tmp_path)[0].splitlines()
+        assert arg_after(menu, "typed") == CUSTOM_ITEM
+    assert "custom" in menu   # a custom laptop gets both
+
+
+def test_picker_custom_server_from_prod_shows_the_note(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    r = setup(PICK, answers=["0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable", "0"])
+    assert "rc=0 chosen=typed" in r.stdout
+    assert f"This laptop will use a separate kiosk for {OLD}. {PROD_KEPT}" in calls_of(tmp_path, "--yesno")[0]
+
+
+def test_picker_back_from_the_note_keeps_the_custom_server_answers(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    r = setup(PICK, answers=["0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 beta", "1",
+                             "0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 beta", "0"])
+    assert f"rc=0 chosen=typed TYPED_CHANNEL=beta TYPED_API={OLD}" in r.stdout
+    boxes = calls_of(tmp_path, "--inputbox")
+    assert [b[-1] for b in boxes] == ["", "", OLD, OLD_PORTAL]
+    assert arg_after(calls_of(tmp_path, "--menu")[3], "--default-item") == "beta"
+
+
+def test_picker_back_from_the_custom_server_boxes(setup, tmp_path):
+    r = setup(PICK, answers=["0 typed", "1", "0 prod"])
+    assert "rc=0 chosen=prod" in r.stdout
+    menus = calls_of(tmp_path, "--menu")
+    assert len(menus) == 2 and menus[0] == menus[1]
+
+
+def test_env_option_with_api_url_highlights_custom_server(setup, tmp_path):
+    r = setup(f'OPT_ENV=typed; OPT_API_URL={OLD}; ' + PICK,
+              answers=["0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable"])
+    assert "rc=0 chosen=typed" in r.stdout
+    assert arg_after(calls_of(tmp_path, "--menu")[0], "--default-item") == "typed"
+    assert calls_of(tmp_path, "--inputbox")[0][-1] == OLD
+
+
+def test_plain_custom_server(setup, tmp_path):
+    r = setup(PICK, env={"KIOSK_SETUP_PLAIN": "1"}, tty=f"5\n{OLD}\n{OLD_PORTAL}\n\n")
+    assert f"rc=0 chosen=typed TYPED_CHANNEL=stable TYPED_API={OLD}" in r.stdout
+    out = (tmp_path / "tty.out").read_text()
+    assert f"5) {CUSTOM_ITEM}" in out and "Leave it empty to go back." in out
+    assert "1) Stable  released versions (press Enter)" in out
+    assert not (tmp_path / "wt.log").exists()
