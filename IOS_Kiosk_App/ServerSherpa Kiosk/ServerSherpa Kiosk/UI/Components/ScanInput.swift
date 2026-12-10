@@ -139,6 +139,11 @@ enum FirstResponder {
     static func selectAll() {
         UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
     }
+
+    /// Lets go of the keyboard focus, whoever holds it (a phone's on-screen keyboard goes down).
+    static func resign() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
 }
 
 extension UIResponder {

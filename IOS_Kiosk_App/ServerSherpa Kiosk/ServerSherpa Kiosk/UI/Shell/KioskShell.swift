@@ -109,7 +109,10 @@ struct KioskShell<Content: View>: View {
     @Environment(\.kioskPalette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.container) private var container
     @State private var confirmSignOut = false
+    /// The Scan type card's model; non-nil while the card is open (a new one each opening).
+    @State private var scanTypePicker: ScanTypePickerModel?
 
     private var session: SessionData? {
         if case .authed(let s) = auth.state { return s }
@@ -121,9 +124,21 @@ struct KioskShell<Content: View>: View {
         VStack(spacing: 0) {
             if chrome { topBar }
             content()
+                .environment(\.scanTypePickerOpen, scanTypePicker != nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) { ToastHost().padding(.bottom, 12) }
             if chrome { footer }
+        }
+        // Over the top bar and the footer too, so "‹ Home" can't be tapped while it is open.
+        .overlay {
+            if let model = scanTypePicker {
+                ScanTypeDialog(model: model) { scanTypePicker = nil }
+            }
+        }
+        // The card follows the page: once the Scanning page is no longer on top it closes (a save
+        // already sent finishes on its own).
+        .onChange(of: path) { _, path in
+            if !scanTypePickerAvailable(path: path) { scanTypePicker = nil }
         }
         .background(palette.paper2)
         .statusBarHidden(true)
@@ -275,11 +290,21 @@ struct KioskShell<Content: View>: View {
 
     private var footer: some View {
         ScrollView(.horizontal, showsIndicators: false) {
+            // The handler is always passed, so a Scan item ending in " ▾" is never inert.
             ShellFooterLine(items: footerItems(selection: prefs.setupSelection, sync: sync.status, devMode: prefs.devMode,
-                                               version: config.kioskVersion, kioskMove: session?.kioskMove))
+                                               version: config.kioskVersion, kioskMove: session?.kioskMove,
+                                               scanPicker: scanTypePickerAvailable(path: path)),
+                            onScanTypes: { openScanTypes() })
         }
         .background(palette.paper.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { Rectangle().fill(palette.paperLine).frame(height: 1) }
+    }
+
+    /// The footer's Scan item: a new model each opening, which reads the saved type and loads the list.
+    private func openScanTypes() {
+        let model = ScanTypePickerModel(api: container.api, prefs: prefs, identity: identity)
+        model.open()
+        scanTypePicker = model
     }
 }
 
