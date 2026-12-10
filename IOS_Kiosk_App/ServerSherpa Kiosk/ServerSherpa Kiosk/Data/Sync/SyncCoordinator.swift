@@ -356,16 +356,12 @@ struct SyncMeta: Codable, Equatable, Sendable {
         }
     }
 
-    /// "2:14 PM" — the time alone; the kiosk syncs per shift.
+    /// "14:14" — the time alone, on a 24-hour clock; the kiosk syncs per shift.
     static func formatSyncedAt(_ iso: String) -> String { formatSyncedAt(iso, timeZone: .current) }
 
     static func formatSyncedAt(_ iso: String, timeZone: TimeZone) -> String {
         guard let date = parseInstant(iso) else { return iso }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "h:mm a"
-        return formatter.string(from: date)
+        return KioskClock.time(date, timeZone: timeZone)
     }
 
     /// Java `Instant.toString()`: `2023-11-14T22:13:20Z`, with `.SSS` only when the milliseconds are non-zero.

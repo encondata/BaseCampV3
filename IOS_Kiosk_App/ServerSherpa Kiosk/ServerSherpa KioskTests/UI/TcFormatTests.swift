@@ -30,43 +30,42 @@ struct TcFormatTests {
         #expect(formatWorked(4.6) == "5m")
     }
 
-    @Test func formatsAClockTimeAsAShortLocaleTime() {
-        let at = local(2026, 10, 20, 8, 2)
-        let text = formatClock(at, timeZone: chicago, locale: us)
-        #expect(text.contains("8:02"))
-        #expect(text.contains("AM"))
+    @Test func formatsAClockTimeOnA24HourClock() {
+        #expect(formatClock(local(2026, 10, 20, 8, 2), timeZone: chicago) == "08:02")
+        #expect(formatClock(local(2026, 10, 20, 22, 0), timeZone: chicago) == "22:00")
+        #expect(formatClock(local(2026, 10, 20, 0, 5), timeZone: chicago) == "00:05")
+        #expect(formatClock(local(2026, 10, 20, 12, 30), timeZone: chicago) == "12:30")
     }
 
     @Test func aPunchTodayIsJustItsClockTime() {
         let now = local(2026, 10, 20, 15, 0)
         let at = local(2026, 10, 20, 0, 5)
-        #expect(formatPunch(iso(at), now: now, timeZone: chicago, locale: us) == formatClock(at, timeZone: chicago, locale: us))
+        #expect(formatPunch(iso(at), now: now, timeZone: chicago, locale: us) == "00:05")
     }
 
     @Test func aPunchOnThePreviousLocalDaySaysYesterday() {
         let now = local(2026, 10, 20, 6, 30)
         let at = local(2026, 10, 19, 22, 0)
         let text = formatPunch(iso(at), now: now, timeZone: chicago, locale: us)
-        #expect(text == "yesterday \(formatClock(at, timeZone: chicago, locale: us))")
-        #expect(text.hasPrefix("yesterday 10:00"))
+        #expect(text == "yesterday 22:00")
         // across a month boundary too
         let first = local(2026, 11, 1, 7, 0)
         let late = local(2026, 10, 31, 23, 15)
-        #expect(formatPunch(iso(late), now: first, timeZone: chicago, locale: us) == "yesterday \(formatClock(late, timeZone: chicago, locale: us))")
+        #expect(formatPunch(iso(late), now: first, timeZone: chicago, locale: us) == "yesterday 23:15")
     }
 
     @Test func anOlderPunchCarriesItsShortDate() {
         let now = local(2026, 10, 20, 6, 30)
         let at = local(2026, 10, 18, 22, 0)
         let text = formatPunch(iso(at), now: now, timeZone: chicago, locale: us)
-        #expect(text == "Oct 18 \(formatClock(at, timeZone: chicago, locale: us))")
+        #expect(text == "Oct 18 22:00")
     }
 
     @Test func theDayIsTheKiosksOwnZone() {
         // 03:30 UTC on the 20th is still the 19th in Chicago: "yesterday" from Chicago's 20th.
         let now = local(2026, 10, 20, 9, 0)
         let at = ISO8601DateFormatter().date(from: "2026-10-20T03:30:00Z")!
-        #expect(formatPunch(iso(at), now: now, timeZone: chicago, locale: us).hasPrefix("yesterday 10:30"))
+        #expect(formatPunch(iso(at), now: now, timeZone: chicago, locale: us) == "yesterday 22:30")
     }
 
     @Test func aPunchThatDoesNotParseIsShownAsIs() {

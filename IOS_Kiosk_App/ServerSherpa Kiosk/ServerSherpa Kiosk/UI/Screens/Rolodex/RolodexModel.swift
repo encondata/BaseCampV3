@@ -551,14 +551,18 @@ final class RolodexModel {
         return errorText(code: e.code)
     }
 
-    /// "Offline · showing the list from 3:42 PM. Changes need a connection." (with the day when
-    /// the copy isn't from today).
+    /// "Offline · showing the list from 15:42. Changes need a connection." (with the day, "Oct 22 at
+    /// 15:42", when the copy isn't from today). The time is on a 24-hour clock.
     static func offlineText(cachedAt: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
-        let base = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-        let style = calendar.isDate(cachedAt, inSameDayAs: now)
-            ? base.hour().minute()
-            : base.month(.abbreviated).day().hour().minute()
-        return "Offline · showing the list from \(cachedAt.formatted(style)). Changes need a connection."
+        let time = KioskClock.time(cachedAt, timeZone: calendar.timeZone)
+        let when: String
+        if calendar.isDate(cachedAt, inSameDayAs: now) {
+            when = time
+        } else {
+            let day = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).month(.abbreviated).day()
+            when = "\(cachedAt.formatted(day)) at \(time)"
+        }
+        return "Offline · showing the list from \(when). Changes need a connection."
     }
 
     /// No connection, or the server failing: the offline copy shows.

@@ -336,7 +336,7 @@ private struct AskResultCard: View {
                     KioskChip(text: "Answered", tone: .green, dot: false)
                 }
                 Spacer(minLength: 0)
-                Text(result.at.formatted(date: .omitted, time: .standard)).font(KioskType.bodySmall).foregroundStyle(palette.textMute)
+                Text(KioskClock.timeWithSeconds(result.at)).font(KioskType.bodySmall).foregroundStyle(palette.textMute)
             }
             Text("Command: \(visibleCommand(result.command))").font(KioskType.mono(12)).foregroundStyle(palette.text)
                 .fixedSize(horizontal: false, vertical: true)
