@@ -319,3 +319,29 @@ it('keeps showing the current scan type when its surface does not offer it, and 
   await waitFor(() => expect(api.patchDevice).toHaveBeenCalledTimes(1));
   expect(api.patchDevice).toHaveBeenCalledWith('d1', { version: '9.9.9' });
 });
+
+it('create mode: a Type change that no longer offers the picked scan type clears it', async () => {
+  const user = userEvent.setup();
+  api.listAssetStatuses.mockImplementation(async (surface: string) => {
+    const asset = STATUSES.filter((s) => s.record_type === 'asset' && s.is_active);
+    return surface === 'kiosk_web' ? asset.filter((s) => s.key !== 'scanning') : asset;
+  });
+  renderCreate(ALL_KIOSK_TYPE_OPTIONS);
+  await screen.findByLabelText('Name');
+  await user.selectOptions(screen.getByLabelText('Type'), 'android');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_app'));
+  const select = screen.getByLabelText('Scan Type') as HTMLSelectElement;
+  await user.selectOptions(select, 'scanning');
+  expect(select.value).toBe('scanning');
+
+  await user.selectOptions(screen.getByLabelText('Type'), 'web');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_web'));
+  await waitFor(() => expect(select.value).toBe(''));
+
+  // the form state is cleared too, not just the select's display: it is what gets sent
+  api.createDevice.mockResolvedValue({ ...DEVICE, id: 'new-2' });
+  await user.type(screen.getByLabelText('Name'), 'kiosk-web-1');
+  await user.click(screen.getByRole('button', { name: /Create kiosk/i }));
+  await waitFor(() => expect(api.createDevice).toHaveBeenCalledTimes(1));
+  expect(api.createDevice.mock.calls[0][0]).toMatchObject({ sub_type: 'web', scan_status: null });
+});

@@ -21,3 +21,13 @@ it('an unknown sub type keeps the statuses offered on both kiosk surfaces', asyn
     (surface === 'kiosk_web' ? [s('a'), s('b')] : [s('b'), s('c')]));
   expect(await listKioskAssetStatuses(null)).toEqual([s('b')]);
 });
+
+it('a web kiosk drops Active and RFID-labelled statuses; an android one keeps them', async () => {
+  const list = [
+    { key: 'active', label: 'Active' }, { key: 'rfid_read', label: 'Tag RFID read' },
+    { key: 'racked', label: 'Racked' }] as never[];
+  api.listAssetStatuses.mockResolvedValue(list);
+  expect((await listKioskAssetStatuses('web')).map((x) => x.key)).toEqual(['racked']);
+  expect((await listKioskAssetStatuses('android')).map((x) => x.key))
+    .toEqual(['active', 'rfid_read', 'racked']);
+});

@@ -83,10 +83,12 @@ export default function AssetEditModal({
   // asset sitting on a retired or portal-hidden status isn't in it — seed the option back from the row, same
   // trap/fix as Workers.tsx's ProfileForm.
   const statusOptions = useMemo(() => {
-    const list = asset && !statuses.some((s) => s.key === asset.status)
-      ? [...statuses, { key: asset.status, label: asset.status_label } as StatusValue]
-      : statuses;
-    return list.map((s) => ({ value: s.key, label: s.label }));
+    const out: { value: string; label: string; sub?: string }[] =
+      statuses.map((s) => ({ value: s.key, label: s.label }));
+    if (asset && !statuses.some((s) => s.key === asset.status)) {
+      out.push({ value: asset.status, label: asset.status_label, sub: 'Not in the active list' });
+    }
+    return out;
   }, [statuses, asset]);
 
   const setField = (key: keyof AssetFormState, value: string) =>
@@ -109,7 +111,7 @@ export default function AssetEditModal({
         await createAsset(payload);
       } else {
         // an untouched status is never re-sent: the asset may sit on one the
-        // portal no longer offers, and the server would refuse the "change"
+        // portal no longer offers, and there is nothing to change"
         if (payload.status === asset.status) delete payload.status;
         await updateAsset(asset.id, payload);
       }

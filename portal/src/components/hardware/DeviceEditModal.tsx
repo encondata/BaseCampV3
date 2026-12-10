@@ -150,12 +150,20 @@ export default function DeviceEditModal({
   useEffect(() => {
     let cancelled = false;
     listKioskAssetStatuses(form.subType || null)
-      .then((list) => { if (!cancelled) setStatuses(list); })
+      .then((list) => {
+        if (cancelled) return;
+        setStatuses(list);
+        // a new device's pick is dropped when a Type change leaves it unoffered
+        if (isCreate) {
+          setForm((f) => (f.scanStatus && !list.some((x) => x.key === f.scanStatus)
+            ? { ...f, scanStatus: '' } : f));
+        }
+      })
       .catch(() => {
         if (!cancelled) setLoadError("Couldn't load form data — try again.");
       });
     return () => { cancelled = true; };
-  }, [form.subType]);
+  }, [form.subType, isCreate]);
 
   const moveOptions = useMemo(() => (data?.initiatives ?? []).filter((i) =>
     i.initiative_type === 'move' && (i.status === 'planned' || i.status === 'in_progress') && i.archived_at == null,

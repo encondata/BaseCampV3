@@ -60,7 +60,10 @@ describe('AssetEditDialog current status', () => {
     render(<AssetEditDialog asset={makeRow({ status: 'retired', status_label: 'Retired' })}
                             moveStatuses={[{ key: 'shipped', label: 'Shipped' } as StatusValue]}
                             onClose={() => {}} onSaved={async () => {}} />);
-    expect(screen.getByDisplayValue('Retired')).toBeTruthy();
+    const input = screen.getByDisplayValue('Retired');
+    fireEvent.focus(input);
+    fireEvent.mouseDown(input);
+    expect(await screen.findByText('Not in the active list')).toBeTruthy();
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() => expect(api.updateInitiativeAsset).toHaveBeenCalled());
     expect(api.updateInitiativeAsset.mock.calls[0][1]).not.toHaveProperty('status');

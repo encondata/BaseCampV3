@@ -436,6 +436,15 @@ it('opened on a Status becomes watch, that and its status are preselected once t
   expect(inFooter('Save').disabled).toBe(false);
 });
 
+it('a Status becomes watch on a status no longer offered keeps it picked, so it can be saved again', async () => {
+  api.listAssetStatuses.mockResolvedValue(STATUSES.filter((s) => s.key !== 'shipped'));
+  open({ watch: STATUS_WATCH });
+
+  await waitFor(() => expect(picker().disabled).toBe(false));
+  expect(picker().value).toBe('Shipped');
+  expect(inFooter('Save').disabled).toBe(false);
+});
+
 it('a Status becomes watch for the status it has now (which the picker leaves out) has nothing picked, and Save is off', async () => {
   const user = userEvent.setup();
   open({

@@ -52,7 +52,10 @@ describe('AssetEditModal current status', () => {
                            statuses={[shipped]} clients={[]} sites={[]}
                            existingSerials={new Set()} canChange
                            onClose={() => {}} onSaved={async () => {}} />);
-    expect(screen.getByDisplayValue('Retired')).toBeTruthy();
+    const input = screen.getByDisplayValue('Retired');
+    fireEvent.focus(input);
+    fireEvent.mouseDown(input);
+    expect(await screen.findByText('Not in the active list')).toBeTruthy();
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() => expect(api.updateAsset).toHaveBeenCalled());
     expect(api.updateAsset.mock.calls[0][1]).not.toHaveProperty('status');

@@ -29,10 +29,12 @@ export default function AssetEditDialog({ asset, moveStatuses, onClose, onSaved 
   // The row's current status always shows, even when the portal doesn't offer
   // it (retired, or hidden from this surface).
   const statusOptions = useMemo(() => {
-    const list = moveStatuses.some((s) => s.key === asset.status)
-      ? moveStatuses
-      : [...moveStatuses, { key: asset.status, label: asset.status_label } as StatusValue];
-    return list.map((s) => ({ value: s.key, label: s.label }));
+    const out: { value: string; label: string; sub?: string }[] =
+      moveStatuses.map((s) => ({ value: s.key, label: s.label }));
+    if (!moveStatuses.some((s) => s.key === asset.status)) {
+      out.push({ value: asset.status, label: asset.status_label, sub: 'Not in the active list' });
+    }
+    return out;
   }, [moveStatuses, asset.status, asset.status_label]);
   const [wave, setWave] = useState(asset.priority_wave ?? '');
   const [owner, setOwner] = useState(asset.owner ?? '');
