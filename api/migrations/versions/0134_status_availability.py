@@ -13,6 +13,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "0134"
 down_revision: str | None = "0133"
@@ -30,7 +31,7 @@ WHERE record_type = 'asset'
 
 def upgrade() -> None:
     op.add_column("status_values", sa.Column(
-        "availability", sa.dialects.postgresql.JSONB(), nullable=True))
+        "availability", JSONB(), nullable=True))
     op.get_bind().execute(sa.text(BACKFILL_SQL))
 
 
