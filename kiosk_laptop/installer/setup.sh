@@ -24,6 +24,7 @@
 #   KIOSK_TTY, KIOSK_TTY_OUT  files to read answers from and write prompts to
 #   KIOSK_TEMPLATE_DIR     passed on to install.sh (companion files folder)
 #   KIOSK_SETUP_LIB=1      define the functions without running main
+#   KIOSK_SETUP_OWNER_UID  owner uid the install folder's install.sh must have (default 0, root)
 #
 # Written for bash 3.2 (macOS's bash).
 # shellcheck disable=SC2034  # globals set here are read by later parts of the setup
@@ -256,7 +257,8 @@ installer_source_init() {
   INSTALLER_BASE=''
   if [ -n "$KIOSK_SERVED_BASE" ]; then
     if installer_base_ok "$KIOSK_SERVED_BASE"; then
-      INSTALLER_BASE="${KIOSK_SERVED_BASE%/}"
+      INSTALLER_BASE="$KIOSK_SERVED_BASE"
+      while [ "${INSTALLER_BASE%/}" != "$INSTALLER_BASE" ]; do INSTALLER_BASE="${INSTALLER_BASE%/}"; done
     else
       printf 'Ignoring the served installer address (it must start with https:// or http:// and have no quotes, spaces or control characters); downloading from GitHub instead.\n' >&2
     fi
@@ -270,14 +272,31 @@ served_env() {
   case "$KIOSK_SERVED_ENV" in prod|rc|dev|edge) printf '%s' "$KIOSK_SERVED_ENV" ;; esac
 }
 
-# LOCAL_ENGINE: the install.sh beside this script when it runs from a file
-# (the Set up kiosk runner runs $KIOSK_DIR/setup.sh), else nothing. Piped
-# (wget -qO- … | bash), bash has no source file; with bash <(…) it is a pipe.
-LOCAL_ENGINE=''
-SETUP_SRC="${BASH_SOURCE[0]:-}"
-if [ -n "$SETUP_SRC" ] && [ -f "$SETUP_SRC" ] && [ -f "$(dirname "$SETUP_SRC")/install.sh" ]; then
-  LOCAL_ENGINE="$(cd "$(dirname "$SETUP_SRC")" && pwd)/install.sh"
-fi
+# owned_safe PATH: 0 when PATH is owned by OWNER_UID (root) and is neither
+# group- nor world-writable. find's -user/-perm work alike on GNU and BSD.
+OWNER_UID="${KIOSK_SETUP_OWNER_UID:-0}"
+owned_safe() {
+  [ -n "$(find "$1" -maxdepth 0 -user "$OWNER_UID" ! -perm -0020 ! -perm -0002 2>/dev/null)" ]
+}
+
+# local_engine: the install folder's install.sh when this script runs from a
+# file in the install folder (the Set up kiosk runner runs
+# $KIOSK_DIR/setup.sh) and the folder and install.sh are root-owned and not
+# group- or world-writable; else nothing, and install.sh is downloaded. So a
+# stray install.sh beside a downloaded kiosk-setup.sh (say in ~/Downloads)
+# never runs as root. Piped (wget -qO- … | bash), bash has no source file;
+# with bash <(…) the source is a pipe, not a file.
+local_engine() {
+  local src="${BASH_SOURCE[0]:-}" dir kdir
+  [ -n "$src" ] && [ -f "$src" ] || return 0
+  dir=$(cd "$(dirname "$src")" 2>/dev/null && pwd -P) || return 0
+  kdir=$(cd "$KIOSK_DIR" 2>/dev/null && pwd -P) || return 0
+  [ -n "$dir" ] && [ "$dir" = "$kdir" ] || return 0
+  [ -f "$dir/install.sh" ] && [ ! -L "$dir/install.sh" ] || return 0
+  owned_safe "$dir" && owned_safe "$dir/install.sh" || return 0
+  printf '%s' "$dir/install.sh"
+}
+LOCAL_ENGINE=$(local_engine)
 
 is_root() { [ "$(id -u)" -eq 0 ]; }
 
@@ -438,7 +457,10 @@ check_tools() {
 # ENGINE_URL (the Devices server, or GitHub).
 fetch_engine() {
   local tmp
-  [ -n "$ENGINE" ] || ENGINE="$LOCAL_ENGINE"
+  # The install folder's copy, when it passes bash -n as a download must.
+  if [ -z "$ENGINE" ] && [ -n "$LOCAL_ENGINE" ] && bash -n "$LOCAL_ENGINE" 2>/dev/null; then
+    ENGINE="$LOCAL_ENGINE"
+  fi
   if [ -n "$ENGINE" ]; then [ -f "$ENGINE" ] && [ -r "$ENGINE" ]; return $?; fi
   tmp=$(mktemp "${TMPDIR:-/tmp}/serversherpa-install.XXXXXX") || return 1
   if download "$ENGINE_URL" "$tmp" >/dev/null 2>&1 \
