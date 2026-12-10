@@ -79,8 +79,9 @@ wizard.
 ## Structure (my calls)
 
 - `UI/Screens/Scan/ScanTypePickerModel.swift`: an `@MainActor @Observable` model holding the same
-  state as Android's `ScanTypePickerUi`: options, load error, current, saving, save error, saved.
-  It has `open()`, `load()` and `pick(_:)`. The shell makes a new model each time the card opens.
+  state as Android's `ScanTypePickerUi`: options, load error, current, saving and save error, plus
+  `done` (a save landed, or the current type was picked: the card closes). It has `open()`,
+  `load()` and `pick(_:)`. The shell makes a new model each time the card opens.
   A load that a newer load replaced never lands.
 - `UI/Screens/Scan/ScanTypeDialog.swift`: the card.
 - `KioskShell` decides whether the picker shows, hosts the card as an overlay, and passes
