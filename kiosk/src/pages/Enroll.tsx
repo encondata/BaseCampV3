@@ -65,6 +65,7 @@ import {
 } from '../lib/scanMatch';
 import { playScanSound } from '../lib/sound';
 import { useSyncStatus } from '../lib/sync';
+import { scanTime } from '../lib/scanTime';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 
@@ -127,13 +128,6 @@ function saveErrorText(err: unknown): string {
   if (code === 'network') return "Can't reach the portal. The tag was not saved.";
   if (code === 'cloud_sign_in_required') return CLOUD_SIGN_IN_TEXT;
   return `Couldn't save the tag (${code}).`;
-}
-
-/** Matches the Scanning list's time column. */
-function enrolledAt(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
 }
 
 export default function Enroll() {
@@ -457,7 +451,7 @@ export default function Enroll() {
             <>
               <p className="enroll-replace">
                 {thisSession
-                  ? `This kiosk tagged it at ${enrolledAt(thisSession.at)}.`
+                  ? `This kiosk tagged it at ${scanTime(thisSession.at)}.`
                   : 'This asset already has a tag.'}
                 {' '}
                 Updating it replaces the tag on the portal.
@@ -550,7 +544,7 @@ export default function Enroll() {
                     {displayRfid(row.rfid)}
                     {row.replaced && <span className="chip tag">replaced</span>}
                   </td>
-                  <td className="mono">{enrolledAt(row.at)}</td>
+                  <td className="mono">{scanTime(row.at)}</td>
                 </tr>
               ))}
             </tbody>

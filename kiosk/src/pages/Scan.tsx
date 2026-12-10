@@ -35,6 +35,7 @@ import {
 import { buildScanIndex, matchScan, scanTypeFor, sentScanValue, type ScanAsset, type ScanIndex } from '../lib/scanMatch';
 import { playScanSound } from '../lib/sound';
 import { useSyncStatus } from '../lib/sync';
+import { scanTime } from '../lib/scanTime';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 
@@ -56,12 +57,6 @@ function statusLabel(row: OutboxRow): string {
     case 'nomatch': return 'No match';
     default: return 'Queued';
   }
-}
-
-function scanTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  });
 }
 
 export default function Scan() {
