@@ -83,6 +83,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()), ...labelApi, ...alarmApi, ...envApi,
 }));
 
+import { kioskVersion } from '../lib/config';
 import { clearFlash, flash } from '../lib/flash';
 import { getIdentity } from '../lib/identity';
 import { writeKioskSetup } from '../lib/kioskSetup';
@@ -220,7 +221,7 @@ it('footer carries context, and never repeats what the top bar shows', () => {
   );
   const text = screen.getByRole('contentinfo').textContent ?? '';
   expect(text).toContain('Web');
-  expect(text).toContain('0.1.0');
+  expect(text).toContain(kioskVersion());
   expect(text).toContain('Data Sync');
   // the kiosk name, the person, the registration chip and the session's end
   // all live in the top bar now — the last of them as a hover on the person
