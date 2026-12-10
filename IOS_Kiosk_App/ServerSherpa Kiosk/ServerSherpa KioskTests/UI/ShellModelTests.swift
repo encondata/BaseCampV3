@@ -14,6 +14,36 @@ struct ShellModelTests {
         #expect(items.map(\.value) == ["iOS", "1.2.0", "Move A", "Dock 4", "Pre-stage", nil])
     }
 
+    @Test func theScanningPageMakesScanAButton() {
+        let items = footerItems(selection: selection, sync: SyncStatus(), devMode: false, version: "1.2.0", scanPicker: true)
+        #expect(items.map(\.label) == ["Mode", "Version", "Move", "Site", "Scan", "Data Sync"])
+        let scan = items.first { $0.label == "Scan" }
+        #expect(scan?.value == "Pre-stage ▾")
+        #expect(scan?.opensScanTypes == true)
+        #expect(items.filter { $0.label != "Scan" }.allSatisfy { !$0.opensScanTypes })
+    }
+
+    @Test func scanIsPlainTextElsewhere() {
+        let items = footerItems(selection: selection, sync: SyncStatus(), devMode: false, version: "1.2.0")
+        let scan = items.first { $0.label == "Scan" }
+        #expect(scan?.value == "Pre-stage")
+        #expect(scan?.opensScanTypes == false)
+    }
+
+    @Test func aTimeClockStationHasNoScanItemEvenOnScanning() {
+        let clock = KioskSetupSelection.timeclock(initiativeId: "i", initiativeName: "Move A", siteId: "s", siteName: "Dock 4", siteRole: "source")
+        let items = footerItems(selection: clock, sync: SyncStatus(), devMode: false, version: "1.2.0", scanPicker: true)
+        #expect(!items.contains { $0.label == "Scan" })
+        #expect(!items.contains { $0.opensScanTypes })
+    }
+
+    @Test func thePickerIsOfferedOnlyOnScanning() {
+        #expect(scanTypePickerAvailable(path: [.scan]))
+        for path: [Route] in [[], [.setup], [.enroll], [.lookup], [.scan, .settings(nil)]] {
+            #expect(!scanTypePickerAvailable(path: path))
+        }
+    }
+
     @Test func footerWithoutASetupShowsNoMoveSiteOrScan() {
         let items = footerItems(selection: nil, sync: SyncStatus(), devMode: false, version: "1.2.0")
         #expect(items.map(\.label) == ["Mode", "Version", "Data Sync"])

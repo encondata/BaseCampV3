@@ -17,6 +17,8 @@ private struct ScanBody: View {
     @State private var contentWidth: CGFloat?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kioskPalette) private var palette
+    /// The shell's Scan type card is open: the scan box lets go of focus until it closes.
+    @Environment(\.scanTypePickerOpen) private var pickerOpen
 
     /// The table needs room for five columns; narrower content stacks.
     private static let wideWidth: CGFloat = 700
@@ -44,7 +46,7 @@ private struct ScanBody: View {
                 if empty {
                     Text(ScanViewModel.NO_MOVE_DATA).font(KioskType.bodyMedium).foregroundStyle(palette.textMute).padding(.bottom, 8)
                 }
-                ScanInput(placeholder: "Scan or type an asset ID, serial, or tag", enabled: !disabled, keepFocus: !camera,
+                ScanInput(placeholder: "Scan or type an asset ID, serial, or tag", enabled: !disabled, keepFocus: !camera && !pickerOpen,
                           onSubmit: { container.scanBus.publish(ScanEvent(value: $0, source: .keyboard, symbology: nil)) }) {
                     if CameraSupport.hasCamera {
                         Button { camera = true } label: {

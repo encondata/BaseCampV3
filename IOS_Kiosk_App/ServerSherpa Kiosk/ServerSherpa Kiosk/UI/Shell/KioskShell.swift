@@ -13,22 +13,30 @@ struct FooterItem: Equatable {
     var status: FooterStatus? = nil
     var detail: String? = nil
     var accent = false
+    /// The Scanning page's Scan item: a button that opens the Scan type card.
+    var opensScanTypes = false
 }
 
 /// kiosk/src/layout/KioskShell.tsx's footer: Mode · Version · Move · Site · Scan · Data Sync · Dev mode.
 @MainActor func footerItems(selection: KioskSetupSelection?, sync: SyncStatus, devMode: Bool, version: String,
-                 kioskMove: KioskMove? = nil) -> [FooterItem] {
+                 kioskMove: KioskMove? = nil, scanPicker: Bool = false) -> [FooterItem] {
     var items = [FooterItem(label: "Mode", value: "iOS"), FooterItem(label: "Version", value: version)]
     if let move = selection?.initiativeName ?? kioskMove?.name { items.append(FooterItem(label: "Move", value: move)) }
     if let selection {
         items.append(FooterItem(label: "Site", value: selection.siteName))
         // a Time Clock station has no scan type ("No move" / "No site" are its names)
-        if !selection.scanLabel.isEmpty { items.append(FooterItem(label: "Scan", value: selection.scanLabel)) }
+        if !selection.scanLabel.isEmpty {
+            items.append(FooterItem(label: "Scan", value: scanPicker ? selection.scanLabel + " ▾" : selection.scanLabel,
+                                    opensScanTypes: scanPicker))
+        }
     }
     items.append(FooterItem(label: "Data Sync", status: sync.phase == .done ? .good : .bad, detail: syncDetail(sync)))
     if devMode { items.append(FooterItem(label: "Dev mode", value: "On", accent: true)) }
     return items
 }
+
+/// The Scan type card is offered only while the Scanning page is on top.
+func scanTypePickerAvailable(path: [Route]) -> Bool { path.last == .scan }
 
 @MainActor private func syncDetail(_ sync: SyncStatus) -> String {
     if sync.phase == .running { return "Downloading move data…" }
@@ -101,7 +109,10 @@ struct KioskShell<Content: View>: View {
     @Environment(\.kioskPalette) private var palette
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.container) private var container
     @State private var confirmSignOut = false
+    /// The Scan type card's model; non-nil while the card is open (a new one each opening).
+    @State private var scanTypePicker: ScanTypePickerModel?
 
     private var session: SessionData? {
         if case .authed(let s) = auth.state { return s }
@@ -113,9 +124,21 @@ struct KioskShell<Content: View>: View {
         VStack(spacing: 0) {
             if chrome { topBar }
             content()
+                .environment(\.scanTypePickerOpen, scanTypePicker != nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) { ToastHost().padding(.bottom, 12) }
             if chrome { footer }
+        }
+        // Over the top bar and the footer too, so "‹ Home" can't be tapped while it is open.
+        .overlay {
+            if let model = scanTypePicker {
+                ScanTypeDialog(model: model) { scanTypePicker = nil }
+            }
+        }
+        // The card follows the page: once the Scanning page is no longer on top it closes (a save
+        // already sent finishes on its own).
+        .onChange(of: path) { _, path in
+            if !scanTypePickerAvailable(path: path) { scanTypePicker = nil }
         }
         .background(palette.paper2)
         .statusBarHidden(true)
@@ -267,17 +290,29 @@ struct KioskShell<Content: View>: View {
 
     private var footer: some View {
         ScrollView(.horizontal, showsIndicators: false) {
+            // The handler is always passed, so a Scan item ending in " ▾" is never inert.
             ShellFooterLine(items: footerItems(selection: prefs.setupSelection, sync: sync.status, devMode: prefs.devMode,
-                                               version: config.kioskVersion, kioskMove: session?.kioskMove))
+                                               version: config.kioskVersion, kioskMove: session?.kioskMove,
+                                               scanPicker: scanTypePickerAvailable(path: path)),
+                            onScanTypes: { openScanTypes() })
         }
         .background(palette.paper.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) { Rectangle().fill(palette.paperLine).frame(height: 1) }
+    }
+
+    /// The footer's Scan item: a new model each opening, which reads the saved type and loads the list.
+    private func openScanTypes() {
+        let model = ScanTypePickerModel(api: container.api, prefs: prefs, identity: identity)
+        model.open()
+        scanTypePicker = model
     }
 }
 
 /// The footer's one mono line.
 struct ShellFooterLine: View {
     let items: [FooterItem]
+    /// Tapping an item with opensScanTypes. nil draws every item as text.
+    var onScanTypes: (() -> Void)? = nil
     @Environment(\.kioskPalette) private var palette
 
     var body: some View {
@@ -297,11 +332,20 @@ struct ShellFooterLine: View {
                 .foregroundStyle(status == .good ? ChipTone.green.text : ChipTone.red.text)
                 .contextMenu { if let detail = item.detail { Text(detail) } }
                 .accessibilityValue(item.detail ?? "")
+        } else if item.opensScanTypes, let onScanTypes {
+            Button(action: onScanTypes) { valuePair(item) }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle().inset(by: -10))
+                .accessibilityIdentifier("foot-scan")
         } else {
-            HStack(spacing: 4) {
-                Text(item.label.uppercased()).foregroundStyle(palette.textMute)
-                Text(item.value ?? "").foregroundStyle(item.accent ? palette.accent : palette.text)
-            }
+            valuePair(item)
+        }
+    }
+
+    private func valuePair(_ item: FooterItem) -> some View {
+        HStack(spacing: 4) {
+            Text(item.label.uppercased()).foregroundStyle(palette.textMute)
+            Text(item.value ?? "").foregroundStyle(item.accent ? palette.accent : palette.text)
         }
     }
 }
