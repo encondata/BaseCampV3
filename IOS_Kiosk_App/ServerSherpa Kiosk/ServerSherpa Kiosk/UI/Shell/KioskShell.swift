@@ -84,12 +84,14 @@ private func registrationTone(_ state: RegistrationState) -> ChipTone {
     }
 }
 
-private func sessionEndsText(_ iso: String) -> String? {
+/// "Session ends Dec 10, 2026 at 20:11": the date as `locale` writes it, the time on a 24-hour clock.
+func sessionEndsText(_ iso: String, timeZone: TimeZone = .current, locale: Locale = .current) -> String? {
     let plain = ISO8601DateFormatter()
     let frac = ISO8601DateFormatter()
     frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     guard let date = plain.date(from: iso) ?? frac.date(from: iso) else { return nil }
-    return "Session ends \(date.formatted(date: .abbreviated, time: .shortened))"
+    let day = date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone))
+    return "Session ends \(day) at \(KioskClock.time(date, timeZone: timeZone))"
 }
 
 // MARK: - The shell

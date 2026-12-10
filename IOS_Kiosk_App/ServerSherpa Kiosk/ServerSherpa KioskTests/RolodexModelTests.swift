@@ -179,9 +179,9 @@ struct RolodexModelTests {
         func text(_ now: Date) -> String {
             RolodexModel.offlineText(cachedAt: at, now: now, calendar: utc, locale: us).replacingOccurrences(of: "\u{202F}", with: " ")
         }
-        #expect(text(at.addingTimeInterval(600)) == "Offline · showing the list from 3:42 PM. Changes need a connection.")
+        #expect(text(at.addingTimeInterval(600)) == "Offline · showing the list from 15:42. Changes need a connection.")
         // an older list says which day
-        #expect(text(at.addingTimeInterval(86_400)) == "Offline · showing the list from Oct 22 at 3:42 PM. Changes need a connection.")
+        #expect(text(at.addingTimeInterval(86_400)) == "Offline · showing the list from Oct 22 at 15:42. Changes need a connection.")
     }
 
     @Test func listCallsRunOffTheMainThread() async throws {

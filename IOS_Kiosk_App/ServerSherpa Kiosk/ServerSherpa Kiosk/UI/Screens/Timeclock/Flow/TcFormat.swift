@@ -19,9 +19,9 @@ private func formatter(_ template: String, timeZone: TimeZone, locale: Locale) -
     return f
 }
 
-/// A time as the locale's short clock time ("8:02 AM").
-func formatClock(_ date: Date, timeZone: TimeZone = .current, locale: Locale = .current) -> String {
-    formatter("jmm", timeZone: timeZone, locale: locale).string(from: date)
+/// A time on a 24-hour clock ("08:02", "22:00"): the header clock and each punch.
+func formatClock(_ date: Date, timeZone: TimeZone = .current) -> String {
+    KioskClock.time(date, timeZone: timeZone)
 }
 
 /// The header's date ("Tue, Oct 20, 2026").
@@ -30,12 +30,12 @@ func formatHeaderDate(_ date: Date, timeZone: TimeZone = .current, locale: Local
 }
 
 /// A punch on Clock Out's table: its clock time, prefixed "yesterday" when it
-/// falls on the previous local day ("yesterday 10:00 PM"), or its short date
-/// when older ("Oct 18 10:00 PM"), so an overnight span reads right. A value
+/// falls on the previous local day ("yesterday 22:00"), or its short date
+/// when older ("Oct 18 22:00"), so an overnight span reads right. A value
 /// that does not parse is shown as it came.
 func formatPunch(_ iso: String, now: Date = Date(), timeZone: TimeZone = .current, locale: Locale = .current) -> String {
     guard let at = parseInstant(iso) else { return iso }
-    let time = formatClock(at, timeZone: timeZone, locale: locale)
+    let time = formatClock(at, timeZone: timeZone)
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = timeZone
     let day = cal.startOfDay(for: at)
