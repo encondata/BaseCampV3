@@ -114,6 +114,8 @@
   overflow-x: auto;
   max-width: 100%;
 }
+.pf-form .avail-row { display: flex; align-items: center; gap: 14px; }
+.pf-form .avail-row label { flex: 0 0 90px; margin-bottom: 0; }
 .segmented button {
   flex: 0 0 auto;
   display: inline-flex;

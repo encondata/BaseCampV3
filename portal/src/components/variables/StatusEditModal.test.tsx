@@ -114,3 +114,27 @@ it.each([
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   expect(await screen.findByText(message)).toBeTruthy();
 });
+
+it('create mode shows the availability rows once asset is chosen and posts the choice', async () => {
+  api.listStatusRecordTypes.mockResolvedValue(
+    [...TYPES, { id: 'asset', label: 'Asset', resource: 'assets', array: false }]);
+  api.createStatusValue.mockResolvedValue({ ...assetValue, key: 'new' });
+  const onSaved = vi.fn();
+  render(<StatusEditModal value={null} canChange onClose={() => {}} onSaved={onSaved} />);
+  const select = await screen.findByLabelText(/Record type/) as HTMLSelectElement;
+  await waitFor(() => expect(select.disabled).toBe(false));
+  expect(screen.queryByRole('group', { name: 'Portal availability' })).toBeNull();
+  fireEvent.change(select, { target: { value: 'asset' } });
+  const ka = await screen.findByRole('group', { name: 'Kiosk app availability' });
+  expect(screen.queryByText('Available in pickers')).toBeNull();
+  fireEvent.click(within(ka).getByRole('button', { name: 'No' }));
+  const [key, label] = screen.getAllByRole('textbox') as HTMLInputElement[];
+  fireEvent.change(key, { target: { value: 'new' } });
+  fireEvent.change(label, { target: { value: 'New' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create status' }));
+  await waitFor(() => expect(api.createStatusValue).toHaveBeenCalled());
+  expect(api.createStatusValue.mock.calls[0][0]).toMatchObject({
+    record_type: 'asset',
+    availability: { portal: 'yes', kiosk_web: 'yes', kiosk_app: 'no' },
+  });
+});

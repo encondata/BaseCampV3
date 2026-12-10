@@ -4,7 +4,7 @@
  * amber = Developers only, plain tag = No. `.cell-line` keeps the row on one
  * line and ellipsizes if the column is ever squeezed.
  */
-import type { Availability, AvailabilityValue } from '../../lib/api';
+import type { Availability, AvailabilityValue, StatusValue } from '../../lib/api';
 import { AVAILABILITY_LABEL, SURFACE_LABEL, SURFACES } from '../../lib/variables';
 
 const SHORT_LABEL: Record<keyof Availability, string> = {
@@ -20,13 +20,24 @@ export default function AvailabilityCell({ availability }: { availability: Avail
     <span className="cell-line">
       {SURFACES.map((s, i) => (
         <span key={s}>
-          {i > 0 && ' '}
+          {i > 0 && ' · '}
           <span className={CHIP[availability[s]]}
                 title={`${SURFACE_LABEL[s]}: ${AVAILABILITY_LABEL[availability[s]]}`}>
             {SHORT_LABEL[s]} {MARK[availability[s]]}
           </span>
         </span>
       ))}
+    </span>
+  );
+}
+
+/** The Active column's cell: three settings for asset rows, the plain
+ *  Active/Inactive chip for every other record type. */
+export function StatusActiveCell({ value }: { value: StatusValue }) {
+  if (value.availability) return <AvailabilityCell availability={value.availability} />;
+  return (
+    <span className={`chip ${value.is_active ? 'c-green' : 'tag'}`}>
+      {value.is_active ? 'Active' : 'Inactive'}
     </span>
   );
 }

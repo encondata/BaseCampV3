@@ -15,7 +15,7 @@ import { useAuth } from '../auth/AuthContext';
 import AssetCategoryEditModal from '../components/variables/AssetCategoryEditModal';
 import LabelsTab from '../components/variables/LabelsTab';
 import SiteTypeEditModal from '../components/variables/SiteTypeEditModal';
-import AvailabilityCell from '../components/variables/AvailabilityCell';
+import { StatusActiveCell } from '../components/variables/AvailabilityCell';
 import StatusEditModal, { ColorSwatch } from '../components/variables/StatusEditModal';
 import WorkerLevelEditModal from '../components/variables/WorkerLevelEditModal';
 import {
@@ -205,12 +205,7 @@ function StatusesTab() {
       case 'sort_order':
         return <span className="mono cell-line">{v.sort_order}</span>;
       case 'is_active':
-        if (v.availability) return <AvailabilityCell availability={v.availability} />;
-        return (
-          <span className={`chip ${v.is_active ? 'c-green' : 'tag'}`}>
-            {v.is_active ? 'Active' : 'Inactive'}
-          </span>
-        );
+        return <StatusActiveCell value={v} />;
       case 'usage_count':
         return <span className="mono cell-line">{v.usage_count ?? 0}</span>;
       default:

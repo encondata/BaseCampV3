@@ -251,7 +251,7 @@ export default function StatusEditModal({ value, canChange, onClose, onSaved }: 
                     <label>Available in</label>
                   </div>
                   {SURFACES.map((surface) => (
-                    <div key={surface}>
+                    <div key={surface} className="full avail-row">
                       <label>{SURFACE_LABEL[surface]}</label>
                       <div className="segmented" role="group"
                            aria-label={`${SURFACE_LABEL[surface]} availability`}>
