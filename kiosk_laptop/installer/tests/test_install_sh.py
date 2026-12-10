@@ -212,7 +212,7 @@ def test_find_browser_warns_when_none(sh, tmp_path):
 
 
 def test_start_kiosk_waits_for_healthy(sh, tmp_path):
-    # fake docker: compose pull/up succeed; inspect says starting twice then healthy
+    # fake docker: pull and compose up succeed; inspect says starting twice then healthy
     fake = tmp_path / "docker"
     fake.write_text('#!/bin/sh\n'
                     'case "$1" in\n'
@@ -247,7 +247,7 @@ def test_start_kiosk_stops_phase1_container_by_label_first(sh, tmp_path):
     assert calls[0] == "ps -a -q --filter label=com.docker.compose.project=serversherpa-kiosk-laptop"
     assert calls[1] == "stop abc123 def456"
     assert not any(c.startswith("compose -p") for c in calls)
-    assert any(c.endswith(" pull") for c in calls) and any(c.endswith(" up -d") for c in calls)
+    assert any(c.startswith("pull ") for c in calls) and any(c.endswith(" up -d") for c in calls)
 
 
 def test_uninstall_keeps_data_without_purge(sh, tmp_path):
@@ -786,7 +786,7 @@ def _kiosk_docker(tmp_path, running="sha256:old", pulled="sha256:new", health=("
         '     n=$(cat "$0.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$0.n"\n'
         '     line=$(sed -n "${n}p" "$0.health"); [ -n "$line" ] || line=$(tail -n 1 "$0.health")\n'
         '     echo "$line" ;;\n'
-        f'  *" pull") {pull} ;;\n'
+        f'  "pull "*) {pull} ;;\n'
         'esac\n'
         'exit 0\n')
     fake.chmod(0o755)
@@ -1113,7 +1113,7 @@ def test_store_installer_tags_previous_before_the_pull(sh, tmp_path, mode):
     r = _start(sh, tmp_path, fake)
     assert r.returncode == 0, r.stderr
     calls = (tmp_path / "docker.log").read_text().splitlines()
-    assert calls.index(f"tag {STABLE} {PREV_TAG}") < next(i for i, c in enumerate(calls) if c.endswith(" pull"))
+    assert calls.index(f"tag {STABLE} {PREV_TAG}") < calls.index(f"pull {STABLE}")
     tags, running = store()
     assert tags[PREV_TAG] == "sha256:old" and running == "sha256:new"
 
@@ -1710,3 +1710,24 @@ def test_start_icon_is_not_trusted_without_the_session_bus(sh, tmp_path):
     (tmp_path / "run" / "501" / "bus").write_text("")   # a plain file is not the bus
     sh(_icon_env(tmp_path / "run", calls) + 'install_start_icon alice /home/alice')
     assert " gio " not in calls.read_text()
+
+
+def test_dockerfile_carries_the_installer_files_but_not_the_tests():
+    import re
+    from conftest import INSTALL_SH, INSTALLER_FILES
+    text = (INSTALL_SH.parents[1] / "Dockerfile").read_text()
+    runtime = text[text.rindex("\nFROM "):]
+    copies = re.findall(r"^COPY (--chmod=\d+) ((?:[^\n]*\\\n)*[^\n]*)", runtime, re.M)
+    copied = {}
+    for chmod, args in copies:
+        words = args.replace("\\\n", " ").split()
+        if words[-1] != "/opt/kiosk-installer/":
+            continue
+        for w in words[:-1]:
+            copied[w] = chmod
+    assert sorted(copied) == sorted(f"kiosk_laptop/installer/{f}" for f in INSTALLER_FILES)
+    for name, chmod in copied.items():
+        assert chmod == ("--chmod=755" if name.endswith(".sh") else "--chmod=644"), name
+    assert "installer/tests" not in text
+    # before the revision ARG, so a new commit doesn't rebuild more than it must
+    assert runtime.index("/opt/kiosk-installer/") < runtime.index("ARG KIOSK_REVISION")

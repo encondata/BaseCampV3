@@ -64,8 +64,10 @@ any problem:
 wget -qO- https://raw.githubusercontent.com/encondata/BaseCampV3/main/kiosk_laptop/installer/setup.sh | bash -s -- --env edge --yes
 ```
 
-The setup also puts a **Set up kiosk** icon on the desktop. It downloads and
-runs the newest setup each time.
+The setup also puts a **Set up kiosk** icon on the desktop. It runs the
+`setup.sh` in the install folder, which came out of the kiosk image and which
+the nightly update keeps current, and downloads nothing. If that file is
+missing, it says to download `kiosk-setup.sh` from the Devices page.
 
 `install.sh` (below) remains the command for macOS and other Linux, and has
 the flags for per-laptop settings.
@@ -94,6 +96,19 @@ scriptblock form, which accepts the flags:
 
 You can also run `install.ps1` or `install.sh` from a checkout with the same
 flags.
+
+On macOS and Linux, `install.sh` takes its companion files (the compose
+template, `update.sh`, `launch.sh`, `hostnet.sh`, `kiosk_session.py`,
+`setup.sh` and itself) out of the kiosk image's `/opt/kiosk-installer` once
+the image is pulled, so they always match the app the laptop runs. `setup.sh`
+and `install.sh` land in the install folder too. An image without that folder
+(built before it existed) means they are downloaded instead, from
+`KIOSK_INSTALLER_BASE` when it is set (a URL such as the Devices page's
+`https://devices.serversherpa.com/laptop`; files are `BASE/NAME`, and
+`setup.sh` is `kiosk-setup.sh` under a base ending in `/laptop`), else from
+GitHub at `KIOSK_INSTALLER_REF`. A base that doesn't start with `https://` or
+`http://`, or has quotes, spaces or control characters, is ignored with a
+warning. The install log says which source was used.
 
 | macOS / Linux | Windows | Meaning |
 | --- | --- | --- |
@@ -330,19 +345,30 @@ the desktop user is signed in, otherwise at their next sign-in.
   previous version is put back. A version that failed its health check isn't
   tried again until a newer one is published, or (macOS and Linux) until
   the installer is run again.
-- The nightly helper refresh doesn't include `setup.sh`: the Set up kiosk icon
-  downloads it fresh each run.
 - The nightly update also refreshes the helper scripts (`hostnet` and
-  `launch`, `.sh` or `.ps1`, and on Linux `kiosk_session.py`). A download
+  `launch`, `.sh` or `.ps1`, and on Linux `kiosk_session.py`). A copy
   that isn't a sound script is skipped and logged, and never changes the
   update's result.
-  - Where from, on macOS and Linux: the exact commit the running kiosk
+  - Where from, on macOS and Linux: `/opt/kiosk-installer` in the image the
+    kiosk container runs (by its image ID, through a stopped copy that is
+    removed again; never the container's own files, which the app could
+    change), copied out after the image update or rollback, so the scripts
+    match the app the laptop runs. The compose file isn't taken. From there, `setup.sh`,
+    `install.sh` and `update.sh` itself are refreshed too (each swapped in
+    with a rename, so replacing the running `update.sh` is safe). Each file
+    must pass `bash -n` (or, for `kiosk_session.py`, a Python compile check).
+    On macOS the job
+    can't write the root-owned install folder, so those three are left for
+    the next install command run.
+  - An image without `/opt/kiosk-installer` (built before it existed): the
+    exact commit the running kiosk
     image was built from (the image's `org.opencontainers.image.revision`
     label), read after the image update or rollback, so the scripts always
     match the app the laptop runs on its channel. An image without that label (built before
     it existed, or a local build) means `main`. A developer can pin another
     ref with `KIOSK_INSTALLER_REF` in `config.env`; any value but `main`
-    (the default the installer writes) wins over the label. Only a plain git
+    (the default the installer writes) wins over the label and the image's
+    folder, and always downloads from GitHub. Only a plain git
     ref is accepted, else `main`. `update.log` says which ref was used and
     why.
   - Linux: the update job (root) does it, each night.
@@ -358,6 +384,10 @@ the desktop user is signed in, otherwise at their next sign-in.
     `KIOSK_INSTALLER_REF` (`main` by default), not from the image's commit.
   - Laptops installed before this change need one run of the install command
     on macOS and Windows.
+  - Linux laptops set up before the image carried `/opt/kiosk-installer`
+    need one run of **Set up kiosk** (or the install command) to get the
+    new `update.sh`, `setup.sh` and runner: the old `update.sh` never
+    refreshes itself.
 - It logs to `update.log` in the install folder.
 - Windows: the job (the scheduled task `ServerSherpa Kiosk Update`) runs only
   while the user is signed in, hidden, and also on battery. A run that was
@@ -576,8 +606,10 @@ Images are published to `ghcr.io/encondata/serversherpa-kiosk-laptop` by the
   `kiosk-laptop-v*` tag fails the workflow.
 - Every image is labeled `org.opencontainers.image.revision` with the full
   commit it was built from (the Dockerfile's `KIOSK_REVISION` build arg sets
-  it for a local build too), and the macOS and Linux nightly update refreshes
-  the helper scripts from that commit.
+  it for a local build too). Every image also carries the laptop installer's
+  files in `/opt/kiosk-installer` (not its tests); the macOS and Linux
+  installer and nightly update take the helper scripts from there, and fall
+  back to that commit on GitHub for images built before the folder existed.
 - Cut a release candidate, then the release:
 
   ```

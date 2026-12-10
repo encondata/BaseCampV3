@@ -22,7 +22,7 @@ STUBS = f'for f in {STEP_FUNCS}; do eval "$f() {{ echo $f; }}"; done; OS=Linux; 
     ("printers", ["setup_label_printers"]),
     ("move-dev-data", ["setup_docker_cli", "move_dev_data"]),
     ("download", ["merge_config", "setup_docker_cli", "find_browser", "create_data_dir", "write_config",
-                  "render_compose", "migrate_legacy_data", "prepare_kiosk_image"]),
+                  "migrate_legacy_data", "prepare_kiosk_image", "render_compose"]),
     ("start", ["merge_config", "setup_docker_cli", "start_kiosk"]),
     ("login-items", ["install_login_items"]),
     ("launcher", ["install_setup_launcher"]),
@@ -292,7 +292,7 @@ def test_main_installs_chrome_before_the_config_is_written():
 MAIN_FUNCS = ("parse_args detect_os default_dirs load_config ensure_root check_minimums start_log prompt_settings "
               "merge_config check_api_reachable setup_docker_cli ensure_docker enable_docker_autostart "
               "wait_for_engine check_compose setup_label_printers create_data_dir write_config render_compose "
-              "migrate_legacy_data start_kiosk install_login_items summary")
+              "migrate_legacy_data prepare_kiosk_image start_kiosk install_login_items summary")
 
 
 @pytest.mark.parametrize("case,count", [("darwin", 1), ("not-ubuntu", 1), ("installed", 1), ("new", 2)])
@@ -364,15 +364,14 @@ def _launcher_env(tmp_path):
                         'xdg-user-dir() { return 1; }; id() { echo 501; }; ')
 
 
-def test_setup_launcher_runs_a_fresh_setup_from_the_ref(sh, tmp_path):
+def test_setup_launcher_runs_the_install_folders_setup(sh, tmp_path):
     inst, home, stubs = _launcher_env(tmp_path)
     sh(stubs + 'install_setup_launcher', env={"KIOSK_INSTALLER_REF": "release/1.2"})
     runner = (inst / "setup-kiosk.sh")
     assert runner.stat().st_mode & 0o777 == 0o755
     text = runner.read_text()
     assert text.startswith("#!/usr/bin/env bash\n")
-    assert ("https://raw.githubusercontent.com/encondata/BaseCampV3/release/1.2/kiosk_laptop/installer/setup.sh"
-            in text)
+    assert f"setup='{inst}/setup.sh'\n" in text and "raw.githubusercontent.com" not in text
     icon = (home / "Desktop" / "serversherpa-setup-kiosk.desktop")
     assert icon.stat().st_mode & 0o777 == 0o755
     t = icon.read_text()
@@ -385,7 +384,7 @@ def test_setup_launcher_runs_a_fresh_setup_from_the_ref(sh, tmp_path):
 def test_setup_launcher_is_idempotent_and_ignores_an_unsafe_ref(sh, tmp_path):
     inst, home, stubs = _launcher_env(tmp_path)
     sh(stubs + 'install_setup_launcher; install_setup_launcher', env={"KIOSK_INSTALLER_REF": "a;rm"})
-    assert "/main/kiosk_laptop/installer/setup.sh" in (inst / "setup-kiosk.sh").read_text()
+    assert "KIOSK_INSTALLER_REF='main' bash " in (inst / "setup-kiosk.sh").read_text()
 
 
 def test_setup_launcher_without_desktop_user_warns(sh, tmp_path):
@@ -687,20 +686,304 @@ def test_setup_runner_passes_its_ref_to_setup(sh, tmp_path):
     sh(stubs + 'install_setup_launcher', env={"KIOSK_INSTALLER_REF": "release/1.2"})
     runner = inst / "setup-kiosk.sh"
     assert "KIOSK_INSTALLER_REF='release/1.2' bash " in runner.read_text()
-    bin_ = tmp_path / "rbin"; bin_.mkdir()
-    (bin_ / "wget").write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ]; do [ "$1" = -qO ] && out="$2"; shift; done\n'
-                               'printf \'#!/usr/bin/env bash\\necho "ref=$KIOSK_INSTALLER_REF args=$*"\\n\' > "$out"\n')
-    (bin_ / "wget").chmod(0o755)
+    (inst / "setup.sh").write_text('#!/usr/bin/env bash\necho "ref=$KIOSK_INSTALLER_REF args=$*"\n')
     import os
     import subprocess
     from conftest import BASH
-    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
     env.pop("KIOSK_INSTALLER_REF", None)
     r = subprocess.run([BASH, str(runner), "--env", "dev"], capture_output=True, text=True, env=env)
     assert r.returncode == 0 and r.stdout == "ref=release/1.2 args=--env dev\n"
+
+
+def test_setup_runner_passes_its_install_folder_to_setup(sh, tmp_path):
+    import os
+    import subprocess
+    from conftest import BASH
+    inst = tmp_path / "it's here"; inst.mkdir()
+    home = tmp_path / "uhome"; home.mkdir()
+    stubs = (f'KIOSK_DIR="{inst}"; desktop_user() {{ printf alice; }}; '
+             f'user_home() {{ printf "%s" "{home}"; }}; as_user() {{ shift; "$@"; }}; '
+             'xdg-user-dir() { return 1; }; id() { echo 501; }; ')
+    sh(stubs + 'install_setup_launcher')
+    runner = inst / "setup-kiosk.sh"
+    assert "KIOSK_DIR=\"$kiosk_dir\" KIOSK_INSTALLER_REF=" in runner.read_text()
+    (inst / "setup.sh").write_text('#!/usr/bin/env bash\nprintf "%s" "$KIOSK_DIR"\n')
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    env.pop("KIOSK_DIR", None)
+    r = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and r.stdout == str(inst)
 
 
 def test_setup_runner_passes_main_for_an_unsafe_ref(sh, tmp_path):
     inst, home, stubs = _launcher_env(tmp_path)
     sh(stubs + 'install_setup_launcher', env={"KIOSK_INSTALLER_REF": "a;rm"})
     assert "KIOSK_INSTALLER_REF='main' bash " in (inst / "setup-kiosk.sh").read_text()
+
+
+# ── Installer files from the kiosk image (/opt/kiosk-installer) ───────
+from conftest import INSTALL_SH, INSTALLER_FILES, docker_calls, image_files, installer_docker  # noqa: E402
+
+INSTALL_DIR = INSTALL_SH.parent
+
+GITHUB_BASE = "https://raw.githubusercontent.com/encondata/BaseCampV3/main/kiosk_laptop/installer"
+
+
+def _curl_logger(tmp_path):
+    """A curl that logs its URL and writes 'downloaded <url>' to -o."""
+    bindir = tmp_path / "cbin"; bindir.mkdir()
+    (bindir / "curl").write_text('#!/bin/sh\nurl=""; out=""\n'
+                                 'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -*) ;; *) url="$1" ;; esac; shift; done\n'
+                                 'echo "$url" >> "$(dirname "$0")/curl.log"\nprintf "downloaded %s\\n" "$url" > "$out"\n')
+    (bindir / "curl").chmod(0o755)
+    return bindir
+
+
+def _companion(sh, tmp_path, fake, name="launch.sh", env=None, extra=""):
+    bindir = _curl_logger(tmp_path)
+    dest = tmp_path / f"out-{name}"
+    r = sh(f'PATH="{bindir}:$PATH"; DOCKER=("{fake}"); CFG_CHANNEL=stable; {extra} '
+           f'fetch_companion {name} "{dest}"; echo "from=$COMPANIONS_FROM"',
+           env={"KIOSK_TEMPLATE_DIR": "", "KIOSK_IMAGE": "", **(env or {})}, check=False)
+    curl = (bindir / "curl.log").read_text().splitlines() if (bindir / "curl.log").exists() else []
+    return r, (dest.read_text() if dest.exists() else None), curl
+
+
+def test_extract_installer_copies_the_images_folder(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    dest = tmp_path / "dest"; dest.mkdir()
+    sh(f'DOCKER=("{fake}"); extract_installer img/kiosk:stable "{dest}"')
+    assert sorted(p.name for p in dest.iterdir()) == sorted(INSTALLER_FILES)
+    assert (dest / "update.sh").read_text() == "#!/usr/bin/env bash\necho image-update.sh\n"
+    assert docker_calls(tmp_path) == ["create --pull never img/kiosk:stable",
+                                      "cp cid123:/opt/kiosk-installer/. -", "rm -f cid123"]
+
+
+def test_extract_installer_fails_without_the_folder_and_still_removes_the_container(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    dest = tmp_path / "dest"; dest.mkdir()
+    r = sh(f'DOCKER=("{fake}"); extract_installer img/kiosk:stable "{dest}" && echo yes || echo no')
+    assert r.stdout.strip() == "no" and "rm -f cid123" in docker_calls(tmp_path)
+
+
+def test_extract_installer_fails_when_a_file_is_missing(sh, tmp_path):
+    files = image_files(); del files["launch.sh"]
+    fake = installer_docker(tmp_path, files)
+    dest = tmp_path / "dest"; dest.mkdir()
+    assert sh(f'DOCKER=("{fake}"); extract_installer i "{dest}" && echo yes || echo no').stdout.strip() == "no"
+
+
+def test_extract_installer_fails_without_the_image(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    (tmp_path / "no-image").write_text("")
+    dest = tmp_path / "dest"; dest.mkdir()
+    assert sh(f'DOCKER=("{fake}"); extract_installer i "{dest}" && echo yes || echo no').stdout.strip() == "no"
+    assert not any(c.startswith("cp ") for c in docker_calls(tmp_path))
+
+
+def test_companions_come_from_the_template_folder_first(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    r, text, curl = _companion(sh, tmp_path, fake, env={"KIOSK_TEMPLATE_DIR": str(INSTALL_DIR)})
+    assert r.returncode == 0, r.stderr
+    assert text == (INSTALL_DIR / "launch.sh").read_text()
+    assert docker_calls(tmp_path) == [] and curl == []
+
+
+def test_companions_come_from_the_kiosk_image(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    r, text, curl = _companion(sh, tmp_path, fake, env={"KIOSK_INSTALLER_BASE": "https://devices.x.test/laptop"})
+    assert r.returncode == 0, r.stderr
+    assert text == "#!/usr/bin/env bash\necho image-launch.sh\n" and curl == []
+    assert "from=image" in r.stdout
+    assert "installer files from the kiosk image ghcr.io/encondata/serversherpa-kiosk-laptop:stable" in r.stdout
+
+
+def test_companions_are_extracted_once(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    _companion(sh, tmp_path, fake, extra=f'fetch_companion hostnet.sh "{tmp_path}/h";')
+    assert sum(c.startswith("create ") for c in docker_calls(tmp_path)) == 1
+
+
+def test_companions_without_the_folder_come_from_the_installer_base(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    r, text, curl = _companion(sh, tmp_path, fake, env={"KIOSK_INSTALLER_BASE": "https://devices.x.test/laptop/"})
+    assert r.returncode == 0, r.stderr
+    assert curl == ["https://devices.x.test/laptop/launch.sh"] and "from=download" in r.stdout
+    assert "downloading them from https://devices.x.test/laptop" in r.stdout
+
+
+def test_setup_sh_from_a_devices_base_is_kiosk_setup_sh(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    _, _, curl = _companion(sh, tmp_path, fake, name="setup.sh",
+                            env={"KIOSK_INSTALLER_BASE": "http://devices.x.test:8080/laptop"})
+    assert curl == ["http://devices.x.test:8080/laptop/kiosk-setup.sh"]
+
+
+def test_setup_sh_from_another_base_keeps_its_name(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    _, _, curl = _companion(sh, tmp_path, fake, name="setup.sh",
+                            env={"KIOSK_INSTALLER_BASE": "https://mirror.x.test/installer"})
+    assert curl == ["https://mirror.x.test/installer/setup.sh"]
+
+
+def test_companions_without_folder_or_base_come_from_github(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    r, _, curl = _companion(sh, tmp_path, fake)
+    assert r.returncode == 0, r.stderr
+    assert curl == [f"{GITHUB_BASE}/launch.sh"]
+    assert "downloading them from https://raw.githubusercontent.com/" in r.stdout
+
+
+def test_setup_sh_from_github_keeps_its_name(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    _, _, curl = _companion(sh, tmp_path, fake, name="setup.sh")
+    assert curl == [f"{GITHUB_BASE}/setup.sh"]
+
+
+@pytest.mark.parametrize("base", ["ftp://devices.x.test/laptop", "devices.x.test/laptop",
+                                  "https://devices.x.test/la ptop", "https://devices.x.test/'laptop",
+                                  'https://devices.x.test/"laptop', "https://devices.x.test/\tlaptop"])
+def test_a_bad_installer_base_is_ignored_with_a_warning(sh, tmp_path, base):
+    fake = installer_docker(tmp_path, None)
+    r, _, curl = _companion(sh, tmp_path, fake, env={"KIOSK_INSTALLER_BASE": base})
+    assert curl == [f"{GITHUB_BASE}/launch.sh"]
+    assert "Ignoring KIOSK_INSTALLER_BASE" in r.stderr
+
+
+def test_ensure_root_forwards_the_installer_base(sh, tmp_path):
+    bindir = tmp_path / "bin"; bindir.mkdir()
+    (bindir / "sudo").write_text('#!/bin/sh\nfor a in "$@"; do echo "ARG:$a"; done\n'); (bindir / "sudo").chmod(0o755)
+    r = sh(f'PATH="{bindir}:$PATH"; is_root() {{ return 1; }}; ensure_root --yes',
+           env={"KIOSK_INSTALLER_BASE": "https://devices.x.test/laptop"})
+    assert "ARG:KIOSK_INSTALLER_BASE=https://devices.x.test/laptop" in r.stdout
+
+
+def test_ensure_root_downloads_its_copy_from_the_base_not_the_image(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    bindir = _curl_logger(tmp_path)
+    (bindir / "sudo").write_text('#!/bin/sh\nexit 0\n'); (bindir / "sudo").chmod(0o755)
+    sh(f'PATH="{bindir}:$PATH"; DOCKER=("{fake}"); is_root() {{ return 1; }}; self_script() {{ :; }}; ensure_root --yes',
+       env={"KIOSK_TEMPLATE_DIR": "", "KIOSK_INSTALLER_BASE": "https://devices.x.test/laptop"})
+    assert (bindir / "curl.log").read_text().splitlines() == ["https://devices.x.test/laptop/install.sh"]
+    assert docker_calls(tmp_path) == []
+
+
+def test_pull_image_pulls_the_image_itself(sh, tmp_path):
+    fake = installer_docker(tmp_path, None)
+    sh(f'DOCKER=("{fake}"); CFG_CHANNEL=beta; pull_image', env={"KIOSK_IMAGE": ""})
+    assert docker_calls(tmp_path) == ["pull ghcr.io/encondata/serversherpa-kiosk-laptop:beta"]
+
+
+def test_start_kiosk_after_prepare_doesnt_pull_again(sh, tmp_path):
+    fake = installer_docker(tmp_path, None, extra='case "$*" in *Health*) echo healthy ;; '
+                                                  '*"{{.Image}}"*|*"{{.Id}}"*) echo sha256:old ;; esac\n')
+    sh(f'DOCKER=("{fake}"); KIOSK_DIR="{tmp_path}"; CFG_CHANNEL=stable; HEALTH_POLL_S=0; '
+       'identity_check() { echo ok; }; prepare_kiosk_image; start_kiosk', env={"KIOSK_IMAGE": ""})
+    calls = docker_calls(tmp_path)
+    assert sum(c.startswith("pull ") for c in calls) == 1
+    assert calls.index(f"tag {STABLE} {PREV_TAG}") < calls.index(f"pull {STABLE}")
+    assert sum(c.startswith("tag ") for c in calls) == 1
+
+
+def test_main_pulls_before_the_compose_file_is_rendered(sh, tmp_path):
+    funcs = ("preflight start_log prompt_settings merge_config check_api_reachable setup_docker_cli ensure_docker "
+             "enable_docker_autostart wait_for_engine check_compose setup_label_printers ensure_chrome create_data_dir "
+             "write_config render_compose migrate_legacy_data prepare_kiosk_image start_kiosk install_login_items summary")
+    out = sh(f'for f in {funcs}; do eval "$f() {{ echo $f; }}"; done; KIOSK_DIR="{tmp_path}/k"; main --yes').stdout.split()
+    assert out.index("prepare_kiosk_image") < out.index("render_compose") < out.index("start_kiosk")
+    assert out.index("migrate_legacy_data") < out.index("prepare_kiosk_image")
+
+
+def test_install_login_items_places_setup_and_install(sh, tmp_path):
+    inst = tmp_path / "inst"; inst.mkdir()
+    sh(f'KIOSK_DIR="{inst}"; OS=Linux; install_login_items_linux() {{ :; }}; install_login_items')
+    for f in ("setup.sh", "install.sh", "update.sh", "launch.sh", "hostnet.sh", "kiosk_session.py"):
+        assert (inst / f).read_text() == (INSTALL_DIR / f).read_text()
+        assert (inst / f).stat().st_mode & 0o777 == 0o755
+
+
+def test_uninstall_removes_setup_and_install(sh, tmp_path):
+    inst, data = tmp_path / "inst", tmp_path / "data"
+    inst.mkdir(); data.mkdir()
+    for f in ("config.env", "setup.sh", "install.sh"):
+        (inst / f).write_text("x")
+    sh(f'DOCKER=(true); KIOSK_DIR="{inst}"; KIOSK_DATA_DIR="{data}"; '
+       'remove_login_items() { :; }; remove_label_printer_files() { :; }; uninstall')
+    assert not (inst / "setup.sh").exists() and not (inst / "install.sh").exists()
+
+
+def _runner(sh, tmp_path, ref=None):
+    inst, home, stubs = _launcher_env(tmp_path)
+    sh(stubs + 'install_setup_launcher', env={"KIOSK_INSTALLER_REF": ref} if ref else None)
+    return inst, inst / "setup-kiosk.sh"
+
+
+def _run_runner(tmp_path, runner, *args):
+    import os
+    import subprocess
+    from conftest import BASH
+    bindir = tmp_path / "nonet"; bindir.mkdir(exist_ok=True)
+    for tool in ("curl", "wget"):
+        (bindir / tool).write_text(f'#!/bin/sh\necho "{tool} called" >&2\nexit 1\n'); (bindir / tool).chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
+    env.pop("KIOSK_INSTALLER_REF", None)
+    return subprocess.run([BASH, str(runner), *args], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
+
+
+def test_setup_runner_runs_the_install_folders_setup(sh, tmp_path):
+    inst, runner = _runner(sh, tmp_path, ref="release/1.2")
+    text = runner.read_text()
+    assert "raw.githubusercontent.com" not in text and "wget" not in text and "curl" not in text
+    (inst / "setup.sh").write_text('#!/usr/bin/env bash\necho "local ref=$KIOSK_INSTALLER_REF args=$*"\n')
+    r = _run_runner(tmp_path, runner, "--env", "dev")
+    assert r.returncode == 0 and r.stdout == "local ref=release/1.2 args=--env dev\n"
+    assert "called" not in r.stderr
+
+
+def test_setup_runner_without_setup_sh_says_where_to_get_it(sh, tmp_path):
+    inst, runner = _runner(sh, tmp_path)
+    r = _run_runner(tmp_path, runner)
+    assert r.returncode != 0 and "called" not in r.stderr
+    assert "kiosk-setup.sh" in r.stdout and "Devices page" in r.stdout
+
+
+def test_setup_runner_quotes_an_install_folder_with_a_quote(sh, tmp_path):
+    inst = tmp_path / "it's here"; inst.mkdir()
+    sh(f'render_setup_runner "{tmp_path}/r.sh"', env={"KIOSK_DIR": str(inst)})
+    (inst / "setup.sh").write_text('#!/usr/bin/env bash\necho ran\n')
+    r = _run_runner(tmp_path, tmp_path / "r.sh")
+    assert r.stdout == "ran\n"
+
+
+def test_a_compose_copy_from_the_image_without_the_placeholder_is_downloaded_instead(sh, tmp_path):
+    files = image_files()
+    files["docker-compose.yml"] = "services: {}\n"
+    fake = installer_docker(tmp_path, files)
+    bindir = tmp_path / "cbin"; bindir.mkdir()
+    (bindir / "curl").write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -*) ;; '
+                                 '*) echo "$1" >> "$(dirname "$0")/curl.log" ;; esac; shift; done\n'
+                                 'printf "services:\\n  edge:\\n    image: __IMAGE__\\n" > "$out"\n')
+    (bindir / "curl").chmod(0o755)
+    out = tmp_path / "compose.yml"
+    r = sh(f'PATH="{bindir}:$PATH"; DOCKER=("{fake}"); CFG_CHANNEL=stable; KIOSK_DATA_DIR=/d; render_compose "{out}"',
+           env={"KIOSK_TEMPLATE_DIR": "", "KIOSK_IMAGE": "", "KIOSK_INSTALLER_BASE": "https://devices.x.test/laptop"})
+    assert "isn't the template" in r.stdout
+    assert (bindir / "curl.log").read_text().splitlines() == ["https://devices.x.test/laptop/docker-compose.yml"]
+    assert "image: ghcr.io/encondata/serversherpa-kiosk-laptop:stable" in out.read_text()
+
+
+def test_a_compose_template_from_the_image_is_used_as_is(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    out = tmp_path / "compose.yml"
+    sh(f'DOCKER=("{fake}"); CFG_CHANNEL=stable; KIOSK_DATA_DIR=/d; curl() {{ echo CURL >&2; return 1; }}; '
+       f'render_compose "{out}"', env={"KIOSK_TEMPLATE_DIR": "", "KIOSK_IMAGE": ""})
+    text = out.read_text()
+    assert text.startswith("# image\n") and '"/d:/data"' in text
+
+
+def test_extract_installer_unpacks_without_the_archives_owner(sh, tmp_path):
+    fake = installer_docker(tmp_path, image_files())
+    dest = tmp_path / "dest"; dest.mkdir()
+    calls = tmp_path / "tar.calls"
+    sh(f'DOCKER=("{fake}"); tar() {{ echo "tar $*" >> "{calls}"; command tar "$@"; }}; extract_installer i "{dest}"')
+    assert "--no-same-owner" in calls.read_text()

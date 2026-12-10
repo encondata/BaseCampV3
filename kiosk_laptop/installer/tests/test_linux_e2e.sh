@@ -9,9 +9,9 @@
 # /var/lib/serversherpa-kiosk) and finally deletes that data folder, so it
 # refuses to run outside CI unless KIOSK_E2E_OK=1.
 #
-# The installer and updater always `docker compose pull`, so the image is
-# served from a throwaway local registry (localhost:5000) instead of a
-# local-only tag that pull can't find. No real cloud: --api-url points at a
+# The installer always `docker pull`s and the updater `docker compose pull`s,
+# so the image is served from a throwaway local registry (localhost:5000)
+# instead of a local-only tag that pull can't find. No real cloud: --api-url points at a
 # closed port.
 #
 # Checks, in order (exits non-zero with a message on the first failure):
@@ -19,7 +19,8 @@
 #      host-network timer enabled and host-network.json written
 #   2. re-install: same serial
 #   3. update with an unchanged image: exit 0, container not recreated, the
-#      helper scripts refreshed from the image's revision label (else main)
+#      helper scripts refreshed from the image's /opt/kiosk-installer (an
+#      image without it: from its revision label, else main)
 #   3b. update to a newer good image: exit 0, running it, :previous = the old
 #      one, same serial, phase done
 #   4. update to a broken image: exit 1, rolled back to the (3b) image and
@@ -180,13 +181,22 @@ rc=0; run_update || rc=$?
 [ "$(container_field '{{.Created}}')" = "$CREATED" ] || fail "container was recreated by a no-op update"
 update_log | grep -q 'Already up to date' || fail "update.log doesn't say 'Already up to date'"
 pass "exit 0, container not recreated"
-# The helper scripts follow the running image's commit (its revision label,
-# github.sha in CI); an image without a usable label means main.
-REVISION=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" 2>/dev/null || true)
-if [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then HELPER_REF="$REVISION"; else HELPER_REF=main; fi
-update_log | grep -qF "Refreshing helper scripts (ref $HELPER_REF)" \
-  || fail "update.log doesn't say the helper scripts were refreshed from $HELPER_REF"
-pass "helper scripts refreshed from $HELPER_REF"
+# The helper scripts come out of the running image's /opt/kiosk-installer;
+# an image without it follows its commit (its revision label, github.sha in
+# CI), and one without a usable label means main.
+if docker cp "$CONTAINER:/opt/kiosk-installer/update.sh" - >/dev/null 2>&1; then
+  update_log | grep -qF "Refreshing helper scripts from the running kiosk image (/opt/kiosk-installer)" \
+    || fail "update.log doesn't say the helper scripts came from the kiosk image"
+  sudo cmp -s "$INSTALL_DIR/update.sh" "$INSTALLER_DIR/update.sh" \
+    || fail "$INSTALL_DIR/update.sh doesn't match the image's"
+  pass "helper scripts refreshed from the kiosk image"
+else
+  REVISION=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE" 2>/dev/null || true)
+  if [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]; then HELPER_REF="$REVISION"; else HELPER_REF=main; fi
+  update_log | grep -qF "Refreshing helper scripts (ref $HELPER_REF)" \
+    || fail "update.log doesn't say the helper scripts were refreshed from $HELPER_REF"
+  pass "helper scripts refreshed from $HELPER_REF"
+fi
 
 # ── 3b. Update to a newer good image ──────────────────────────────────
 step "3b. Update to a newer image"
@@ -274,6 +284,8 @@ sudo test -f "$DATA_DIR/identity.json" || fail "$DATA_DIR/identity.json is gone 
 ! systemctl is-enabled "$HOSTNET_TIMER" >/dev/null 2>&1 || fail "$HOSTNET_TIMER is still enabled"
 [ ! -e "/etc/systemd/system/$HOSTNET_TIMER" ] || fail "/etc/systemd/system/$HOSTNET_TIMER is still there"
 [ ! -e "$INSTALL_DIR/hostnet.sh" ] || fail "$INSTALL_DIR/hostnet.sh is still there"
+[ ! -e "$INSTALL_DIR/setup.sh" ] || fail "$INSTALL_DIR/setup.sh is still there"
+[ ! -e "$INSTALL_DIR/install.sh" ] || fail "$INSTALL_DIR/install.sh is still there"
 ! docker inspect "$CONTAINER" >/dev/null 2>&1 || fail "container $CONTAINER is still there"
 [ ! -e "$INSTALL_DIR/docker-compose.yml" ] || fail "$INSTALL_DIR/docker-compose.yml is still there"
 [ ! -e "$HOME/.config/autostart/serversherpa-kiosk.desktop" ] || fail "autostart entry is still there"

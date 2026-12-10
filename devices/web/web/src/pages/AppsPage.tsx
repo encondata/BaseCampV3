@@ -9,6 +9,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@portal/auth/AuthContext';
 
 import AppCard from '../components/AppCard';
+import LaptopKioskCard from '../components/LaptopKioskCard';
 import UploadModal from '../components/UploadModal';
 import { errorText, getApple, listApps, type AppleOut, type AppOut } from '../lib/appsApi';
 import { day } from '../lib/dates';
@@ -133,6 +134,8 @@ export default function AppsPage() {
           {apps.map((app) => <AppCard key={app.id} app={app} deviceRef={deviceRef} onChanged={refresh} />)}
         </div>
       )}
+
+      <div className="devices-cards"><LaptopKioskCard /></div>
 
       {uploading && (
         <UploadModal onClose={() => setUploading(false)}

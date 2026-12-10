@@ -107,6 +107,8 @@
   text-decoration: none;
 }
 .devices-card .devices-card-more:hover { color: var(--text-dark); }
+/* A download link styled as a solid button: no underline */
+.devices-card a.btn-solid { text-decoration: none; }
 .devices-install { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 280px; }
 .devices-install .page-hint, .devices-install .pf-error { margin: 0; text-align: right; }
 .devices-qr { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 160px; text-align: center; }
@@ -212,3 +214,18 @@
 .devices-apple-form input[type='file']::file-selector-button:hover { border-color: var(--amber); }
 .devices-apple-form .page-hint, .devices-apple-form .pf-error { margin: 0; }
 @media (max-width: 600px) { .devices-apple-form { grid-template-columns: 1fr; } }
+/* Laptop Kiosk card: the one-line command with its Copy button */
+.devices-cards + .devices-cards { margin-top: 14px; }
+.devices-command {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-width: 560px;
+  background: var(--paper-2);
+  border: 1px solid var(--paper-line);
+  border-radius: 8px;
+}
+.devices-command code { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--text-dark); overflow-wrap: anywhere; }

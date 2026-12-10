@@ -52,6 +52,15 @@ afterEach(() => {
 });
 
 describe('AppsPage', () => {
+  it('shows the Laptop Kiosk card while loading and when there are no apps', async () => {
+    stubApi({ 'GET /api/apps': [] });
+    renderAt('/');
+    expect(screen.getByRole('heading', { name: 'Laptop Kiosk' })).toBeTruthy();
+    expect(await screen.findByText('No apps yet.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Download kiosk-setup.sh' }).getAttribute('href'))
+      .toBe('/laptop/kiosk-setup.sh');
+  });
+
   it('AppsPage stores ?added ref and polls until ready', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let n = 0;

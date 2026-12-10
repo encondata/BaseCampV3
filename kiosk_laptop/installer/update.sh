@@ -9,13 +9,18 @@
 # scans are uploading; pull the channel image; if it changed (and isn't one
 # that already failed), restart on it and wait for healthy; if it doesn't get
 # healthy, put the previous image back and remember the bad one.
-# Then, whatever happened above, hostnet.sh and launch.sh (and, on Linux,
-# kiosk_session.py) are refreshed from the commit the running image was built
-# from (its revision label; main for older images), or from the ref pinned in
-# config.env (never update.sh itself); a failure there never changes the
-# exit code. On macOS the folder is root's and only those two files belong to
-# the desktop user (install.sh), so they are overwritten in place; where even
-# that isn't possible the log says to re-run the install command.
+# Then, whatever happened above, the helper scripts are refreshed from the
+# installer files the running kiosk image carries (/opt/kiosk-installer):
+# hostnet.sh and launch.sh (and, on Linux, kiosk_session.py), plus setup.sh,
+# install.sh and update.sh itself. An image without that folder (built before
+# it existed) means today's GitHub refresh of hostnet.sh and launch.sh (and
+# kiosk_session.py) from the commit the image was built from (its revision
+# label; main for older images); a ref pinned in config.env always uses
+# GitHub. A failure there never changes the exit code. On macOS the folder is
+# root's and only hostnet.sh and launch.sh belong to the desktop user
+# (install.sh), so those two are overwritten in place and the other three are
+# left for the install command; where even that isn't possible the log says
+# to re-run the install command.
 # Logged to update.log (last 1 MB kept).
 #
 # Exit codes: 0 updated, unchanged or skipped; 1 rolled back; 2 other failure.
@@ -359,7 +364,17 @@ running_revision() {
     || true
 }
 
-# installer_ref: the git ref the helper scripts are refreshed from. The log
+# config_installer_ref: config.env's KIOSK_INSTALLER_REF as written (empty
+# when there is none).
+config_installer_ref() {
+  local line=''
+  if [ -f "$KIOSK_DIR/config.env" ]; then
+    line=$(grep -E '^KIOSK_INSTALLER_REF=' "$KIOSK_DIR/config.env" | head -n 1 || true)
+  fi
+  printf '%s' "${line#*=}"
+}
+
+# installer_ref: the git ref the helper scripts are downloaded from. The log
 # line saying which and why goes to stderr, so $(installer_ref) stays the ref.
 #   config.env's KIOSK_INSTALLER_REF (written by install.sh) empty or main,
 #   the default: the commit the running kiosk image was built from (its
@@ -370,11 +385,8 @@ running_revision() {
 #   pinned it, and it wins over the label.
 #   anything else: logged, and main is used.
 installer_ref() {
-  local line='' ref='' rev
-  if [ -f "$KIOSK_DIR/config.env" ]; then
-    line=$(grep -E '^KIOSK_INSTALLER_REF=' "$KIOSK_DIR/config.env" | head -n 1 || true)
-    ref="${line#*=}"
-  fi
+  local ref rev
+  ref=$(config_installer_ref)
   case "$ref" in
     ''|main)
       rev=$(running_revision)
@@ -399,12 +411,49 @@ file_mode() {
   printf '%s' "$m"
 }
 
-# fetch_helper NAME DEST: KIOSK_TEMPLATE_DIR's copy (tests), else download.
-# HELPER_REF is the ref refresh_helpers settled on.
+# The installer files the kiosk image carries, in this folder. Only the
+# helper scripts are taken (the compose file is install.sh's business).
+IMAGE_INSTALLER_DIR='/opt/kiosk-installer'
+HELPER_FILES='setup.sh install.sh update.sh hostnet.sh launch.sh kiosk_session.py'
+HELPER_SRC_DIR=''   # the running image's helper scripts, copied out (refresh_helpers)
+
+# extract_running_installer DEST: copy the helper scripts in /opt/kiosk-installer
+# out of the image the kiosk container runs into the folder DEST. Never out of
+# the container itself: the kiosk app (root inside it) can change its own
+# filesystem, and these scripts run as root on the host. The image is
+# read-only, so a stopped copy of it is made (docker create, by the running
+# image's ID, never pulled), copied from (docker cp streams a tar, unpacked
+# here without the archive's owners) and removed again, whatever happened.
+# Non-zero when there is no container, the image can't be found (Docker
+# Desktop's containerd store can't create from an ID with no name left), or a
+# file in HELPER_FILES isn't in the folder.
+extract_running_installer() {
+  local dest="$1" image cid f members='' rc=0
+  image=$(current_digest) || image=''
+  [ -n "$image" ] || return 1
+  cid=$("${DOCKER[@]}" create --pull never "$image" 2>/dev/null | tail -n 1) || cid=''
+  [ -n "$cid" ] || return 1
+  for f in $HELPER_FILES; do members="$members ./$f"; done
+  # shellcheck disable=SC2086  # one member name per word
+  "${DOCKER[@]}" cp "$cid:$IMAGE_INSTALLER_DIR/." - 2>/dev/null \
+    | tar --no-same-owner -xf - -C "$dest" $members 2>/dev/null || rc=1
+  "${DOCKER[@]}" rm -f "$cid" >/dev/null 2>&1 || true
+  [ "$rc" = 0 ] || return 1
+  for f in $HELPER_FILES; do
+    [ -f "$dest/$f" ] || return 1
+  done
+  return 0
+}
+
+# fetch_helper NAME DEST: KIOSK_TEMPLATE_DIR's copy (tests), else the running
+# image's copy (HELPER_SRC_DIR), else download. HELPER_REF is the ref
+# refresh_helpers settled on.
 fetch_helper() {
   local name="$1" dest="$2"
   if [ -n "${KIOSK_TEMPLATE_DIR:-}" ]; then
     cp "$KIOSK_TEMPLATE_DIR/$name" "$dest"
+  elif [ -n "$HELPER_SRC_DIR" ]; then
+    cp "$HELPER_SRC_DIR/$name" "$dest"
   else
     curl -fsSL --max-time 30 \
       "https://raw.githubusercontent.com/encondata/BaseCampV3/$HELPER_REF/kiosk_laptop/installer/$name" -o "$dest"
@@ -420,20 +469,25 @@ helper_shebang() {
 }
 
 # helper_syntax_ok NAME FILE: bash -n for a shell script; for a .py, it must
-# parse (python3's ast; no python3 counts as a failure).
+# compile (python3 -m py_compile's check, the bytecode written to a temp file
+# and removed; no python3 counts as a failure).
 helper_syntax_ok() {
-  local py
+  local py out rc=0
   case "$1" in
     *.py)
       py=$(python_bin) || return 1
-      "$py" -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$2" >/dev/null 2>&1 ;;
+      out=$(mktemp "${TMPDIR:-/tmp}/kiosk-pyc.XXXXXX" 2>/dev/null) || return 1
+      "$py" -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
+        "$2" "$out" >/dev/null 2>&1 || rc=1
+      rm -f "$out"
+      return "$rc" ;;
     *) bash -n "$2" 2>/dev/null ;;
   esac
 }
 
-# refresh_helper NAME: replace $KIOSK_DIR/NAME with the published copy when it
-# is a sound script that differs. 0 = replaced; 1 = unchanged or failed (the
-# old file stays; one log line says which).
+# refresh_helper NAME: replace $KIOSK_DIR/NAME with the published (or the
+# image's) copy when it is a sound script that differs. 0 = replaced;
+# 1 = unchanged or failed (the old file stays; one log line says which).
 # Where it can write decides how:
 #   the folder is writable (Linux, root): a temp file in it, mv over the file;
 #   only the file is writable (macOS: the folder is root's, install.sh gave the
@@ -505,21 +559,67 @@ run_hostnet_limited() {
   return "$rc"
 }
 
-# refresh_helpers: hostnet.sh and launch.sh, and on Linux kiosk_session.py
-# (never update.sh itself). A refreshed hostnet.sh runs once now, so what it
-# reports shows up without waiting for its next run; a refreshed
-# kiosk_session.py takes effect at the next sign-in. Nothing here changes the
-# updater's exit code. setup-kiosk.sh (the Set up kiosk icon's runner) isn't
-# refreshed: it downloads setup.sh fresh on every run, so it never goes stale.
+# helpers_from_image: copy the running kiosk image's helper scripts into
+# a temp folder (HELPER_SRC_DIR) when config.env pins no ref (empty or main)
+# and no KIOSK_TEMPLATE_DIR is set. Non-zero, with HELPER_SRC_DIR empty, when
+# they can't be used (the GitHub refresh runs instead).
+helpers_from_image() {
+  local ref dir
+  HELPER_SRC_DIR=''
+  [ -z "${KIOSK_TEMPLATE_DIR:-}" ] || return 1
+  ref=$(config_installer_ref)
+  case "$ref" in ''|main) ;; *) return 1 ;; esac
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/kiosk-installer.XXXXXX" 2>/dev/null) || return 1
+  if extract_running_installer "$dir"; then
+    HELPER_SRC_DIR="$dir"
+    return 0
+  fi
+  rm -rf "$dir"
+  log "The running kiosk image has no $IMAGE_INSTALLER_DIR; refreshing the helper scripts from GitHub instead."
+  return 1
+}
+
+# refresh_helpers: hostnet.sh and launch.sh, and on Linux kiosk_session.py. A
+# refreshed hostnet.sh runs once now, so what it reports shows up without
+# waiting for its next run; a refreshed kiosk_session.py takes effect at the
+# next sign-in. Nothing here changes the updater's exit code.
+# From the running image (helpers_from_image), setup.sh, install.sh and
+# update.sh itself are refreshed too, so the Set up kiosk runner (which runs
+# setup.sh from the install folder) and this job stay current. They are only
+# ever swapped in by a rename (a temp file in the folder, then mv), never
+# rewritten in place: replacing update.sh while it runs is safe only because
+# mv gives the folder a new inode and this bash keeps reading the old one.
+# docker-compose.yml is never taken or re-rendered here (the install command
+# does that). The GitHub
+# refresh (no folder in the image, or a pinned ref) is today's: never
+# update.sh, setup.sh or install.sh.
 refresh_helpers() {
-  HELPER_REF=$(installer_ref)
-  log "Refreshing helper scripts (ref $HELPER_REF)"
+  local name
+  if helpers_from_image; then
+    log "Refreshing helper scripts from the running kiosk image ($IMAGE_INSTALLER_DIR)"
+  else
+    HELPER_REF=$(installer_ref)
+    log "Refreshing helper scripts (ref $HELPER_REF)"
+  fi
   refresh_helper launch.sh || true
   if [ "$OS" = Linux ]; then
     refresh_helper kiosk_session.py || true
   fi
+  if [ -n "$HELPER_SRC_DIR" ]; then
+    if [ -w "$KIOSK_DIR" ]; then
+      for name in setup.sh install.sh update.sh; do
+        refresh_helper "$name" || true
+      done
+    else
+      log "setup.sh, install.sh and update.sh: left as they are (this job can't write to $KIOSK_DIR; re-run the install command to refresh them)"
+    fi
+  fi
   if refresh_helper hostnet.sh; then
     run_hostnet_limited || true
+  fi
+  if [ -n "$HELPER_SRC_DIR" ]; then
+    rm -rf "$HELPER_SRC_DIR"
+    HELPER_SRC_DIR=''
   fi
   return 0
 }

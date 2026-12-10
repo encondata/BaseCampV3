@@ -12,6 +12,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # devices/api/src/serversherpa_devices/config.py -> devices/
 _DEVICES_ROOT = Path(__file__).resolve().parents[3]
+# The laptop kiosk installer files: the repo's own folder in a checkout,
+# else where the image copies them (devices/Dockerfile).
+_REPO_INSTALLER_DIR = _DEVICES_ROOT.parent / "kiosk_laptop" / "installer"
+_IMAGE_INSTALLER_DIR = "/app/kiosk-installer"
+
+
+def _default_laptop_installer_dir() -> str:
+    if _REPO_INSTALLER_DIR.is_dir():
+        return str(_REPO_INSTALLER_DIR)
+    return _IMAGE_INSTALLER_DIR
 
 
 class Settings(BaseSettings):
@@ -58,6 +68,9 @@ class Settings(BaseSettings):
     authorize_cache_seconds: int = 60
     # Every request body, on every path (packages go to the bucket directly).
     max_request_body_bytes: int = 1_048_576
+    # Where the laptop kiosk installer files are read from (GET /laptop/<name>).
+    # A missing folder is not fatal: those downloads answer 404.
+    laptop_installer_dir: str = Field(default_factory=_default_laptop_installer_dir)
 
     @field_validator("service_token")
     @classmethod

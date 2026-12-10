@@ -41,9 +41,19 @@ EXPOSE 8090 8091
 # python's urllib, so the slim image needs no curl
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/edge/identity', timeout=4)"]
+# The laptop installer's own files (never its tests): install.sh takes its
+# companion files from here once the image is pulled, and the nightly
+# update.sh refreshes the helper scripts from the running container's copy,
+# so the scripts always match the app the laptop runs.
+COPY --chmod=755 kiosk_laptop/installer/setup.sh kiosk_laptop/installer/install.sh \
+     kiosk_laptop/installer/update.sh kiosk_laptop/installer/hostnet.sh \
+     kiosk_laptop/installer/launch.sh /opt/kiosk-installer/
+COPY --chmod=644 kiosk_laptop/installer/kiosk_session.py kiosk_laptop/installer/docker-compose.yml \
+     /opt/kiosk-installer/
 # The full commit this image was built from (CI passes github.sha). The
-# nightly update.sh refreshes the helper scripts from it; an empty value (a
-# local build) makes it fall back to main.
+# nightly update.sh refreshes the helper scripts from it when the image has
+# no /opt/kiosk-installer; an empty value (a local build) makes it fall back
+# to main.
 #   docker build --build-arg KIOSK_REVISION="$(git rev-parse HEAD)" ...
 # Last, so a new commit never invalidates the cached layers above.
 ARG KIOSK_REVISION=

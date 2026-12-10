@@ -182,7 +182,8 @@ def test_kiosk_note_uses_the_short_custom_label(setup, tmp_path):
 ])
 def test_fetch_engine_rejects_a_bad_download(setup, tmp_path, first_line, body):
     tmp = tmp_path / "tmpdir"; tmp.mkdir()
-    r = setup(f'download() {{ printf "%s\\n%s\\n" "{first_line}" "{body}" > "$2"; }}; '
+    # LOCAL_ENGINE='': these test the download, not the checkout's install.sh beside setup.sh.
+    r = setup(f'LOCAL_ENGINE=; download() {{ printf "%s\\n%s\\n" "{first_line}" "{body}" > "$2"; }}; '
               'fetch_engine && echo got || echo rejected; echo "engine=$ENGINE"',
               env={"KIOSK_SETUP_ENGINE": "", "TMPDIR": str(tmp)})
     assert r.stdout.splitlines() == ["rejected", "engine="]
@@ -191,7 +192,7 @@ def test_fetch_engine_rejects_a_bad_download(setup, tmp_path, first_line, body):
 
 def test_fetch_engine_accepts_a_good_download(setup, tmp_path):
     tmp = tmp_path / "tmpdir"; tmp.mkdir()
-    r = setup('download() { printf "#!/usr/bin/env bash\\necho ok\\n" > "$2"; }; fetch_engine && echo "engine=$ENGINE"',
+    r = setup('LOCAL_ENGINE=; download() { printf "#!/usr/bin/env bash\\necho ok\\n" > "$2"; }; fetch_engine && echo "engine=$ENGINE"',
               env={"KIOSK_SETUP_ENGINE": "", "TMPDIR": str(tmp)})
     assert r.stdout.strip() == f"engine={next(tmp.iterdir())}"
 
@@ -829,3 +830,164 @@ def test_ctrl_c_at_the_checklist_leaves_a_root_only_log(setup, tmp_path):
     assert r.returncode == 130
     assert (tmp_path / "setup.log").stat().st_mode & 0o777 == 0o600
     assert "Interrupted (INT)." in (tmp_path / "setup.log").read_text()
+
+
+# ── Installer on the Devices server: served base, local install.sh, served env ──
+
+SERVED = "https://devices.dev.serversherpa.com/laptop"
+GOOD_DL = 'download() { echo "$1" >> "$DL_LOG"; printf "#!/usr/bin/env bash\\necho ok\\n" > "$2"; }; '
+
+
+def test_placeholder_lines_are_exact():
+    from conftest import SETUP_SH
+    lines = SETUP_SH.read_text().splitlines()
+    assert lines.count("KIOSK_SERVED_BASE=''   # filled in by the Devices server") == 1
+    assert lines.count("KIOSK_SERVED_ENV=''    # filled in by the Devices server") == 1
+
+
+def test_served_base_is_used_for_install_sh_and_passed_on(setup, tmp_path):
+    tmp = tmp_path / "tmpdir"; tmp.mkdir()
+    r = setup(GOOD_DL + f"LOCAL_ENGINE=''; KIOSK_SERVED_BASE='{SERVED}///'; installer_source_init; "
+              'fetch_engine && echo got; engine_env; printf "%s\\n" "${ENGINE_ENV[@]}"',
+              env={"KIOSK_SETUP_ENGINE": "", "TMPDIR": str(tmp), "DL_LOG": str(tmp_path / "dl.log")})
+    out = r.stdout.splitlines()
+    assert out[0] == "got"
+    assert f"KIOSK_INSTALLER_BASE={SERVED}" in out
+    assert (tmp_path / "dl.log").read_text().splitlines() == [f"{SERVED}/install.sh"]
+    assert r.stderr == ""
+
+
+@pytest.mark.parametrize("base", ["ftp://x/laptop", "https://x/la ptop", "https://x/'a", 'https://x/"a',
+                                  "https://x/\ta", "devices.dev.serversherpa.com/laptop"])
+def test_a_bad_served_base_is_ignored(setup, tmp_path, base):
+    tmp = tmp_path / "tmpdir"; tmp.mkdir()
+    r = setup(GOOD_DL + 'LOCAL_ENGINE=\'\'; KIOSK_SERVED_BASE="$BAD"; installer_source_init; '
+              'fetch_engine && echo got; engine_env; printf "%s\\n" "${ENGINE_ENV[@]}"',
+              env={"KIOSK_SETUP_ENGINE": "", "TMPDIR": str(tmp), "DL_LOG": str(tmp_path / "dl.log"), "BAD": base})
+    out = r.stdout.splitlines()
+    assert out[0] == "got"
+    assert not any(l.startswith("KIOSK_INSTALLER_BASE=") for l in out)
+    assert (tmp_path / "dl.log").read_text().startswith("https://raw.githubusercontent.com/encondata/BaseCampV3/main/")
+    assert "Ignoring the served installer address" in r.stderr
+
+
+def test_no_served_base_downloads_from_github(setup, tmp_path):
+    tmp = tmp_path / "tmpdir"; tmp.mkdir()
+    r = setup(GOOD_DL + "LOCAL_ENGINE=''; fetch_engine; engine_env; printf '%s\\n' \"${ENGINE_ENV[@]}\"",
+              env={"KIOSK_SETUP_ENGINE": "", "TMPDIR": str(tmp), "DL_LOG": str(tmp_path / "dl.log")})
+    assert not any(l.startswith("KIOSK_INSTALLER_BASE=") for l in r.stdout.splitlines())
+    assert (tmp_path / "dl.log").read_text().strip() == (
+        "https://raw.githubusercontent.com/encondata/BaseCampV3/main/kiosk_laptop/installer/install.sh")
+
+
+def _install_folder(tmp_path):
+    from conftest import SETUP_SH
+    d = tmp_path / "kiosk"; d.mkdir()
+    (d / "setup.sh").write_text(SETUP_SH.read_text())
+    (d / "install.sh").write_text("#!/usr/bin/env bash\necho local\n")
+    return d
+
+
+def _env(tmp_path, d=None, **extra):
+    # The install folder is d, and "root" is this test's user (KIOSK_SETUP_OWNER_UID).
+    return {**os.environ, "KIOSK_SETUP_LIB": "1", "KIOSK_SETUP_ENGINE": "", "TMPDIR": str(tmp_path),
+            "DL_LOG": str(tmp_path / "dl.log"), "KIOSK_DIR": str(d or tmp_path / "opt"),
+            "KIOSK_SETUP_OWNER_UID": str(os.getuid()), **extra}
+
+
+def _fetch(tmp_path, d, env):
+    from conftest import BASH
+    r = subprocess.run([BASH, "-c", f'source "{d}/setup.sh"; {GOOD_DL} fetch_engine && echo "engine=$ENGINE"'],
+                       capture_output=True, text=True, env=env, cwd=tmp_path)
+    return r.stdout.strip()
+
+
+def test_the_install_folder_install_sh_is_used_and_nothing_is_downloaded(tmp_path):
+    from conftest import BASH
+    d = _install_folder(tmp_path)
+    r = subprocess.run([BASH, "-c", f'source "{d}/setup.sh"; {GOOD_DL} KIOSK_SERVED_BASE={SERVED}; '
+                        'installer_source_init; fetch_engine && echo "engine=$ENGINE"; cleanup'],
+                       capture_output=True, text=True, env=_env(tmp_path, d, STEP_LOG_DIR=""), cwd=tmp_path)
+    assert r.stdout.strip() == f"engine={os.path.realpath(d)}/install.sh"
+    assert not (tmp_path / "dl.log").exists()
+    assert (d / "install.sh").exists()   # cleanup never removes the install folder's copy
+
+
+def test_an_install_sh_beside_a_downloaded_setup_is_never_used(tmp_path):
+    d = _install_folder(tmp_path)   # e.g. ~/Downloads: not the install folder
+    out = _fetch(tmp_path, d, _env(tmp_path, tmp_path / "opt"))
+    assert out.startswith(f"engine={tmp_path}/serversherpa-install.")
+    assert (tmp_path / "dl.log").exists()
+
+
+@pytest.mark.parametrize("target,mode", [("dir", 0o775), ("dir", 0o757), ("file", 0o664), ("file", 0o646)])
+def test_a_group_or_world_writable_install_folder_downloads(tmp_path, target, mode):
+    d = _install_folder(tmp_path)
+    (d if target == "dir" else d / "install.sh").chmod(mode)
+    out = _fetch(tmp_path, d, _env(tmp_path, d))
+    assert out.startswith(f"engine={tmp_path}/serversherpa-install.")
+
+
+def test_an_install_folder_not_owned_by_root_downloads(tmp_path):
+    d = _install_folder(tmp_path)
+    env = _env(tmp_path, d); env.pop("KIOSK_SETUP_OWNER_UID")   # root, which this test's files aren't
+    if os.getuid() == 0:
+        pytest.skip("running as root")
+    out = _fetch(tmp_path, d, env)
+    assert out.startswith(f"engine={tmp_path}/serversherpa-install.")
+
+
+def test_a_local_install_sh_failing_bash_n_downloads(tmp_path):
+    d = _install_folder(tmp_path)
+    (d / "install.sh").write_text("#!/usr/bin/env bash\nif then fi )\n")
+    out = _fetch(tmp_path, d, _env(tmp_path, d))
+    assert out.startswith(f"engine={tmp_path}/serversherpa-install.")
+
+
+def test_a_piped_setup_downloads_even_beside_an_install_sh(tmp_path):
+    from conftest import BASH
+    d = _install_folder(tmp_path)
+    script = (d / "setup.sh").read_text() + f'\n{GOOD_DL}\nfetch_engine && echo "engine=$ENGINE"\n'
+    r = subprocess.run([BASH], input=script, capture_output=True, text=True, env=_env(tmp_path, d), cwd=d)
+    assert r.stdout.strip().startswith(f"engine={tmp_path}/serversherpa-install.")
+    assert (tmp_path / "dl.log").exists()
+
+
+def test_the_engine_hook_wins_over_the_local_install_sh(tmp_path):
+    from conftest import BASH
+    d = _install_folder(tmp_path)
+    hook = tmp_path / "hook.sh"; hook.write_text("#!/usr/bin/env bash\n")
+    r = subprocess.run([BASH, "-c", f'source "{d}/setup.sh"; fetch_engine && echo "engine=$ENGINE"'],
+                       capture_output=True, text=True, env=_env(tmp_path, d, KIOSK_SETUP_ENGINE=str(hook)), cwd=tmp_path)
+    assert r.stdout.strip() == f"engine={hook}"
+
+
+def _picker_default(tmp_path):
+    call = next(c for c in wt_calls(tmp_path) if "--menu" in c).splitlines()
+    return call[call.index("--default-item") + 1]
+
+
+@pytest.mark.parametrize("served,want", [("dev", "dev"), ("edge", "edge"), ("rc", "rc"),
+                                         ("staging", "prod"), ("", "prod"), ("custom", "prod")])
+def test_served_env_preselects_on_a_new_laptop(setup, tmp_path, served, want):
+    setup(f"KIOSK_SERVED_ENV='{served}'; ui_init; load_saved_config; CURRENT_ENV=$(current_env); pick_env",
+          answers=["0 prod"])
+    assert _picker_default(tmp_path) == want
+
+
+def test_served_env_does_not_preselect_on_a_laptop_already_set_up(setup, tmp_path):
+    write_config(tmp_path, *PROD, "beta")
+    setup("KIOSK_SERVED_ENV='edge'; ui_init; load_saved_config; CURRENT_ENV=$(current_env); pick_env",
+          answers=["0 rc"])
+    assert _picker_default(tmp_path) == "rc"
+
+
+def test_env_option_wins_over_the_served_env(setup, tmp_path):
+    setup(FLOW + "KIOSK_SERVED_ENV='edge'; main --env rc", answers=["0", "0 rc", "1"], check=False)
+    assert _picker_default(tmp_path) == "rc"
+
+
+def test_yes_mode_on_a_new_laptop_takes_the_served_env(setup, tmp_path):
+    r = setup("KIOSK_SERVED_ENV='dev'; KIOSK_SETUP_YES=1; load_saved_config; CURRENT_ENV=$(current_env); "
+              'pick_env; echo "chosen=$CHOSEN_ENV"')
+    assert "chosen=dev" in r.stdout

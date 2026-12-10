@@ -41,6 +41,7 @@ RUN set -eu; \
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     DEVICES_STATIC_DIR=/app/static DEVICES_RCODESIGN_PATH=/usr/local/bin/rcodesign \
+    DEVICES_LAPTOP_INSTALLER_DIR=/app/kiosk-installer \
     HOME=/home/devices
 WORKDIR /app/api
 COPY devices/api/pyproject.toml ./
@@ -50,6 +51,11 @@ COPY devices/api/alembic.ini ./
 COPY devices/api/migrations ./migrations
 COPY --from=web /app/devices/web/dist /app/static
 COPY --from=rcodesign /usr/local/bin/rcodesign /usr/local/bin/rcodesign
+# The laptop kiosk installer, served at /laptop/<name> (never its tests).
+COPY kiosk_laptop/installer/setup.sh kiosk_laptop/installer/install.sh \
+     kiosk_laptop/installer/update.sh kiosk_laptop/installer/hostnet.sh \
+     kiosk_laptop/installer/launch.sh kiosk_laptop/installer/kiosk_session.py \
+     kiosk_laptop/installer/docker-compose.yml /app/kiosk-installer/
 COPY devices/docker-entrypoint.sh /usr/local/bin/devices-entrypoint
 RUN chmod 755 /usr/local/bin/devices-entrypoint \
  && useradd --system --uid 10001 --create-home --home-dir /home/devices devices \

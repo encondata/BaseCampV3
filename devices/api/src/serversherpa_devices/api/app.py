@@ -1,5 +1,6 @@
 """Devices API. JSON routes live under /api; enrollment, iOS manifests and
-downloads get their own top-level prefixes (/enroll, /ota, /dl). The built
+downloads get their own top-level prefixes (/enroll, /ota, /dl), and the
+laptop kiosk installer files are served from /laptop. The built
 SPA (when DEVICES_STATIC_DIR is set) is served from / — see _mount_spa."""
 
 import asyncio
@@ -14,7 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import text
 
 from serversherpa_devices.api.body_limit import BodyLimitMiddleware
-from serversherpa_devices.api.routes import apple, apps, devices, enroll, install, updates, uploads
+from serversherpa_devices.api.routes import (apple, apps, devices, enroll, install, laptop,
+                                              updates, uploads)
 from serversherpa_devices.config import get_settings
 from serversherpa_devices.db.engine import dispose_engine, get_sessionmaker
 from serversherpa_devices.services import storage
@@ -27,7 +29,7 @@ log = logging.getLogger(__name__)
 ENSURE_BUCKET_SECONDS = 15
 
 # Paths the SPA never answers: a miss under these is a 404, not index.html.
-_NOT_SPA = ("api", "enroll", "ota", "dl")
+_NOT_SPA = ("api", "enroll", "ota", "dl", "laptop")
 
 
 @asynccontextmanager
@@ -113,6 +115,7 @@ def create_app() -> FastAPI:
     app.include_router(api)
     app.include_router(enroll.public_router)
     app.include_router(install.public_router)
+    app.include_router(laptop.public_router)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz():

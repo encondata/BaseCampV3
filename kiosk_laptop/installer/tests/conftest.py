@@ -30,7 +30,7 @@ def sh(tmp_path):
 # behavior that differs between stores. mode "containerd" (Docker Desktop's
 # containerd image store): an image with no name left can't be found by its
 # ID, even while a container runs it. mode "classic": it can (dangling).
-# `compose … pull` moves REF to PULLED; `compose … up -d` runs what REF names;
+# `pull REF` (install.sh) and `compose … pull` (update.sh) move REF to PULLED; `compose … up -d` runs what REF names;
 # health is unhealthy for the IDs in BAD. Every call is logged to docker.log.
 STORE_DOCKER = r'''#!/bin/sh
 D="$(dirname "$0")/store"
@@ -67,6 +67,7 @@ case "$1" in
   tag)
     id=$(lookup "$2") || { echo "Error response from daemon: No such image: $2" >&2; exit 1; }
     settag "$3" "$id" ;;
+  pull) settag "$(cat "$D/ref")" "$(cat "$D/pulled")" ;;
   compose)
     case "$*" in
       *" pull") settag "$(cat "$D/ref")" "$(cat "$D/pulled")" ;;
@@ -257,3 +258,62 @@ def setup(tmp_path):
             raise AssertionError(f"exit {proc.returncode}\nstdout:{proc.stdout}\nstderr:{proc.stderr}")
         return proc
     return run
+
+
+# ── Installer files in the kiosk image (/opt/kiosk-installer) ─────────
+INSTALLER_FILES = ("setup.sh", "install.sh", "update.sh", "hostnet.sh", "launch.sh",
+                   "kiosk_session.py", "docker-compose.yml")
+
+# A fake docker for copying /opt/kiosk-installer out of an image (install.sh:
+# create + cp + rm) or the running kiosk container (update.sh: cp). The folder
+# is tmp_path/image-installer; without it, `cp` fails as docker does. Every
+# call is logged to docker.log; other commands answer from docker.extra
+# (shell case arms), else exit 0.
+INSTALLER_DOCKER = r'''#!/bin/sh
+D="$(dirname "$0")"
+echo "$*" >> "$D/docker.log"
+case "$1" in
+  create) [ -f "$D/no-image" ] && { echo "Error: No such image" >&2; exit 1; }; echo cid123 ;;
+  cp)
+    case "$2" in *:/opt/kiosk-installer/.) ;; *) echo "bad cp source $2" >&2; exit 1 ;; esac
+    [ "$3" = - ] || { echo "bad cp dest $3" >&2; exit 1; }
+    [ -d "$D/image-installer" ] || { echo "Error: Could not find the file /opt/kiosk-installer/." >&2; exit 1; }
+    tar -cf - -C "$D/image-installer" . ;;
+  rm) ;;
+  *) [ -f "$D/docker.extra" ] && . "$D/docker.extra" ;;
+esac
+exit 0
+'''
+
+
+def installer_docker(tmp_path, files=None, extra=""):
+    """Write the fake (tmp_path/docker). files: name -> text for the image's
+    /opt/kiosk-installer (None = the image has no such folder)."""
+    if files is not None:
+        d = tmp_path / "image-installer"; d.mkdir()
+        for name, text in files.items():
+            (d / name).write_text(text)
+    if extra:
+        (tmp_path / "docker.extra").write_text(extra)
+    fake = tmp_path / "docker"
+    fake.write_text(INSTALLER_DOCKER)
+    fake.chmod(0o755)
+    return fake
+
+
+def docker_calls(tmp_path):
+    f = tmp_path / "docker.log"
+    return f.read_text().splitlines() if f.exists() else []
+
+
+def image_files(marker="image"):
+    """A complete, valid /opt/kiosk-installer whose scripts say MARKER."""
+    out = {}
+    for name in INSTALLER_FILES:
+        if name.endswith(".sh"):
+            out[name] = f"#!/usr/bin/env bash\necho {marker}-{name}\n"
+        elif name.endswith(".py"):
+            out[name] = f"#!/usr/bin/env python3\nprint('{marker}-{name}')\n"
+        else:
+            out[name] = f"# {marker}\nservices:\n  edge:\n    image: __IMAGE__\n    volumes:\n      - \"__DATA_DIR__:/data\"\n"
+    return out
