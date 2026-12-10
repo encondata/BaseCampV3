@@ -293,7 +293,7 @@ describe('PrinterCard', () => {
     expect(z203.match(/\^FD/g)).toHaveLength(3);
     expect(z203).toContain('^FDServerSherpa test label^FS');
     expect(z203).toContain('^FDDock 3^FS');
-    expect(z203).toContain('Oct 17, 2026');
+    expect(z203).toContain('^FDOct 17, 2026, 15:00^FS');
     const z300 = testLabelZpl('Dock 3', when, 300);
     expect(z300).toContain('^PW600');
     expect(z300).toContain('^LL300');

@@ -20,6 +20,7 @@ import ScanFlash from '../components/ScanFlash';
 import ScanTypeDialog, { ScanTypePickerOpenContext } from '../components/ScanTypeDialog';
 import SystemTray from '../components/lockdown/SystemTray';
 import type { RegistrationState } from '../lib/api';
+import { dateTime } from '../lib/clock';
 import { kioskVersion } from '../lib/config';
 import { useDevMode } from '../lib/devMode';
 import { breadcrumbs } from '../lib/breadcrumbs';
@@ -60,11 +61,11 @@ function syncTitle(sync: ReturnType<typeof useSyncStatus>): string {
   if (sync.assets === undefined) return 'No move data on this kiosk — sync it from Kiosk Setup';
   const parts = [`${sync.assets} assets`, `${sync.people} people`, `${sync.containers ?? 0} containers`];
   if (sync.trucks !== undefined) parts.push(`${sync.trucks} trucks`);
-  return `${parts.join(' · ')}${sync.syncedAt ? ` · synced ${new Date(sync.syncedAt).toLocaleString()}` : ''}`;
+  return `${parts.join(' · ')}${sync.syncedAt ? ` · synced ${dateTime(sync.syncedAt)}` : ''}`;
 }
 
 function sessionTitle(expiresAt: string | null): string | undefined {
-  return expiresAt ? `Session ends ${new Date(expiresAt).toLocaleString()}` : undefined;
+  return expiresAt ? `Session ends ${dateTime(expiresAt)}` : undefined;
 }
 
 export default function KioskShell({ children }: { children: ReactNode }) {
@@ -155,7 +156,7 @@ export default function KioskShell({ children }: { children: ReactNode }) {
       label: 'Cloud',
       status: edge.cloud.online ? 'good' : 'bad',
       title: `${edge.cloud.online ? 'Online' : 'Offline'}`
-        + `${edge.cloud.last_contact ? ` · last contact ${new Date(edge.cloud.last_contact).toLocaleString()}` : ''}`
+        + `${edge.cloud.last_contact ? ` · last contact ${dateTime(edge.cloud.last_contact)}` : ''}`
         + ` · ${queued} queued`,
     });
     if (edge.session?.offline) footItems.push({ label: 'Sign-in', value: 'Offline' });

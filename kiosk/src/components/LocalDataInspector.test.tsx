@@ -17,6 +17,7 @@ vi.mock('../lib/sync', async (importOriginal) => {
   return { ...actual, useSyncStatus: () => syncMock.status };
 });
 
+import { dateTime } from '../lib/clock';
 import { closeDb, replaceAllMulti } from '../lib/localDb';
 import LocalDataInspector from './LocalDataInspector';
 
@@ -147,6 +148,18 @@ it('the metadata section shows the initiative name', async () => {
   await userEvent.click(screen.getByText('Sync metadata'));
 
   expect(screen.getByText('NAP11 Hall Migration (demo)')).toBeTruthy();
+});
+
+it('the metadata section gives syncedAt on a 24-hour clock', async () => {
+  await seed({ assets: ASSETS3, people: PEOPLE2, meta: META });
+  render(<LocalDataInspector />);
+
+  await screen.findByText('Assets · 3');
+  await userEvent.click(screen.getByText('Sync metadata'));
+
+  const dd = screen.getByText('syncedAt').nextElementSibling as HTMLElement;
+  expect(dd.textContent).toBe(dateTime(META.syncedAt));
+  expect(dd.textContent).not.toMatch(/AM|PM/i);
 });
 
 it('caps the assets table at 200 rows and reports the truncated count', async () => {

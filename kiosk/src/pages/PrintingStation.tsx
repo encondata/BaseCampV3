@@ -59,7 +59,7 @@ import { switchedText } from '../lib/stationPrinter';
 import { useStationPrinter } from '../lib/useStationPrinter';
 import { useSyncStatus } from '../lib/sync';
 import { useWebLabelSettings } from '../lib/webLabelSettings';
-import { scanTime } from '../lib/scanTime';
+import { scanTime } from '../lib/clock';
 import {
   readWebLabelProblems, readWebLabelStatus, subscribeWebLabelStatus, type WebLabelBlocked,
   type WebLabelStatus,

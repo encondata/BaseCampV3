@@ -68,7 +68,7 @@ import { buildScanIndex, matchScan, scanTypeFor, sentScanValue, type ScanAsset }
 import { playScanSound } from '../lib/sound';
 import { useSyncStatus } from '../lib/sync';
 import { buildTruckIndex, filterTrucks, matchTruck, type TruckRow } from '../lib/truckMatch';
-import { scanTime } from '../lib/scanTime';
+import { scanTime } from '../lib/clock';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 type Action = 'load' | 'unload';

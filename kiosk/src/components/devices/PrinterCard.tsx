@@ -68,7 +68,7 @@ export function testLabelZpl(kioskName: string, when: Date, dpi: number): string
   const line = (y: number, size: number, text: string) =>
     `^FO${pad},${d(y)}^A0N,${d(size)},${d(size)}^FB${textWidth},1,0,L,0^FD${zplText(text)}^FS`;
   const stamp = when.toLocaleString('en-US', {
-    month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+    month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
   return [
     '^XA',

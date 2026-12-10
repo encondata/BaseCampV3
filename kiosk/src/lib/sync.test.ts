@@ -36,7 +36,7 @@ import {
 } from './localDb';
 import { clearKioskSetup, writeKioskSetup } from './kioskSetup';
 import { getLabelTemplates } from './labelTemplates';
-import { readSyncStatus, resetSyncStatus, runSync } from './sync';
+import { formatSyncedAt, readSyncStatus, resetSyncStatus, runSync } from './sync';
 
 const ASSETS = {
   initiative_id: 'i-1', initiative_name: 'NAP11 Hall Migration (demo)',
@@ -538,4 +538,9 @@ it('runSync with no move makes no fetch and leaves the status alone', async () =
   expect(apiMock.fetchTrucksSync).not.toHaveBeenCalled();
   expect(apiMock.fetchLabelTemplatesSync).not.toHaveBeenCalled();
   expect(readSyncStatus().phase).toBe('idle');
+});
+
+it('formatSyncedAt is the time alone, on a 24-hour clock', () => {
+  expect(formatSyncedAt(new Date(2026, 11, 10, 14, 2, 30).toISOString())).toBe('14:02');
+  expect(formatSyncedAt(new Date(2026, 11, 10, 7, 48).toISOString())).toBe('07:48');
 });

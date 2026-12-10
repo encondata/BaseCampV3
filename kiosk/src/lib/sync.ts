@@ -34,6 +34,7 @@ import {
   ApiError, fetchAssetsSyncRaw, fetchContainersSync, fetchLabelTemplatesSyncRaw, fetchPeopleSync,
   fetchTrucksSync,
 } from './api';
+import { clockTime } from './clock';
 import { count, readMeta, replaceAllMulti, type RawBodyRow } from './localDb';
 
 export type SyncPhase = 'idle' | 'running' | 'done' | 'error';
@@ -247,8 +248,8 @@ export function useSyncStatus(): SyncStatus {
   return snapshot;
 }
 
-/** "synced 2:14 PM" — the time alone; the kiosk syncs per shift, so a
+/** "synced 14:02" — the time alone; the kiosk syncs per shift, so a
  *  date would be noise on the summary card. */
 export function formatSyncedAt(iso: string): string {
-  return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return clockTime(iso);
 }

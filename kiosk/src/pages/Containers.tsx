@@ -60,7 +60,7 @@ import { getAll } from '../lib/localDb';
 import { buildScanIndex, matchScan, scanTypeFor, sentScanValue, type ScanAsset } from '../lib/scanMatch';
 import { playScanSound } from '../lib/sound';
 import { useSyncStatus } from '../lib/sync';
-import { scanTime } from '../lib/scanTime';
+import { scanTime } from '../lib/clock';
 
 type LoadStatus = 'loading' | 'ready' | 'error';
 type Action = 'pack' | 'unpack';
