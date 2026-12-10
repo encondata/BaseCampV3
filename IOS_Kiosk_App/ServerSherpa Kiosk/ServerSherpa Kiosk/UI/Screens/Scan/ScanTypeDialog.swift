@@ -48,6 +48,7 @@ struct ScanTypeDialog: View {
         .frame(maxWidth: 420, alignment: .leading)
         .background(palette.paper, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.paperLine, lineWidth: 1))
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }
 
