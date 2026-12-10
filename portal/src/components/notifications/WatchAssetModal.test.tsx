@@ -216,6 +216,7 @@ it('offers the active asset statuses, by label, and leaves the status it has now
   await openPicker(user);
 
   expect(api.listAssetStatuses).toHaveBeenCalledTimes(1);
+  expect(api.listAssetStatuses).toHaveBeenCalledWith('any');
   expect(offered()).toEqual(['In transit', 'Shipped', 'Delivered']);
 });
 

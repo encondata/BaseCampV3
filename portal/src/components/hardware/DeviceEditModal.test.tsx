@@ -20,7 +20,7 @@ import {
 
 const api = vi.hoisted(() => ({
   listInitiatives: vi.fn(),
-  listStatusValues: vi.fn(),
+  listAssetStatuses: vi.fn(),
   listSites: vi.fn(),
   createDevice: vi.fn(),
   patchDevice: vi.fn(),
@@ -109,7 +109,9 @@ const DEVICE: DeviceItem = {
 beforeEach(() => {
   vi.clearAllMocks();
   api.listInitiatives.mockResolvedValue(INITIATIVES);
-  api.listStatusValues.mockResolvedValue(STATUSES);
+  // the server sends only what the surface offers
+  api.listAssetStatuses.mockResolvedValue(
+    STATUSES.filter((s) => s.record_type === 'asset' && s.is_active));
   api.listSites.mockResolvedValue(SITES);
 });
 
@@ -265,4 +267,32 @@ it('shows the mapped error text when the save call rejects with bad_scan_status'
   await user.click(screen.getByRole('button', { name: 'Save' }));
 
   expect(await screen.findByText('Pick a valid scan type.')).not.toBeNull();
+});
+
+it('asks for the statuses of the surface the sub type runs on, following the Type select', async () => {
+  const user = userEvent.setup();
+  renderCreate(ALL_KIOSK_TYPE_OPTIONS);
+  await screen.findByLabelText('Name');
+
+  // no sub type yet: both kiosk lists, intersected
+  await waitFor(() => {
+    expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_web');
+    expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app');
+  });
+
+  await user.selectOptions(screen.getByLabelText('Type'), 'android');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_app'));
+
+  await user.selectOptions(screen.getByLabelText('Type'), 'web');
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenLastCalledWith('kiosk_web'));
+});
+
+it('an existing android device asks kiosk_app and a laptop asks kiosk_web', async () => {
+  renderEdit({ ...DEVICE, sub_type: 'android' });
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_app'));
+  expect(api.listAssetStatuses).not.toHaveBeenCalledWith('kiosk_web');
+  cleanup();
+  api.listAssetStatuses.mockClear();
+  renderEdit({ ...DEVICE, sub_type: 'laptop' });
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('kiosk_web'));
 });

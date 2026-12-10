@@ -91,7 +91,10 @@ export default function Assets() {
   const { watchFor, reload: reloadWatches } = useAssetWatches();
 
   const [assets, setAssets] = useState<AssetItem[] | null>(null);
+  // Two lists: the edit dialog offers what the portal may set; the inline
+  // god-mode cells (developers) get everything offered on any surface.
   const [statuses, setStatuses] = useState<StatusValue[]>([]);
+  const [anyStatuses, setAnyStatuses] = useState<StatusValue[]>([]);
   const [models, setModels] = useState<AssetModelItem[]>([]);
   const [clients, setClients] = useState<OrgRef[]>([]);
   const [sites, setSites] = useState<SiteItem[]>([]);
@@ -147,7 +150,8 @@ export default function Assets() {
 
   useEffect(() => {
     void load();
-    void listAssetStatuses().then(setStatuses).catch(() => {});
+    void listAssetStatuses('portal').then(setStatuses).catch(() => {});
+    void listAssetStatuses('any').then(setAnyStatuses).catch(() => {});
     if (canViewCategories) {
       void listAssetModels().then(setModels).catch(() => {});
     }
@@ -160,8 +164,8 @@ export default function Assets() {
     models: () => models.map((m) => ({ value: m.id, label: `${m.make} ${m.model}` })),
     clients: () => clients.map((c) => ({ value: c.id, label: c.name })),
     sites: () => (canViewSites ? sites.map((s) => ({ value: s.id, label: s.name })) : []),
-    statuses: () => statuses.map((s) => ({ value: s.key, label: s.label })),
-  }), [models, clients, sites, statuses, canViewSites]);
+    statuses: () => anyStatuses.map((s) => ({ value: s.key, label: s.label })),
+  }), [models, clients, sites, anyStatuses, canViewSites]);
   const godFieldFor = (column: string) => godFields.find((f) => f.column === column);
   const replaceRow = (u: AssetItem) =>
     setAssets((xs) => xs?.map((x) => (x.id === u.id ? u : x)) ?? xs);

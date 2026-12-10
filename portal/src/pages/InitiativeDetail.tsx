@@ -310,7 +310,11 @@ export default function InitiativeDetail() {
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [assetsError, setAssetsError] = useState('');
   const [assetsQuery, setAssetsQuery] = useState('');
+  // moveStatuses (unfiltered) feeds the progress bar and donut; the edit
+  // dialog gets what the portal may set, the inline god cells any-surface.
   const [moveStatuses, setMoveStatuses] = useState<StatusValue[]>([]);
+  const [portalStatuses, setPortalStatuses] = useState<StatusValue[]>([]);
+  const [anyStatuses, setAnyStatuses] = useState<StatusValue[]>([]);
   const [editingAsset, setEditingAsset] = useState<InitiativeAssetRow | null>(null);
   // The row whose Watch modal is open, and the person's own asset watches: a row menu's
   // "Watch…" reads "Watching…" for an asset they watch on this initiative.
@@ -441,8 +445,8 @@ export default function InitiativeDetail() {
     });
   }, [assets, assetsFilters, assetsQuery, assetsSortKey, assetsSortDir, assetsHaystack]);
   const assetGodFields = useMemo(() => MOVE_ASSET_EDIT_FIELDS({
-    statuses: () => moveStatuses.map((s) => ({ value: s.key, label: s.label })),
-  }), [moveStatuses]);
+    statuses: () => anyStatuses.map((s) => ({ value: s.key, label: s.label })),
+  }), [anyStatuses]);
   const assetGodFieldFor = (column: string) => assetGodFields.find((f) => f.column === column);
   // Direct state splice, not a runAssets()/refetch — mirrors People's
   // replacePerson: the freshly-patched row comes back from PATCH already.
@@ -493,6 +497,8 @@ export default function InitiativeDetail() {
   useEffect(() => {
     if (!initiative || initiative.initiative_type !== 'move') return;
     void listAssetStatuses().then(setMoveStatuses).catch(() => {});
+    void listAssetStatuses('portal').then(setPortalStatuses).catch(() => {});
+    void listAssetStatuses('any').then(setAnyStatuses).catch(() => {});
   }, [initiative?.id, initiative?.initiative_type]);
 
   useEffect(() => {
@@ -1380,7 +1386,7 @@ export default function InitiativeDetail() {
       {editingAsset && (
         <AssetEditDialog
           asset={editingAsset}
-          moveStatuses={moveStatuses}
+          moveStatuses={portalStatuses}
           onClose={() => setEditingAsset(null)}
           onSaved={async () => {
             if (!id) return;

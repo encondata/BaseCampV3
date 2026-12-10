@@ -145,7 +145,7 @@ def activate_checkpoints(portal: Portal) -> list[str]:
               if r.get("is_active", True)}
     missing = [c for c in profile_checkpoints() if c not in active]
     for key in missing:
-        portal.call("PATCH", f"/status-values/asset/{key}", json={"is_active": True})
+        portal.call("PATCH", f"/status-values/asset/{key}", json={"availability": {"portal": "yes", "kiosk_web": "yes", "kiosk_app": "yes"}})
     return missing
 
 

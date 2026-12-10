@@ -64,7 +64,7 @@ export default function MoveAssetDetail() {
         // only needed for moves, feeds the edit dialog's Status ComboBox
         // below. Same fetcher + gating as InitiativeDetail.tsx.
         if (i.initiative_type === 'move') {
-          void listAssetStatuses().then(setMoveStatuses).catch(() => {});
+          void listAssetStatuses('portal').then(setMoveStatuses).catch(() => {});
         }
       }).catch(() => {});
     }

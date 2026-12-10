@@ -32,7 +32,7 @@ export const FIELD_LOADERS: Record<AssetListField, () => Promise<ComboOption[]>>
     .map((c) => ({ value: c.id, label: c.name })),
   site: async () => (await listSites()).filter((s) => !s.archived_at)
     .map((s) => ({ value: s.id, label: s.name })),
-  status: async () => (await listAssetStatuses()).filter((s) => s.is_active)
+  status: async () => (await listAssetStatuses('portal'))
     .map((s) => ({ value: s.key, label: s.label, sub: s.key })),
 };
 

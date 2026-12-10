@@ -445,3 +445,9 @@ it('Cancel closes the modal without reading the watches again', async () => {
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(api.listMyAssetWatches).toHaveBeenCalledTimes(1);
 });
+
+it('the edit dialog asks portal, the inline filter/edit lookups ask any', async () => {
+  mount();
+  await waitFor(() => expect(api.listAssetStatuses).toHaveBeenCalledWith('portal'));
+  expect(api.listAssetStatuses).toHaveBeenCalledWith('any');
+});

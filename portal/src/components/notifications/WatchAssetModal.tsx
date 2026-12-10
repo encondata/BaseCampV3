@@ -126,7 +126,7 @@ export default function WatchAssetModal({
 
   useEffect(() => {
     let live = true;
-    listAssetStatuses()
+    listAssetStatuses('any')
       .then((list) => { if (live) setStatuses(list); })
       .catch(() => { if (live) setStatusesFailed(true); });
     return () => { live = false; };

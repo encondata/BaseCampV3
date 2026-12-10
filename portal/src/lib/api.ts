@@ -2368,8 +2368,25 @@ export async function archiveAsset(id: string, archived: boolean): Promise<void>
   if (!resp.ok) throw await errorFrom(resp);
 }
 
-export async function listAssetStatuses(): Promise<StatusValue[]> {
-  const resp = await apiFetch('/status-values?record_type=asset');
+/** Which surface a status picker is for: 'portal' = changes an asset's status
+ *  in the portal; 'any' = filters/watches (offered on at least one surface). */
+export type PickerSurface = 'portal' | 'kiosk_web' | 'kiosk_app' | 'any';
+
+/** Kiosk surface for a device sub type (same mapping as the API's
+ *  surface_for_sub_type); undefined when the sub type is unknown. */
+export function surfaceForSubType(
+  subType: string | null | undefined,
+): 'kiosk_web' | 'kiosk_app' | undefined {
+  switch ((subType ?? '').toLowerCase()) {
+    case 'web': case 'laptop': case 'pi': return 'kiosk_web';
+    case 'android': case 'zebra': case 'ios': return 'kiosk_app';
+    default: return undefined;
+  }
+}
+
+export async function listAssetStatuses(surface?: PickerSurface): Promise<StatusValue[]> {
+  const resp = await apiFetch(
+    `/status-values?record_type=asset${surface ? `&surface=${surface}` : ''}`);
   if (!resp.ok) throw await errorFrom(resp);
   return resp.json();
 }

@@ -79,8 +79,8 @@ export default function AssetEditModal({
       : [];
   }, [canViewModels, models, asset]);
 
-  // listAssetStatuses() filters to is_active, so an asset sitting on a
-  // retired status isn't in it — seed the option back from the row, same
+  // listAssetStatuses('portal') offers only what the portal may set, so an
+  // asset sitting on a retired or portal-hidden status isn't in it — seed the option back from the row, same
   // trap/fix as Workers.tsx's ProfileForm.
   const statusOptions = useMemo(() => {
     const list = asset && !statuses.some((s) => s.key === asset.status)
@@ -108,6 +108,9 @@ export default function AssetEditModal({
       if (isCreateMode) {
         await createAsset(payload);
       } else {
+        // an untouched status is never re-sent: the asset may sit on one the
+        // portal no longer offers, and the server would refuse the "change"
+        if (payload.status === asset.status) delete payload.status;
         await updateAsset(asset.id, payload);
       }
       await onSaved();

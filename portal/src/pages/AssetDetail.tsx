@@ -60,7 +60,7 @@ export default function AssetDetail() {
   useEffect(() => {
     void load();
     if (canChange) {
-      void listAssetStatuses().then(setStatuses).catch(() => {});
+      void listAssetStatuses('portal').then(setStatuses).catch(() => {});
       void listClients().then(setClients).catch(() => {});
       if (canViewSites) void listSites().then(setSites).catch(() => {});
       void listAssets().then(setAllAssets).catch(() => {});
