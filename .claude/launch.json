@@ -78,6 +78,49 @@
         "dev"
       ],
       "port": 5178
+    },
+    {
+      "name": "mockups",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8790",
+        "--bind",
+        "0.0.0.0",
+        "--directory",
+        "docs/mockups"
+      ],
+      "port": 8790
+    },
+    {
+      "name": "devices-api",
+      "runtimeExecutable": "devices/api/.venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "--factory",
+        "serversherpa_devices.api.app:create_app",
+        "--app-dir",
+        "devices/api/src",
+        "--reload",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8099"
+      ],
+      "port": 8099
+    },
+    {
+      "name": "devices-web",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "--prefix",
+        "devices/web",
+        "run",
+        "dev"
+      ],
+      "port": 5180
     }
   ]
 }
