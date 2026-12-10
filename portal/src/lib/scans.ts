@@ -5,7 +5,7 @@
 import type { ComboOption } from '../components/ComboBox';
 import type { ProcessedScanRow, RawScanRow } from './api';
 import type { GodField } from './godEdit';
-import { displayScanValue } from './format';
+import { displayScanValue, fullDateTime } from './format';
 
 export function processedScanSearchText(s: ProcessedScanRow): string {
   return [s.scanned_value, s.matched_name, s.match_type_label,
@@ -24,8 +24,8 @@ export function processedScanCellText(s: ProcessedScanRow, colKey: string): stri
     case 'match': return s.match_type_label;
     case 'matched': return s.matched_name ?? '—';
     case 'scan_type': return s.scan_type_label;
-    case 'scanned': return new Date(s.scanned_at).toLocaleString();
-    case 'processed': return new Date(s.processed_at).toLocaleString();
+    case 'scanned': return fullDateTime(s.scanned_at);
+    case 'processed': return fullDateTime(s.processed_at);
     case 'device': return s.device_id || '—';
     case 'operator': return s.operator_name ?? '—';
     case 'site': return s.site_name ?? '—';
@@ -66,13 +66,13 @@ export function rawScanCellText(r: RawScanRow, colKey: string): string {
   switch (colKey) {
     case 'primary': return displayScanValue(r.scanned_value, r.scan_type);
     case 'scan_type': return r.scan_type_label;
-    case 'scanned': return new Date(r.scanned_at).toLocaleString();
+    case 'scanned': return fullDateTime(r.scanned_at);
     case 'device': return r.device_id || '—';
     case 'operator': return r.operator_name ?? '—';
     case 'site': return r.site_name ?? '—';
     case 'location': return r.location_detail || '—';
     case 'source': return r.source || '—';
-    case 'ingested': return new Date(r.created_at).toLocaleString();
+    case 'ingested': return fullDateTime(r.created_at);
     case 'status': return r.status_label ?? '—';
     default: return '';
   }

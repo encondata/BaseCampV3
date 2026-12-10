@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { RawSurveyRow, SiteSurveyRow } from './api';
+import { fullDateTime } from './format';
 import {
   filledCount, rawSurveyCellText, rawSurveySearchText, SITE_SURVEY_ERRORS,
   surveyCellText, surveySearchText, surveyValueText,
@@ -64,8 +65,8 @@ describe('surveyCellText', () => {
     expect(surveyCellText(textRow, 'group')).toBe('Site contact');
     expect(surveyCellText(textRow, 'value')).toBe('Jamie');
     expect(surveyCellText(textRow, 'updated_by')).toBe('Pat Person');
-    expect(surveyCellText(textRow, 'updated')).toBe(
-      new Date(textRow.updated_at as string).toLocaleString());
+    expect(surveyCellText(textRow, 'updated')).toBe(fullDateTime(textRow.updated_at as string));
+    expect(surveyCellText(textRow, 'updated')).not.toMatch(/AM|PM/i);
   });
   it('falls back to em dash for unanswered rows', () => {
     expect(surveyCellText(unansweredRow, 'value')).toBe('—');
@@ -120,10 +121,9 @@ describe('rawSurveyCellText', () => {
     expect(rawSurveyCellText(rawRow, 'source')).toBe('portal');
     expect(rawSurveyCellText(rawRow, 'submitted_by')).toBe('Pat Person');
     expect(rawSurveyCellText(rawRow, 'device')).toBe('tablet-1');
-    expect(rawSurveyCellText(rawRow, 'captured')).toBe(
-      new Date(rawRow.captured_at).toLocaleString());
-    expect(rawSurveyCellText(rawRow, 'ingested')).toBe(
-      new Date(rawRow.created_at).toLocaleString());
+    expect(rawSurveyCellText(rawRow, 'captured')).toBe(fullDateTime(rawRow.captured_at));
+    expect(rawSurveyCellText(rawRow, 'ingested')).toBe(fullDateTime(rawRow.created_at));
+    expect(rawSurveyCellText(rawRow, 'captured')).not.toMatch(/AM|PM/i);
   });
   it('renders a stray unregistered row with dashes and String(value)', () => {
     expect(rawSurveyCellText(strayRawRow, 'registered')).toBe('—');

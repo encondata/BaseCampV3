@@ -15,6 +15,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 import { getStatusProvenance, type StatusProvenance } from '../lib/api';
+import { clockTime } from '../lib/format';
 import '../styles/status-hover.css';
 
 const HOVER_DELAY_MS = 180;
@@ -38,7 +39,7 @@ function fmtSince(iso: string): string {
   const day = d.toLocaleDateString(undefined, {
     month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }),
   });
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const time = clockTime(d);
   return `${day} · ${time}`;
 }
 

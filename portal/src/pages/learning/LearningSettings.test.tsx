@@ -72,7 +72,7 @@ it('shows exactly what the API returns', async () => {
   expect(value('General codes expire after (days)')).toBe('');
   expect(value('Documents stay valid for (days)')).toBe('');
   expect(value('Send invites (days before the start)')).toBe('7');
-  expect((screen.getByRole('combobox', { name: 'Send at' }) as HTMLInputElement).value).toBe('8:00 AM');
+  expect((screen.getByRole('combobox', { name: 'Send at' }) as HTMLInputElement).value).toBe('08:00');
   expect(screen.getByText('5 days before')).toBeTruthy();
   expect(screen.getByText('3 days before')).toBeTruthy();
   expect(value('Due (days before the start)')).toBe('2');
@@ -170,7 +170,7 @@ it('sends the send time as HH:MM', async () => {
   renderPage();
   await screen.findByLabelText('Branding line');
   await user.click(screen.getByRole('combobox', { name: 'Send at' }));
-  await user.click(await screen.findByRole('button', { name: '9:30 AM' }));
+  await user.click(await screen.findByRole('button', { name: '09:30' }));
   await save();
   await waitFor(() => expect(api.putLearningSettings).toHaveBeenCalled());
   expect(api.putLearningSettings).toHaveBeenCalledWith({ invite_time: '09:30' });

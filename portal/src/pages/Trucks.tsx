@@ -33,6 +33,7 @@ import {
 import { naturalCompare } from '../lib/sites';
 import { driversText, TRUCK_ERRORS, truckCellText, truckSearchText, updateAge } from '../lib/trucks';
 import { VirtualRows } from '../lib/virtualRows';
+import { fullDateTime } from '../lib/format';
 import '../styles/directory.css';
 import '../styles/profile.css';
 import '../styles/trucks.css';
@@ -253,7 +254,7 @@ export default function Trucks() {
         const text = updateAge(t.last_update?.recorded_at ?? null);
         return (
           <span className="mono cell-line" title={t.last_update?.recorded_at
-            ? new Date(t.last_update.recorded_at).toLocaleString() : undefined}>
+            ? fullDateTime(t.last_update.recorded_at) : undefined}>
             {text}
           </span>
         );

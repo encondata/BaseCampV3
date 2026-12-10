@@ -21,7 +21,7 @@ describe('indicatorsOf', () => {
     expect(title('constraint', { constraint_type: 'snet', constraint_date: '2026-11-05T08:00' }))
       .toBe('Start No Earlier Than Thu 11/5/26');
     expect(title('constraint', { constraint_type: 'mfo', constraint_date: '2026-11-06T17:00' },
-      { showTimes: true, locked: false })).toBe('Must Finish On Fri 11/6/26 5:00 PM');
+      { showTimes: true, locked: false })).toBe('Must Finish On Fri 11/6/26 17:00');
     expect(kinds({ constraint_type: 'asap' })).toEqual([]);
   });
 

@@ -35,7 +35,7 @@ import {
   TABLE_COLUMNS, defaultSortDir, formatAge, formatBytes, formatLatency, formatPercent,
   formatUptime, formatVacuumTime, isStale, sortTables,
 } from '../../lib/dbHealth';
-import { relativeTime } from '../../lib/format';
+import { fullDateTime, relativeTime } from '../../lib/format';
 import {
   ACTIONS_TRACK, ColHead, listGridStyle, listScale, titleFor, type ColumnDef,
 } from '../../lib/listTools';
@@ -369,7 +369,7 @@ function StorageCard() {
         <>
           <p className="page-hint health-none">No files in storage.</p>
           <p className="page-hint health-none">
-            Measured at {new Date(data.measured_at).toLocaleString()}
+            Measured at {fullDateTime(data.measured_at)}
           </p>
         </>
       )}
@@ -390,7 +390,7 @@ function StorageCard() {
             {' · '}{formatBytes(data.total_bytes)}
           </p>
           <p className="page-hint health-none">
-            Measured at {new Date(data.measured_at).toLocaleString()}
+            Measured at {fullDateTime(data.measured_at)}
           </p>
         </>
       )}

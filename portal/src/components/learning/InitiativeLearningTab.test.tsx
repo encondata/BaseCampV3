@@ -180,7 +180,7 @@ it('renders the stat tiles, the schedule and the requirements', async () => {
 
   const card = screen.getByRole('region', { name: 'Invites and reminders' });
   expect(within(card).getByText(/7 days before start/)).toBeTruthy();
-  expect(within(card).getByText(/8:00 AM/)).toBeTruthy();
+  expect(within(card).getByText(/08:00/)).toBeTruthy();
   expect(within(card).getByText(/5 and 3 days before start/)).toBeTruthy();
   expect(within(card).getByText(/2 days before start/)).toBeTruthy();
   expect(within(card).getByText(/Nov 21/)).toBeTruthy();

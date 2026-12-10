@@ -10,7 +10,7 @@ import DataTable from '../DataTable';
 import GroupChips, { useClientGroupNames } from '../clients/GroupChips';
 import { ApiError, type UserDetailOut } from '../../lib/api';
 import { statusChip } from '../../lib/chips';
-import { describeUserAgent, longDate, relativeTime } from '../../lib/format';
+import { describeUserAgent, fullDateTime, longDate, relativeTime } from '../../lib/format';
 import { STATUS_META, type DetailMode } from '../../lib/users';
 import { Switch } from '../Switch';
 import TradeChips from '../workers/TradeChips';
@@ -138,7 +138,7 @@ export default function UserProfileTab({
                   {totpError && <span className="pf-error">{totpError}</span>}
                 </dd>
                 <dt>Last sign-in</dt>
-                <dd className="mono" title={account.last_login_at ? new Date(account.last_login_at).toLocaleString() : undefined}>
+                <dd className="mono" title={account.last_login_at ? fullDateTime(account.last_login_at) : undefined}>
                   {relativeTime(account.last_login_at)}
                 </dd>
                 <dt>Account created</dt><dd className="mono">{longDate(account.created_at)}</dd>

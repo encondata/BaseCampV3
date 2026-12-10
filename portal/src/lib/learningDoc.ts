@@ -131,7 +131,7 @@ export const shortDate = (iso: string): string =>
 
 export const dateTime = (iso: string): string =>
   new Date(iso).toLocaleString([], {
-    month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
+    month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
 
 /** 75 → "1 min 15 s". */

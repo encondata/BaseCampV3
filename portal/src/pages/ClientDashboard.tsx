@@ -26,7 +26,7 @@ import {
   assetDistribution, assetDistributionFromCounts, sortClientInitiatives,
 } from '../lib/clientDashboard';
 import { moveAssetProgress, moveAssetProgressFromCounts } from '../lib/initiatives';
-import { avatarGradient, initials, longDateOf, relativeTime } from '../lib/format';
+import { avatarGradient, clockTimeSeconds, initials, longDateOf, relativeTime } from '../lib/format';
 import { STATUS_META, type OrgItem } from '../lib/orgs';
 import { parseApiDay } from '../lib/timeline';
 import { Distribution, STATUS_ROWS } from '../components/dashboard/charts';
@@ -272,7 +272,7 @@ export default function ClientDashboard() {
             {updatedAt && (
               <span className="dash-asof">
                 {refreshSec > 0 && <span className="dash-asof-dot" aria-hidden="true" />}
-                updated {updatedAt.toLocaleTimeString()}
+                updated {clockTimeSeconds(updatedAt)}
               </span>
             )}
           </div>

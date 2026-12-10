@@ -19,9 +19,9 @@ const schedule = (over: Partial<NotifSchedule> = {}): NotifSchedule => ({
 });
 
 const NEVER_WAIT = 'Critical notifications never wait.';
-const SINGLE = 'Email that waits arrives as one summary at 5:00 AM CT, an hour before quiet hours end on a day you work.';
-const QUIET_ONLY = 'Email that waits during quiet hours arrives as one summary at 5:00 AM CT.';
-const DAYS_OFF = 'Email from days off arrives as one summary at 11:00 PM CT the night before the next day you work.';
+const SINGLE = 'Email that waits arrives as one summary at 05:00 CT, an hour before quiet hours end on a day you work.';
+const QUIET_ONLY = 'Email that waits during quiet hours arrives as one summary at 05:00 CT.';
+const DAYS_OFF = 'Email from days off arrives as one summary at 23:00 CT the night before the next day you work.';
 
 describe('DEFAULT_SCHEDULE', () => {
   it('has no timezone of its own, every day on and no quiet hours', () => {
@@ -67,13 +67,13 @@ describe('summaryLine — quiet hours', () => {
     });
   });
 
-  it('Mon–Fri with 21:00–06:00 (covers midnight): the single 5:00 AM sentence', () => {
+  it('Mon–Fri with 21:00–06:00 (covers midnight): the single 05:00 sentence', () => {
     expect(summaryLine(schedule({ days: WORKWEEK, quiet_start: '21:00', quiet_end: '06:00' }))).toEqual({
       text: `${SINGLE} ${NEVER_WAIT}`, warn: false,
     });
   });
 
-  it("Mon–Fri with 01:00–06:00 (doesn't cover midnight): both sentences, 5:00 AM and 11:00 PM", () => {
+  it("Mon–Fri with 01:00–06:00 (doesn't cover midnight): both sentences, 05:00 and 23:00", () => {
     expect(summaryLine(schedule({ days: WORKWEEK, quiet_start: '01:00', quiet_end: '06:00' }))).toEqual({
       text: `${QUIET_ONLY} ${DAYS_OFF} ${NEVER_WAIT}`, warn: false,
     });
@@ -93,11 +93,11 @@ describe('summaryLine — quiet hours', () => {
 
   it('puts the summary an hour before the end, across midnight too', () => {
     expect(summaryLine(schedule({ quiet_start: '21:00', quiet_end: '00:30' })).text)
-      .toContain('at 11:30 PM CT,');
+      .toContain('at 23:30 CT,');
     expect(summaryLine(schedule({ quiet_start: '22:00', quiet_end: '00:00' })).text)
-      .toContain('at 11:00 PM CT,');
+      .toContain('at 23:00 CT,');
     expect(summaryLine(schedule({ quiet_start: '09:00', quiet_end: '17:15' })).text)
-      .toContain('at 4:15 PM CT,');
+      .toContain('at 16:15 CT,');
   });
 
   it('reads a stored time that carries seconds', () => {
@@ -132,7 +132,7 @@ describe('summaryLine — quiet hours of an hour or less', () => {
       .toBe(`${DAYS_OFF} ${NEVER_WAIT}`);
   });
 
-  it('a window starting at 12:00 AM is measured the same way: 00:00–00:30 is 30 minutes', () => {
+  it('a window starting at 00:00 is measured the same way: 00:00–00:30 is 30 minutes', () => {
     expect(summaryLine(schedule({ quiet_start: '00:00', quiet_end: '00:30' })).text).toBe(ALWAYS);
   });
 
@@ -147,7 +147,7 @@ describe('summaryLine — quiet hours of an hour or less', () => {
     expect(summaryLine(schedule({ quiet_start: '04:45', quiet_end: '06:00' })).text)
       .toBe(`${SINGLE} ${NEVER_WAIT}`);
     expect(summaryLine(schedule({ quiet_start: '23:00', quiet_end: '00:30' })).text)
-      .toBe(`Email that waits arrives as one summary at 11:30 PM CT, an hour before quiet hours end on a day you work. ${NEVER_WAIT}`);
+      .toBe(`Email that waits arrives as one summary at 23:30 CT, an hour before quiet hours end on a day you work. ${NEVER_WAIT}`);
   });
 
   it('still asks for both times first: a half-set or equal window is not a short one', () => {
@@ -164,7 +164,7 @@ describe('summaryLine — quiet hours of an hour or less', () => {
 });
 
 describe('summaryLine — no quiet hours', () => {
-  it('Mon–Fri: email from days off waits for 11:00 PM the night before the next working day', () => {
+  it('Mon–Fri: email from days off waits for 23:00 the night before the next working day', () => {
     expect(summaryLine(schedule({ days: WORKWEEK }))).toEqual({
       text: `${DAYS_OFF} ${NEVER_WAIT}`, warn: false,
     });
@@ -180,17 +180,17 @@ describe('summaryLine — no quiet hours', () => {
 
 describe('summaryLine — the zone', () => {
   it('uses the zone abbreviation the quiet-hours column uses (CDT and CST both read CT)', () => {
-    expect(summaryLine(schedule({ days: WORKWEEK })).text).toContain('11:00 PM CT');
-    expect(summaryLine(schedule({ days: WORKWEEK, timezone: 'America/Denver' })).text).toContain('11:00 PM MT');
+    expect(summaryLine(schedule({ days: WORKWEEK })).text).toContain('23:00 CT');
+    expect(summaryLine(schedule({ days: WORKWEEK, timezone: 'America/Denver' })).text).toContain('23:00 MT');
   });
 
   it('reads an unset zone as the company reference zone, Eastern', () => {
-    expect(summaryLine(schedule({ days: WORKWEEK, timezone: null })).text).toContain('11:00 PM ET');
+    expect(summaryLine(schedule({ days: WORKWEEK, timezone: null })).text).toContain('23:00 ET');
   });
 
   it('shows a zone the browser cannot resolve as itself', () => {
     expect(summaryLine(schedule({ days: WORKWEEK, timezone: 'Zone/Unknown' })).text)
-      .toContain('11:00 PM Zone/Unknown');
+      .toContain('23:00 Zone/Unknown');
   });
 });
 

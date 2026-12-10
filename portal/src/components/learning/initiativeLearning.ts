@@ -19,13 +19,13 @@ export const dayLabel = (iso: string): string =>
 export const dayLabelYear = (iso: string): string =>
   parseApiDay(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 
-/** "Nov 3, 8:00 AM" for an instant, in the viewer's time zone. */
+/** "Nov 3, 08:00" for an instant, in the viewer's time zone. */
 export const instantLabel = (iso: string): string =>
   new Date(iso).toLocaleString([], {
-    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
 
-// The time grid and its 12-hour label live in lib/timeChoices.ts, shared with
+// The time grid and its 24-hour label live in lib/timeChoices.ts, shared with
 // the notification quiet-hours editors; re-exported so the Learning imports
 // from this module keep working.
 export { TIME_CHOICES, timeLabel } from '../../lib/timeChoices';

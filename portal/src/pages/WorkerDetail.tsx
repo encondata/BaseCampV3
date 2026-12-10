@@ -25,7 +25,7 @@ import {
   type StatusValue, type TimeEntryItem,
 } from '../lib/api';
 import { statusChip as chip } from '../lib/chips';
-import { longDate } from '../lib/format';
+import { clockTime, longDate } from '../lib/format';
 import { formatMinutes } from '../lib/timeFormat';
 import { useLearningShown } from '../lib/useLearningShown';
 import {
@@ -61,7 +61,7 @@ const valueFor = (w: WorkerDetailItem, key: PersonKey): string =>
   (key === 'email' ? w.contact_email : (w as unknown as Record<string, string | null>)[key]) ?? '';
 
 const fmtClock = (iso: string | null): string =>
-  iso ? new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '—';
+  iso ? clockTime(iso) : '—';
 
 const fmtDay = (iso: string): string =>
   new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });

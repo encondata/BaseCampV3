@@ -5,6 +5,7 @@ import type { MacroPointApplyResult, MacroPointResultRow } from '../../lib/api';
 import { exportCsv } from '../../lib/listTools';
 import { noteText, reasonText } from '../../lib/macropoint';
 import DataTable from '../DataTable';
+import { fullDateTime } from '../../lib/format';
 
 const RESULT_LABEL = {
   added: 'Added', duplicate: 'Already recorded', skipped: 'Skipped', error: 'Error',
@@ -13,7 +14,7 @@ const ROW_CLASS = {
   added: 'create', duplicate: 'unchanged', skipped: 'skipped', error: 'error',
 } as const;
 
-const when = (r: MacroPointResultRow) => (r.recorded_at ? new Date(r.recorded_at).toLocaleString() : '');
+const when = (r: MacroPointResultRow) => (r.recorded_at ? fullDateTime(r.recorded_at) : '');
 const notes = (r: MacroPointResultRow) =>
   [r.status_change ?? '', r.reason ? reasonText(r.reason) : '', noteText(r.note)]
     .filter(Boolean).join(' · ');

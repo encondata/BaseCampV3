@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { StatusRule, StatusRuleExecution } from '../../lib/api';
+import { fullDateTime } from '../../lib/format';
 
 /** ExecutionsTab reads `preferences.list_size` for the shared column floors
  *  (listScale, lib/listTools); nothing else in this tree touches auth. */
@@ -125,8 +126,8 @@ it('renders execution rows newest-first: time, rule name, scanned value, and res
   expect(text.indexOf('NEWEST')).toBeLessThan(text.indexOf('MID'));
   expect(text.indexOf('MID')).toBeLessThan(text.indexOf('OLDEST'));
 
-  // time — locale date+time, same formatting the component uses
-  expect(screen.getByText(new Date('2026-08-30T12:03:00Z').toLocaleString())).not.toBeNull();
+  // time — local date and 24-hour time
+  expect(screen.getByText(fullDateTime('2026-08-30T12:03:00Z')).textContent).not.toMatch(/AM|PM/i);
 
   // rule name (2nd cell of the first row)
   expect(container.querySelector('.dir-row .row-main .cell:nth-child(2)')!.textContent)

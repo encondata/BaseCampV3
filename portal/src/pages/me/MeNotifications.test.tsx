@@ -540,8 +540,8 @@ it('the schedule card shows the saved schedule', async () => {
   expect(screen.getByRole('button', { name: 'Sat' }).getAttribute('aria-pressed')).toBe('false');
   expect(screen.getByRole('button', { name: 'Mon' }).getAttribute('aria-pressed')).toBe('true');
   expect((screen.getByRole('checkbox', { name: 'Quiet hours' }) as HTMLInputElement).checked).toBe(true);
-  expect((screen.getByRole('combobox', { name: 'Quiet hours start' }) as HTMLInputElement).value).toBe('9:00 PM');
-  expect(screen.getByRole('status').textContent).toContain('5:00 AM CT');
+  expect((screen.getByRole('combobox', { name: 'Quiet hours start' }) as HTMLInputElement).value).toBe('21:00');
+  expect(screen.getByRole('status').textContent).toContain('05:00 CT');
 });
 
 it('a schedule change saves notif.schedule, and keeps the sound and the switches', async () => {

@@ -65,7 +65,7 @@ import '../styles/profile.css';
 import '../styles/settings.css';
 import '../styles/assets.css';
 import '../styles/containers.css';
-import { displayRfid } from '../lib/format';
+import { displayRfid, fullDateTime } from '../lib/format';
 
 /** Shared by the list cell and the row detail block so both render the
  *  Label tag the same way: a colored `chip custom`, or a plain '—' when
@@ -643,10 +643,10 @@ function ContainerRowDetail({
           <dt>RFID tag</dt><dd className="mono" title={container.rfid_tag ?? undefined}>{displayRfid(container.rfid_tag)}</dd>
           <dt>Last audit</dt>
           <dd>{container.last_audit_at
-            ? new Date(container.last_audit_at).toLocaleString() : '—'}</dd>
+            ? fullDateTime(container.last_audit_at) : '—'}</dd>
           <dt>Last validated</dt>
           <dd>{container.last_validated_at
-            ? new Date(container.last_validated_at).toLocaleString() : '—'}</dd>
+            ? fullDateTime(container.last_validated_at) : '—'}</dd>
         </dl>
       </div>
       <div className="detail-block">

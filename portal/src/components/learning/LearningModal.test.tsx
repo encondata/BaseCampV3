@@ -79,7 +79,7 @@ function WithPicker({ onClose }: { onClose: () => void }) {
   return (
     <LearningModal eyebrow="Learning" title="Picker" onClose={onClose}>
       <ComboBox ariaLabel="Send time" value={value} onChange={setValue}
-                options={[{ value: '08:00', label: '8:00 AM' }, { value: '09:00', label: '9:00 AM' }]} />
+                options={[{ value: '08:00', label: '08:00' }, { value: '09:00', label: '09:00' }]} />
     </LearningModal>
   );
 }
@@ -90,10 +90,10 @@ it('Escape that closes an open ComboBox list does not also close the dialog', as
   render(<WithPicker onClose={onClose} />);
 
   await user.click(screen.getByRole('combobox', { name: 'Send time' }));
-  expect(await screen.findByRole('button', { name: '9:00 AM' })).not.toBeNull();   // list is open
+  expect(await screen.findByRole('button', { name: '09:00' })).not.toBeNull();   // list is open
 
   await user.keyboard('{Escape}');
-  expect(screen.queryByRole('button', { name: '9:00 AM' })).toBeNull();            // list closed
+  expect(screen.queryByRole('button', { name: '09:00' })).toBeNull();            // list closed
   expect(onClose).not.toHaveBeenCalled();                                          // dialog stays
 
   fireEvent.keyDown(document, { key: 'Escape' });                                  // nothing open now
@@ -113,10 +113,10 @@ it('Edit schedule: Escape with the Send time list open closes only the list', as
   const dialog = screen.getByRole('dialog', { name: 'Edit schedule' });
 
   await user.click(within(dialog).getByRole('combobox', { name: 'Send time' }));
-  expect(await screen.findByRole('button', { name: '9:00 AM' })).not.toBeNull();   // list is open
+  expect(await screen.findByRole('button', { name: '09:00' })).not.toBeNull();   // list is open
 
   await user.keyboard('{Escape}');
-  expect(screen.queryByRole('button', { name: '9:00 AM' })).toBeNull();            // list closed
+  expect(screen.queryByRole('button', { name: '09:00' })).toBeNull();            // list closed
   expect(screen.getByRole('dialog', { name: 'Edit schedule' })).not.toBeNull();
   expect(onClose).not.toHaveBeenCalled();                                          // dialog stays
 

@@ -9,6 +9,7 @@ import { useAuth } from '../../auth/AuthContext';
 import type { LabelRun } from '../../lib/api';
 import { ColHead, listGridStyle, listScale, titleFor, type ColumnDef } from '../../lib/listTools';
 import { RowActionsMenu } from '../hardware/RowActionsMenu';
+import { fullDateTime } from '../../lib/format';
 
 const STATUS_LABEL: Record<LabelRun['status'], string> = {
   queued: 'Queued', running: 'Generating', completed: 'Completed', failed: 'Failed', canceled: 'Canceled',
@@ -56,7 +57,7 @@ export default function LabelRunsList({ runs, highlightRunId, typeLabel, onViewE
       {runs === null && <div className="dir-empty">Loading…</div>}
       {runs !== null && runs.length === 0 && <div className="dir-empty">No runs yet.</div>}
       {runs?.map((r) => {
-        const started = new Date(r.created_at).toLocaleString();
+        const started = fullDateTime(r.created_at);
         const results = `${r.generated} / ${r.skipped} / ${r.errors}`;
         return (
           <div key={r.id} className={`dir-row ${r.id === highlightRunId ? 'row-highlight' : ''}`}

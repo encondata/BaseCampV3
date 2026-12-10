@@ -339,7 +339,7 @@ describe('hoverFacts', () => {
     plan.settings = { ...plan.settings, show_times: true };
     const facts = hoverFacts(makeTask('a', { total_slack_minutes: null }), plan);
     expect(facts.map((f) => f.label)).toEqual(['Start', 'Finish', 'Duration', '% Complete']);
-    expect(facts[0].value).toBe('Mon 11/2/26 8:00 AM');
+    expect(facts[0].value).toBe('Mon 11/2/26 08:00');
   });
 });
 

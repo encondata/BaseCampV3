@@ -82,10 +82,10 @@ it('uses house controls only: one Switch, ComboBoxes and day pills — no select
 it('does not clip the pickers\' lists: they open outside the card', async () => {
   const { user, container } = setup();
   await user.click(startBox());   // quiet hours are off, so the box is inert
-  expect(screen.queryByRole('button', { name: '9:00 PM' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '21:00' })).toBeNull();
   await user.click(quietSwitch());
   await user.click(startBox());
-  const option = await screen.findByRole('button', { name: '9:00 PM' });
+  const option = await screen.findByRole('button', { name: '21:00' });
   expect(container.contains(option)).toBe(false);
 });
 
@@ -230,44 +230,44 @@ it('quiet hours: turning them on shows two empty pickers, proposes no times and 
 it('quiet hours: nothing saves until both times are picked', async () => {
   const { user, onChange } = setup();
   await user.click(quietSwitch());
-  await pickTime(user, startBox(), '9:00 PM');
-  expect(startBox().value).toBe('9:00 PM');
+  await pickTime(user, startBox(), '21:00');
+  expect(startBox().value).toBe('21:00');
   expect(onChange).not.toHaveBeenCalled();
   expect(summary()).toBe('Pick a start and end time.');
 
-  await pickTime(user, endBox(), '6:00 AM');
+  await pickTime(user, endBox(), '06:00');
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(onChange).toHaveBeenCalledWith(value({ quiet_start: '21:00', quiet_end: '06:00' }));
   expect(summary()).toBe(
-    'Email that waits arrives as one summary at 5:00 AM CT, an hour before quiet hours end on a day you work. '
+    'Email that waits arrives as one summary at 05:00 CT, an hour before quiet hours end on a day you work. '
     + NEVER_WAIT);
 });
 
 it('quiet hours: picking the end first works the same', async () => {
   const { user, onChange } = setup();
   await user.click(quietSwitch());
-  await pickTime(user, endBox(), '6:00 AM');
+  await pickTime(user, endBox(), '06:00');
   expect(onChange).not.toHaveBeenCalled();
-  await pickTime(user, startBox(), '10:30 PM');
+  await pickTime(user, startBox(), '22:30');
   expect(onChange).toHaveBeenCalledWith(value({ quiet_start: '22:30', quiet_end: '06:00' }));
 });
 
 it('quiet hours: a start equal to the end is not saved', async () => {
   const { user, onChange } = setup();
   await user.click(quietSwitch());
-  await pickTime(user, startBox(), '9:00 PM');
-  await pickTime(user, endBox(), '9:00 PM');
+  await pickTime(user, startBox(), '21:00');
+  await pickTime(user, endBox(), '21:00');
   expect(onChange).not.toHaveBeenCalled();
   expect(summary()).toBe('Pick a start and end time.');
-  await pickTime(user, endBox(), '7:00 AM');
+  await pickTime(user, endBox(), '07:00');
   expect(onChange).toHaveBeenCalledWith(value({ quiet_start: '21:00', quiet_end: '07:00' }));
 });
 
 it('quiet hours: an overnight window and a same-day window both save', async () => {
   const { user, onChange } = setup(value({ quiet_start: '21:00', quiet_end: '06:00' }));
-  await pickTime(user, startBox(), '1:00 AM');   // 1 AM to 6 AM: same day
+  await pickTime(user, startBox(), '01:00');   // 1 AM to 6 AM: same day
   expect(onChange).toHaveBeenLastCalledWith(value({ quiet_start: '01:00', quiet_end: '06:00' }));
-  await pickTime(user, startBox(), '7:00 AM');   // 7 AM to 6 AM: wraps past midnight
+  await pickTime(user, startBox(), '07:00');   // 7 AM to 6 AM: wraps past midnight
   expect(onChange).toHaveBeenLastCalledWith(value({ quiet_start: '07:00', quiet_end: '06:00' }));
 });
 
@@ -275,13 +275,13 @@ it('quiet hours: a window that is already saved shows on, with its times', () =>
   setup(value({ quiet_start: '21:00', quiet_end: '06:00' }));
   expect(quietSwitch().checked).toBe(true);
   expect(startBox().disabled).toBe(false);
-  expect(startBox().value).toBe('9:00 PM');
-  expect(endBox().value).toBe('6:00 AM');
+  expect(startBox().value).toBe('21:00');
+  expect(endBox().value).toBe('06:00');
 });
 
 it('quiet hours: a stored time off the quarter hour shows as itself', () => {
   setup(value({ quiet_start: '21:10', quiet_end: '06:00' }));
-  expect(startBox().value).toBe('9:10 PM');
+  expect(startBox().value).toBe('21:10');
 });
 
 it('quiet hours: turning them off saves both times as cleared', async () => {
@@ -308,7 +308,7 @@ it('quiet hours: turning them on again after off proposes no times', async () =>
 it('quiet hours: a time picked and then switched off is cleared too, and not proposed again', async () => {
   const { user, onChange } = setup();
   await user.click(quietSwitch());
-  await pickTime(user, startBox(), '9:00 PM');
+  await pickTime(user, startBox(), '21:00');
   await user.click(quietSwitch());
   expect(startBox().value).toBe('');
   expect(startBox().disabled).toBe(true);
@@ -328,7 +328,7 @@ it('quiet hours: switching on and straight off again saves nothing', async () =>
 
 it('quiet hours: picking the time that is already saved saves nothing', async () => {
   const { user, onChange } = setup(value({ quiet_start: '21:00', quiet_end: '06:00' }));
-  await pickTime(user, startBox(), '9:00 PM');
+  await pickTime(user, startBox(), '21:00');
   expect(onChange).not.toHaveBeenCalled();
 });
 
@@ -338,8 +338,8 @@ it('a change made while quiet hours are half set is saved with them once they ar
   await user.click(dayButton('Sat'));
   expect(onChange).not.toHaveBeenCalled();             // not a schedule yet
   expect(pressedDays()).toEqual([...WORKWEEK, 'sat']);
-  await pickTime(user, startBox(), '9:00 PM');
-  await pickTime(user, endBox(), '6:00 AM');
+  await pickTime(user, startBox(), '21:00');
+  await pickTime(user, endBox(), '06:00');
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(onChange).toHaveBeenCalledWith(
     value({ days: [...WORKWEEK, 'sat'], quiet_start: '21:00', quiet_end: '06:00' }));
@@ -359,7 +359,7 @@ it('a change made while quiet hours are half set is saved when they are switched
 it('summary: starts from what is saved', () => {
   setup(value({ days: WORKWEEK }));
   expect(summary()).toBe(
-    'Email from days off arrives as one summary at 11:00 PM CT the night before the next day you work. '
+    'Email from days off arrives as one summary at 23:00 CT the night before the next day you work. '
     + NEVER_WAIT);
   expect(screen.getByRole('status').className).not.toContain('warn');
 });
@@ -374,20 +374,20 @@ it('summary: updates as the schedule changes', async () => {
   await user.click(dayButton('Sat'));
   await user.click(dayButton('Sun'));
   expect(summary()).toBe(
-    'Email from days off arrives as one summary at 11:00 PM CT the night before the next day you work. '
+    'Email from days off arrives as one summary at 23:00 CT the night before the next day you work. '
     + NEVER_WAIT);
 
   await user.click(quietSwitch());
-  await pickTime(user, startBox(), '1:00 AM');
-  await pickTime(user, endBox(), '6:00 AM');
+  await pickTime(user, startBox(), '01:00');
+  await pickTime(user, endBox(), '06:00');
   expect(summary()).toBe(
-    'Email that waits during quiet hours arrives as one summary at 5:00 AM CT. '
-    + 'Email from days off arrives as one summary at 11:00 PM CT the night before the next day you work. '
+    'Email that waits during quiet hours arrives as one summary at 05:00 CT. '
+    + 'Email from days off arrives as one summary at 23:00 CT the night before the next day you work. '
     + NEVER_WAIT);
 
-  await pickTime(user, startBox(), '9:00 PM');   // now it covers midnight
+  await pickTime(user, startBox(), '21:00');   // now it covers midnight
   expect(summary()).toBe(
-    'Email that waits arrives as one summary at 5:00 AM CT, an hour before quiet hours end on a day you work. '
+    'Email that waits arrives as one summary at 05:00 CT, an hour before quiet hours end on a day you work. '
     + NEVER_WAIT);
 });
 
@@ -396,7 +396,7 @@ it('summary: follows the timezone picked', async () => {
   await user.click(zoneBox());
   await user.type(zoneBox(), 'Denver');
   await user.click(await screen.findByRole('button', { name: /^America\/Denver/ }));
-  expect(summary()).toContain('11:00 PM MT');
+  expect(summary()).toContain('23:00 MT');
 });
 
 it('summary: reads the card\'s own draft even when the parent keeps the old value', async () => {
@@ -406,7 +406,7 @@ it('summary: reads the card\'s own draft even when the parent keeps the old valu
   await user.click(dayButton('Sat'));
   expect(onChange).toHaveBeenCalledWith(value({ days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sun'] }));
   expect(pressedDays()).toEqual(['mon', 'tue', 'wed', 'thu', 'fri', 'sun']);
-  expect(summary()).toContain('11:00 PM CT');
+  expect(summary()).toContain('23:00 CT');
 });
 
 // ── following the saved schedule ───────────────────────────────────────
@@ -420,8 +420,8 @@ it('shows a new saved schedule when the parent hands one in', () => {
   expect(zoneBox().value).toBe('America/Denver');
   expect(pressedDays()).toEqual(WORKWEEK);
   expect(quietSwitch().checked).toBe(true);
-  expect(startBox().value).toBe('10:00 PM');
-  expect(endBox().value).toBe('7:00 AM');
+  expect(startBox().value).toBe('22:00');
+  expect(endBox().value).toBe('07:00');
 });
 
 it('a parent that hands in an equal copy of the same schedule does not undo a draft', async () => {

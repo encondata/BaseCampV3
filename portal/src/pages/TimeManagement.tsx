@@ -66,6 +66,7 @@ import {
   type TimesheetFilter,
 } from '../lib/timeBulk';
 import { VirtualRows } from '../lib/virtualRows';
+import { clockTime } from '../lib/format';
 import '../styles/directory.css';
 import '../styles/profile.css';
 import '../styles/time.css';
@@ -122,7 +123,7 @@ function fmtDate(iso: string): string {
 
 function fmtTime(iso: string | null): string {
   if (!iso) return '—';
-  return new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return clockTime(iso);
 }
 
 function timeEntryCellText(e: TimeEntryItem, key: string): string {

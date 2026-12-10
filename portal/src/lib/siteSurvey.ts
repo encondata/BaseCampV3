@@ -8,6 +8,7 @@
  */
 
 import type { RawSurveyRow, SiteSurveyRow } from './api';
+import { fullDateTime } from './format';
 
 export const SITE_SURVEY_ERRORS: Record<string, string> = {
   unknown_survey_field: 'A survey field is no longer valid — reload and retry.',
@@ -31,7 +32,7 @@ export function surveyCellText(row: SiteSurveyRow, colKey: string): string {
     case 'group': return row.group_label;
     case 'value': return surveyValueText(row);
     case 'updated_by': return row.updated_by_name ?? '—';
-    case 'updated': return row.updated_at ? new Date(row.updated_at).toLocaleString() : '—';
+    case 'updated': return row.updated_at ? fullDateTime(row.updated_at) : '—';
     default: return '';
   }
 }
@@ -58,8 +59,8 @@ export function rawSurveyCellText(row: RawSurveyRow, colKey: string): string {
     case 'source': return row.source || '—';
     case 'submitted_by': return row.submitted_by_name ?? '—';
     case 'device': return row.device_id || '—';
-    case 'captured': return new Date(row.captured_at).toLocaleString();
-    case 'ingested': return new Date(row.created_at).toLocaleString();
+    case 'captured': return fullDateTime(row.captured_at);
+    case 'ingested': return fullDateTime(row.created_at);
     default: return '';
   }
 }

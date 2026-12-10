@@ -157,7 +157,7 @@ function learningMarkFor(iso: string | null | undefined, range: TimelineRange): 
 function learningMarkTitle(iso: string): string {
   const at = new Date(iso);
   const when = at.toLocaleString([], {
-    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
   return `Learning invites ${at.getTime() <= Date.now() ? 'sent' : 'go out'} ${when}`;
 }

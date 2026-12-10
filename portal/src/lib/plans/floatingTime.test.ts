@@ -47,14 +47,14 @@ describe('display', () => {
   });
 
   it('formats a day and a 12-hour time', () => {
-    expect(formatDayTime('2026-11-02T08:00')).toBe('Mon 11/2/26 8:00 AM');
-    expect(formatDayTime('2026-11-02T13:30')).toBe('Mon 11/2/26 1:30 PM');
-    expect(formatDayTime('2026-11-02T00:05')).toBe('Mon 11/2/26 12:05 AM');
-    expect(formatDayTime('2026-11-02T12:00')).toBe('Mon 11/2/26 12:00 PM');
+    expect(formatDayTime('2026-11-02T08:00')).toBe('Mon 11/2/26 08:00');
+    expect(formatDayTime('2026-11-02T13:30')).toBe('Mon 11/2/26 13:30');
+    expect(formatDayTime('2026-11-02T00:05')).toBe('Mon 11/2/26 00:05');
+    expect(formatDayTime('2026-11-02T12:00')).toBe('Mon 11/2/26 12:00');
   });
 
   it('formats a sheet cell with or without times', () => {
-    expect(formatCell('2026-11-02T13:30', true)).toBe('Mon 11/2/26 1:30 PM');
+    expect(formatCell('2026-11-02T13:30', true)).toBe('Mon 11/2/26 13:30');
     expect(formatCell('2026-11-02T13:30', false)).toBe('Mon 11/2/26');
     expect(formatCell(null, true)).toBe('');
   });
@@ -129,7 +129,7 @@ describe('in a browser far from the plan’s zone (Review Focus 4)', () => {
       expect(new Date(Date.UTC(2026, 10, 2)).getHours() === 0).toBe(false);
       expect(ft.formatDay('2026-11-02T00:00')).toBe('Mon 11/2/26');
       expect(ft.formatDay('2026-11-02T23:59')).toBe('Mon 11/2/26');
-      expect(ft.formatDayTime('2026-11-02T00:00')).toBe('Mon 11/2/26 12:00 AM');
+      expect(ft.formatDayTime('2026-11-02T00:00')).toBe('Mon 11/2/26 00:00');
       expect(ft.toMs('2026-11-02T00:00')).toBe(Date.UTC(2026, 10, 2));
       expect(ft.fromMs(ft.toMs('2026-03-08T02:30'))).toBe('2026-03-08T02:30');   // a US DST gap
       expect(ft.fromDateInput('2026-11-02')).toBe('2026-11-02');

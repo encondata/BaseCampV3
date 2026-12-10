@@ -9,6 +9,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import DataTable from '../DataTable';
 import { listAssetScans, type AssetScanRow } from '../../lib/api';
 import { offMoveChip, statusChip } from '../../lib/chips';
+import { fullDateTime } from '../../lib/format';
 
 export default function ScanHistoryTable({ assetId, limit, capHint }: {
   assetId: string; limit?: number; capHint?: number;
@@ -50,7 +51,7 @@ export default function ScanHistoryTable({ assetId, limit, capHint }: {
               {statusChip(s.status_label, s.status_color) ?? '—'}
               {s.off_move && offMoveChip()}
             </div>,
-            <span className="scan-when">{new Date(s.scanned_at).toLocaleString()}</span>,
+            <span className="scan-when">{fullDateTime(s.scanned_at)}</span>,
             <span className="chip custom"
                   style={{ '--chip': s.scan_type_color } as CSSProperties}>
               <span className="dot" />{s.scan_type_label}

@@ -41,6 +41,7 @@ import { VirtualRows } from '../../lib/virtualRows';
 import {
   SITE_SURVEY_COLUMNS as COLUMNS, SITE_SURVEY_PRIMARY_COL as PRIMARY_COL,
 } from '../../lib/surveyColumns';
+import { fullDateTime } from '../../lib/format';
 
 const ALL_COLUMN_KEYS = new Set<string>([...COLUMNS.map((c) => c.key), 'field']);
 const DEFAULT_VISIBLE = new Set<string>(COLUMNS.filter((c) => c.default).map((c) => c.key));
@@ -229,7 +230,7 @@ export default function SiteSurveyList({ siteId, onCount, onSaved, refreshKey }:
         return <span className="cell-top cell-line" title={titleFor(text)}>{text}</span>;
       }
       case 'updated': {
-        const text = row.updated_at ? new Date(row.updated_at).toLocaleString() : '—';
+        const text = row.updated_at ? fullDateTime(row.updated_at) : '—';
         return <span className="mono cell-line" title={titleFor(text)}>{text}</span>;
       }
       default: return null;

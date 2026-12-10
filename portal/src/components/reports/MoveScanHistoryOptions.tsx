@@ -21,8 +21,9 @@ import {
 } from '../../lib/moveScanHistory';
 import { Switch } from '../Switch';
 import { ChoiceCard, InitiativeSummary, OptionGroup, OptionsGrid, PreviewCard } from './ReportOptionsLayout';
+import { fullDateTime } from '../../lib/format';
 
-const fmtDateTime = (s: string | null) => (s ? new Date(s).toLocaleString() : 'No scans yet');
+const fmtDateTime = (s: string | null) => (s ? fullDateTime(s) : 'No scans yet');
 
 export default function MoveScanHistoryOptions({ definition, initiative, onBack, onGenerate }: {
   definition: ReportDefinition;

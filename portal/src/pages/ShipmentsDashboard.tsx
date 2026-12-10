@@ -32,7 +32,7 @@ import {
   type TruckFeedEvent, type TruckItem, type TruckMapPoint, type TruckSummary,
 } from '../lib/api';
 import { statusChip } from '../lib/chips';
-import { relativeTime } from '../lib/format';
+import { clockTimeSeconds, fullDateTime, relativeTime } from '../lib/format';
 import { ColHead, listGridStyle, listScale, titleFor } from '../lib/listTools';
 import { compareValues } from '../lib/naturalSort';
 import {
@@ -287,7 +287,7 @@ export default function ShipmentsDashboard() {
       case 'last_update': {
         const at = t.last_update?.recorded_at ?? null;
         return (
-          <span className="mono cell-line" title={at ? new Date(at).toLocaleString() : undefined}>
+          <span className="mono cell-line" title={at ? fullDateTime(at) : undefined}>
             {relativeTime(at)}
           </span>
         );
@@ -345,7 +345,7 @@ export default function ShipmentsDashboard() {
           {updatedAt && (
             <span className="dash-asof">
               {refreshSec > 0 && !hidden && <span className="dash-asof-dot" aria-hidden="true" />}
-              updated {updatedAt.toLocaleTimeString()}
+              updated {clockTimeSeconds(updatedAt)}
             </span>
           )}
         </div>
@@ -399,7 +399,7 @@ export default function ShipmentsDashboard() {
                     {e.load_number && <span className="mono shipdash-feed-load">{e.load_number}</span>}
                   </span>
                   <span className="cell-sub shipdash-feed-text"><FeedText e={e} /></span>
-                  <span className="mono shipdash-feed-time" title={new Date(e.at).toLocaleString()}>
+                  <span className="mono shipdash-feed-time" title={fullDateTime(e.at)}>
                     {relativeTime(e.at)}
                   </span>
                 </div>

@@ -31,6 +31,7 @@ import type {
 } from './api';
 import { DurationError, asciiTrim, maxMinutes, parseDuration, unitsOf, type Units } from './durations';
 import { dayOf, fromDateInput, toDateInput, toDateTimeInput } from './floatingTime';
+import { timeLabel } from '../timeChoices';
 
 export type SettingsSection = 'general' | 'calendar' | 'completion' | 'reminders';
 
@@ -479,14 +480,6 @@ export const REMINDER_HINTS: Record<keyof ReminderSettings, string> = {
   email_assignees: 'Reminders are emailed as well as shown in the inbox.',
 };
 
-/** `HH:MM` on a 12-hour clock: 8:00 AM. */
-export function clockText(hhmm: string): string {
-  const m = HHMM.exec(hhmm);
-  if (!m) return hhmm;
-  const h = Number(m[1]);
-  return `${h % 12 === 0 ? 12 : h % 12}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
-}
-
 /** "3 and 1 days before", "1 day before". */
 export function offsetsWords(days: readonly number[]): string {
   if (!days.length) return 'None';
@@ -504,7 +497,7 @@ export function systemValueText(group: 'completion' | 'reminders', key: string, 
   }
   if (typeof value === 'boolean') return value ? 'On' : 'Off';
   if (key === 'offsets_days') return offsetsWords(value as number[]);
-  if (key === 'send_time') return clockText(value as string);
+  if (key === 'send_time') return timeLabel(value as string);
   if (key === 'overdue') return OVERDUE_CADENCES[value as ReminderSettings['overdue']] ?? String(value);
   return String(value);
 }

@@ -23,7 +23,7 @@ import '../styles/initiatives.css';
 import '../styles/system.css';
 
 import StatusHover from '../components/StatusHover';
-import { displayRfid } from '../lib/format';
+import { displayRfid, fullDateTime } from '../lib/format';
 import { assetWatchName } from '../lib/watches';
 
 export default function AssetDetail() {
@@ -153,7 +153,7 @@ export default function AssetDetail() {
               <dt>Site</dt><dd>{asset.site_name ?? '—'}</dd>
               <dt>Location</dt><dd><AssetLocation asset={asset} /></dd>
               <dt>Last seen</dt>
-              <dd>{asset.last_seen_at ? new Date(asset.last_seen_at).toLocaleString() : '—'}</dd>
+              <dd>{asset.last_seen_at ? fullDateTime(asset.last_seen_at) : '—'}</dd>
               <dt>Created</dt><dd>{new Date(asset.created_at).toLocaleDateString()}</dd>
             </dl>
           </div>

@@ -65,7 +65,7 @@ import '../styles/directory.css';
 import '../styles/profile.css';
 import '../styles/settings.css';
 import '../styles/assets.css';
-import { displayRfid } from '../lib/format';
+import { displayRfid, fullDateTime } from '../lib/format';
 
 // Every column the page can offer (incl. godOnly) plus the one pseudo-
 // column that isn't a real ASSET_COLUMNS entry — 'archived', the chevron-
@@ -520,7 +520,7 @@ function AssetRowDetail({
           <dt>Site</dt><dd>{asset.site_name ?? '—'}</dd>
           <dt>Location</dt><dd><AssetLocation asset={asset} /></dd>
           <dt>Last seen</dt>
-          <dd>{asset.last_seen_at ? new Date(asset.last_seen_at).toLocaleString() : '—'}</dd>
+          <dd>{asset.last_seen_at ? fullDateTime(asset.last_seen_at) : '—'}</dd>
         </dl>
       </div>
       <NotesFilesPanel entityType="asset" entityId={asset.id} canWrite={canEdit} />

@@ -6,6 +6,7 @@ import type {
   SchemaOption, StatusRule, StatusRuleAction, StatusRuleCondition,
   StatusRuleExecStat, StatusRuleSchema,
 } from './api';
+import { fullDateTime } from './format';
 
 export function optionLabel(
   options: (string | SchemaOption)[] | undefined, value: string,
@@ -91,7 +92,7 @@ export interface RuleRowContext {
 export function lastRunLabel(iso: string | null | undefined): string {
   if (!iso) return 'never';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? 'never' : d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? 'never' : fullDateTime(d);
 }
 
 /** Must mirror the rendered cell text exactly (search/CSV contract). */
@@ -110,7 +111,7 @@ export function ruleCellText(
     case 'actions': return String(rule.actions.length);
     case 'runs':
       return `${stat?.run_count ?? 0} · ${lastRunLabel(stat?.last_run_at)}`;
-    case 'updated': return new Date(rule.updated_at).toLocaleString();
+    case 'updated': return fullDateTime(rule.updated_at);
     case 'enabled': return rule.enabled ? 'Enabled' : 'Disabled';
     default: return '';
   }

@@ -50,7 +50,7 @@ const COLUMNS: DataTableColumn[] = [
 
 function when(iso: string): string {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23' });
 }
 
 const key = (v: LabelTemplateVersion) => `${v.version}.${v.child_edits}`;

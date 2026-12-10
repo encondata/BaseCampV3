@@ -189,7 +189,7 @@ function KioskDetail({ device: d }: { device: DeviceItem }) {
           cells: [
             dash(reader.ip), dash(reader.model), dash(reader.serial),
             dash(v.readerApplication), dash(v.radioFirmware), dash(v.cloudAgentApplication),
-            reader.paired_at ? new Date(reader.paired_at).toLocaleString() : '\u2014',
+            reader.paired_at ? fullDateTime(reader.paired_at) : '\u2014',
           ],
         }]} />
       ) : (
@@ -208,7 +208,7 @@ function KioskDetail({ device: d }: { device: DeviceItem }) {
 /** Hover text for the pending Clear Setup chip. */
 function clearChipTitle(d: DeviceItem): string {
   const when = d.setup_clear_requested_at
-    ? new Date(d.setup_clear_requested_at).toLocaleString() : '';
+    ? fullDateTime(d.setup_clear_requested_at) : '';
   return d.setup_clear_requested_by_name
     ? `Requested by ${d.setup_clear_requested_by_name}, ${when}`
     : `Requested ${when}`;
@@ -489,7 +489,7 @@ export default function KioskDevices() {
         return d.session_person_name
           ? (
             <span className="cell-line" title={d.session_started_at
-              ? `Signed in ${new Date(d.session_started_at).toLocaleString()}` : undefined}>
+              ? `Signed in ${fullDateTime(d.session_started_at)}` : undefined}>
               {deviceCellText(d, 'signed_in')}
             </span>
           )
