@@ -30,7 +30,7 @@ class OkHttpKioskApiEndpointsTest {
               "scan_types":[{"key":"pre_stage","label":"Pre-stage","color":"#abc"}]}"""))
             val opts = h.api.setupOptions()
             assertEquals("Move A", opts.initiatives[0].name); assertEquals("Origin", opts.initiatives[0].source_site?.name)
-            assertEquals("/kiosk/setup-options", h.server.takeRequest().path)
+            assertEquals("/kiosk/setup-options?surface=kiosk_app", h.server.takeRequest().path)
             h.server.enqueue(jsonResponse(200, """{"device_id":"d","initiative_id":"i1","initiative_name":"Move A","site_id":"s1","site_name":"Origin","site_role":"source","scan_status":"pre_stage","scan_status_label":"Pre-stage"}"""))
             val res = h.api.submitSetup(KioskSetupIn("serial", "i1", "s1", "pre_stage"))
             assertEquals("source", res.site_role)
