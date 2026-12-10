@@ -26,6 +26,7 @@ Use the Google Drive connector's `read_file_content` with the Drive id above.
 The connector can't write cells, so write through **Claude in Chrome**, in the tab that has the sheet open.
 - Load the tools in one ToolSearch call: `tabs_context_mcp`, `computer`, `browser_batch`, `find`.
 - **Always address a cell by the name box.** Click the name box (top-left, about (45, 102) in a 1512×784 frame), type the reference (e.g. `G305`), press Return, type the value, press Return.
+  - **Click the left edge of the name box** (about x 22, y 77 in a 1512×811 frame). On 2026-10-27, a click at x 50 hit the box's dropdown arrow, and the typed reference plus values landed in A1–A3. Zoom on the name box after the jump and confirm it shows the reference **before** typing a value.
 - **Never press a bare Return to step over a cell.** It once opened a cell for editing and scrambled the Summary.
 - **Confirm a row before writing.** Name-box to `B<row>` and read the formula bar with a `zoom` on the region (0, 90, 1512, 115). Row estimates drift.
 - A percentage in the Summary is **text**: type it with a leading apostrophe (`'84%`).
@@ -53,15 +54,15 @@ The connector can't write cells, so write through **Claude in Chrome**, in the t
   - **Columns I to K are Jimmy's.** He fills them in and edits them live; never write to them.
   - A zero count is a blank cell (select it and press Delete), not `0`.
   - G (New in V3) is counted from the **New In V3 tab**, not from Feature Parity rows.
-- **Legend** rows 42 to 52 explain every status, including how each one counts.
+- **Legend** rows 42 to 53 explain every status, including how each one counts (row 53, Ongoing, added 2026-11-08).
 - **Status buckets** (count from Feature Parity column E):
-  - Complete → B. Partial → C. Not built → D.
+  - Complete and Ongoing → B. Partial → C. Not built → D.
   - Retired and Abandoned → E.
   - Pending Testing, Pending Future Testing, Pending Future and Pending CSG Decision → F.
   - New in V3 and Future Enhancement Beyond V2 are not counted in this table.
 - **Math:**
   - carried forward = built + partial + not built + pending
-  - parity = (built + (partial + Pending Testing + Pending Future Testing) / 2) / carried forward, rounded half-up
+  - parity = (built + (partial + Pending Testing + Pending Future Testing) / 2) / carried forward, rounded half-up (built includes Ongoing)
   - Pending Future and Pending CSG Decision count as zero toward parity.
   - Area parity uses the same formula on that area's row.
 - **When one row changes,** move 1 between the buckets above in the headline and the area row, then recompute both percentages. Easiest is to recount everything from a fresh xlsx download.
@@ -92,7 +93,8 @@ One row per week:
   - 166: Bulk import of time punches
 
 ### Status dropdown (Feature Parity and Gaps column E)
-- Both tabs share one validation rule (Feature Parity E5:E449, Gaps E2:E106) with these options: Complete, Partial, Not built, Retired, New in V3, Abandoned, Pending Testing, Pending Future Testing, Pending Future, Pending CSG Decision, Future Enhancement Beyond V2. The Pending chips are orange and Future Enhancement is purple.
+- Both tabs share one validation rule (Feature Parity E5:E449, Gaps E2:E106) with these options: Complete, Partial, Not built, Retired, New in V3, Abandoned, Pending Testing, Pending Future Testing, Pending Future, Pending CSG Decision, Future Enhancement Beyond V2, Ongoing. The Pending chips are orange, Future Enhancement is purple and Ongoing is light teal.
+- **Ongoing** (Jimmy, 2026-11-08): built and in use but never finished, such as worker guides that grow as features are added. It **counts as Complete** (bucket B, weight 1). First used on Worker help guides. Harbor Master's Feature Parity board has no Ongoing column yet (the MCP tools can't add one), so SS-315 stays in Partial there until Jimmy adds the column with parity weight 1.
 - To add a status, edit the Feature Parity rule (Data › Data validation), then copy a Feature Parity status cell and paste it onto Gaps E2:E106 with Edit › Paste special › Data validation only.
 - **Typing a status that is a prefix of another autocompletes.** "Pending Future" becomes "Pending Future Testing" in a plain cell. Press Delete before Return, then read the cell back.
 
@@ -127,6 +129,7 @@ One row per week:
 
 ### New in V3, Future Features
 Reference tabs. They rarely change.
+- **Future Features columns:** A Feature Type (dropdown: Enhancement, New Capability), B Feature Name, C Software Stack Affected (dropdown: Portal, Kiosk, Backend, Database, Infrastructure), D Description, E Status (dropdown, prefilled `Future ` with a trailing space), F Notes. New rows go on the first empty row. Use the same stack value in Harbor Master's `stack` field.
 
 ## Note formats (Feature Parity column G, Gaps column F)
 
