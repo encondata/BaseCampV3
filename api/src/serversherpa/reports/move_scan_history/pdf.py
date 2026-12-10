@@ -27,8 +27,8 @@ render_pdf = render_pdf_async
 
 _DATE_FMT = "%m/%d/%Y"
 _OVERVIEW_TS_FMT = "%m/%d %H:%M"
-_DETAIL_TS_FMT = "%m/%d/%Y %I:%M:%S %p"
-_STAMP_FMT = "%m/%d/%Y, %I:%M:%S %p"
+_DETAIL_TS_FMT = "%m/%d/%Y %H:%M:%S"
+_STAMP_FMT = "%m/%d/%Y, %H:%M:%S"
 
 # V2's Letter-landscape page geometry (api/reports/scan_history_report.py
 # generate_pdf): 11in page width, 14mm margins each side.
@@ -61,8 +61,7 @@ class _DetailRow:
     status_label: str
     at: datetime            # sort key — kept alongside the formatted string so
     timestamp: str          # sorting never operates on the rendered text (a
-                             # lexical sort of "%I:%M:%S %p"/"%m/%d/%Y" strings
-                             # puts "02:00:00 PM" before "08:00:00 AM" and
+                             # lexical sort of "%m/%d/%Y" strings puts
                              # "01/01/2026" before "12/31/2025")
 
 

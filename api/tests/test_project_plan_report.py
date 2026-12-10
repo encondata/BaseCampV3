@@ -696,8 +696,8 @@ def test_task_colors_are_capped_as_the_portal_caps_them():
 
 def test_dates_read_as_the_sheet_and_the_tiles_say_them():
     assert sheet_day(datetime(2026, 11, 2, 8, 0)) == "Mon 11/2/26"
-    assert sheet_day(datetime(2026, 11, 2, 13, 5), True) == "Mon 11/2/26 1:05 PM"
-    assert sheet_day(datetime(2026, 11, 2, 0, 0), True) == "Mon 11/2/26 12:00 AM"
+    assert sheet_day(datetime(2026, 11, 2, 13, 5), True) == "Mon 11/2/26 13:05"
+    assert sheet_day(datetime(2026, 11, 2, 0, 0), True) == "Mon 11/2/26 00:00"
     assert day_span(datetime(2026, 11, 2), datetime(2026, 11, 16)) == "Nov 2–16, 2026"
     assert day_span(datetime(2026, 11, 30), datetime(2026, 12, 14)) == "Nov 30 – Dec 14, 2026"
     assert day_span(datetime(2026, 12, 28), datetime(2027, 1, 11)) == (

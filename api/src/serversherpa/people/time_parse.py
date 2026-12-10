@@ -104,17 +104,17 @@ def _day(local: datetime) -> str:
 
 
 def _time(local: datetime) -> str:
-    return f"{(local.hour % 12) or 12}:{local:%M} {'AM' if local.hour < 12 else 'PM'}"
+    return f"{local:%H:%M}"
 
 
 def clock_text(at: datetime, zone: ZoneInfo) -> str:
-    """'Sep 23, 10:00 PM EDT' — one instant on `zone`'s wall clock."""
+    """'Sep 23, 22:00 EDT' — one instant on `zone`'s wall clock."""
     local = at.astimezone(zone)
     return f"{_day(local)}, {_time(local)} {local.tzname()}"
 
 
 def shift_text(start: datetime, end: datetime, zone: ZoneInfo) -> str:
-    """'Sep 24, 7:00 AM – 3:30 PM PDT'. The end repeats the day when the
+    """'Sep 24, 07:00 – 15:30 PDT'. The end repeats the day when the
     shift crosses midnight, and each end carries its own abbreviation when a
     daylight-saving change falls inside the shift."""
     a, b = start.astimezone(zone), end.astimezone(zone)

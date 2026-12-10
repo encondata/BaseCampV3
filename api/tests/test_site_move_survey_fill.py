@@ -335,7 +335,7 @@ def _champagne_context(**overrides):
                         "city": "Austin", "state": "TX", "zip": "78701",
                         "contact_name": "", "contact_phone": "", "contact_email": "",
                         "survey": {}},
-        "move": {"scheduled_start_date": "2026-07-15", "scheduled_start_time": "08:30 AM"},
+        "move": {"scheduled_start_date": "2026-07-15", "scheduled_start_time": "08:30"},
         "assets_notes": "", "asset_notes": "",
     }
     base.update(overrides)

@@ -1898,7 +1898,7 @@ export interface TimeImportRow {
   break_minutes: number | null;
   /** Worked minutes, net of break. */
   minutes: number | null;
-  /** e.g. "Sep 24, 7:00 AM – 3:30 PM PDT". */
+  /** e.g. "Sep 24, 07:00 – 15:30 PDT". */
   shift: string | null;
   notes: string;
   action: TimeImportAction;

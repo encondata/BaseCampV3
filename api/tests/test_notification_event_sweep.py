@@ -411,7 +411,7 @@ async def test_burst_groups_into_one_notification(db):
         assert note.title == "Truck status changed (4)"
         assert note.body.split("\n") == ["Truck A: Created → Active",
                                          "Truck B: Created → Active",
-                                         "Truck A: Active → In Transit · Nov 2, 3:04 PM EST",
+                                         "Truck A: Active → In Transit · Nov 2, 15:04 EST",
                                          "Truck C: Created → Active"]
         assert note.link == f"/initiatives/{initiative.id}"
         assert note.payload == {

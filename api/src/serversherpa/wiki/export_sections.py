@@ -35,8 +35,7 @@ def day(at: datetime) -> str:
 
 
 def day_time(at: datetime) -> str:
-    hour = at.hour % 12 or 12
-    return f"{day(at)} at {hour}:{at.minute:02d} {'AM' if at.hour < 12 else 'PM'}"
+    return f"{day(at)} at {at:%H:%M}"
 
 
 def _lines(text: str) -> str:

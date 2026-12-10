@@ -10,7 +10,7 @@ function row(n: number, over: Partial<TimeImportRow>): TimeImportRow {
     row: n, name: `W${n}`, person_id: null, person_name: null, matched_by: null,
     job_id: null, job_name: null, site_id: null, site_name: null, zone: 'America/New_York',
     clock_in_at: '2026-09-24T11:00:00+00:00', clock_out_at: '2026-09-24T19:30:00+00:00',
-    break_minutes: 30, minutes: 480, shift: 'Sep 24, 7:00 AM – 3:30 PM EDT', notes: '',
+    break_minutes: 30, minutes: 480, shift: 'Sep 24, 07:00 – 15:30 EDT', notes: '',
     action: 'add', errors: [], issues: [], detail: null,
     cells: { worker: `W${n}`, clock_in: '9/24/2026 7:00 AM', clock_out: '9/24/2026 3:30 PM',
              break_minutes: '30', job: '', site: '', notes: '' },
@@ -86,7 +86,7 @@ it('the preview uses the shared Row / Name / Matched by / Action / Details colum
     .toEqual(['Row', 'Name', 'Matched by', 'Action', 'Details']);
   expect(trOf('2').className).toContain('bulk-row-create');
   expect(within(trOf('2')).getByText('email')).toBeTruthy();
-  expect(within(trOf('2')).getByText('Sep 24, 7:00 AM – 3:30 PM EDT · 8h (30m break)')).toBeTruthy();
+  expect(within(trOf('2')).getByText('Sep 24, 07:00 – 15:30 EDT · 8h (30m break)')).toBeTruthy();
   expect(trOf('3').className).toContain('bulk-row-error');
   expect(within(trOf('3')).getByText('“Jo Park” matches 2 workers — pick one.')).toBeTruthy();
   expect(within(trOf('4')).getByText('Already there')).toBeTruthy();
@@ -151,7 +151,7 @@ it('apply posts the base rows with the file name and shows the per-row summary',
   api.commitTimeImport.mockResolvedValue({
     summary: { added: 1, skipped: 2 },
     rows: [
-      { row: 2, name: 'Ana Lopez', entry_id: 't1', action: 'created', detail: 'Sep 24, 7:00 AM – 3:30 PM EDT' },
+      { row: 2, name: 'Ana Lopez', entry_id: 't1', action: 'created', detail: 'Sep 24, 07:00 – 15:30 EDT' },
       { row: 3, name: 'W3', entry_id: null, action: 'skipped', detail: 'Skipped.' },
       { row: 4, name: 'W4', entry_id: null, action: 'skipped', detail: 'Already there.' },
     ],
@@ -162,7 +162,7 @@ it('apply posts the base rows with the file name and shows the per-row summary',
     source: 'time.csv' }));
   expect(await screen.findByText('Applied: 1 added · 2 skipped')).toBeTruthy();
   const summary = screen.getByRole('table', { name: 'Apply summary' });
-  expect(within(summary).getByText('Sep 24, 7:00 AM – 3:30 PM EDT')).toBeTruthy();
+  expect(within(summary).getByText('Sep 24, 07:00 – 15:30 EDT')).toBeTruthy();
   expect(within(summary).getByText('Already there.')).toBeTruthy();
   expect(screen.queryByRole('table', { name: 'Time preview' })).toBeNull();
 });
@@ -204,7 +204,7 @@ it('a commit refused for invalid rows re-previews with the picks, so the failing
   api.commitTimeImport.mockRejectedValue(new ApiError(422, 'rows_invalid'));
   api.previewTimeImport.mockResolvedValueOnce(preview([
     row(4, { ...ANA, action: 'error',
-             errors: ["Overlaps Ana Lopez's open entry that started Sep 24, 8:00 AM EDT."] }),
+             errors: ["Overlaps Ana Lopez's open entry that started Sep 24, 08:00 EDT."] }),
     row(2, ANA), row(3, { action: 'skipped' }),
   ]));
   fireEvent.click(addButton('Add 2 shifts'));
@@ -213,7 +213,7 @@ it('a commit refused for invalid rows re-previews with the picks, so the failing
   expect(api.previewTimeImport).toHaveBeenLastCalledWith({   // the base keeps the first preview's order
     rows: [cells(3), cells(2), cells(4)], row_numbers: [3, 2, 4], overrides: {}, skip: [3] });
   expect(await within(trOf('4')).findByText(
-    "Overlaps Ana Lopez's open entry that started Sep 24, 8:00 AM EDT.")).toBeTruthy();
+    "Overlaps Ana Lopez's open entry that started Sep 24, 08:00 EDT.")).toBeTruthy();
   expect(trOf('4').className).toContain('bulk-row-error');
   expect((screen.getByLabelText('Skip row 3') as HTMLInputElement).checked).toBe(true);
   expect(within(trOf('3')).getByText('Skipped — uncheck to undo.')).toBeTruthy();   // TeamBulkRowDetails' wording

@@ -32,7 +32,7 @@ function issueText(issue: TimeImportIssue): string {
     : `No ${issue.field} named “${issue.value}” — pick one.`;
 }
 
-/** "Sep 24, 7:00 AM – 3:30 PM EDT · 8h (30m break)" */
+/** "Sep 24, 07:00 – 15:30 EDT · 8h (30m break)" */
 export function shiftLine(row: TimeImportRow): string {
   if (!row.shift) return '';
   const length = row.minutes === null ? '' : ` · ${formatMinutes(row.minutes)}`;

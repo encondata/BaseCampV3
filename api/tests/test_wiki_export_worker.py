@@ -415,7 +415,7 @@ async def test_a_pdf_has_a_cover_contents_and_comments(client, db, store, render
     version = await _publish_again(db, page["id"], content, version_no=3,
                                    created_by=s["owner_id"])
 
-    base = datetime(2026, 9, 29, 14, 5, tzinfo=UTC)          # 10:05 AM in New York
+    base = datetime(2026, 9, 29, 14, 5, tzinfo=UTC)          # 10:05 in New York
     hour = timedelta(hours=1)
     # page-level, the oldest non-anchored thread but one
     note = await _comment(db, page, "Page-level note", at=base, author=s["editor_id"])
@@ -494,8 +494,8 @@ async def test_a_pdf_has_a_cover_contents_and_comments(client, db, store, render
     assert document.count("ss-quote") == 2                   # the rule, and one quote
     assert "Is this the right breaker?<br>Line two" in document
     assert "Yes, @Wiki Tester" in document
-    assert f"<b>{owner}</b> · September 29, 2026 at 11:05 AM" in document
-    assert f"<b>{editor}</b> · September 29, 2026 at 10:05 AM" in document
+    assert f"<b>{owner}</b> · September 29, 2026 at 11:05" in document
+    assert f"<b>{editor}</b> · September 29, 2026 at 10:05" in document
     assert f"Resolved by {editor} on September 29, 2026</div>" in document
     assert '<div class="ss-resolved">Resolved on September 29, 2026</div>' in document
     assert "<b>Unknown</b>" in document

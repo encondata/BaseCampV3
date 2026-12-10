@@ -64,7 +64,7 @@ def test_overview_block_rows_and_bold_labels():
         ("Scheduled Start", "03/15/2026"),
         ("Source", "DC-A"),
         ("Destination", "DC-B"),
-        ("Date Generated", "03/17/2026, 04:00:00 AM EDT"),
+        ("Date Generated", "03/17/2026, 04:00:00 EDT"),
         ("Time Zone", "America/New_York (EDT, UTC-04:00)"),
         ("Total Assets", 2),
         ("Completion", "50%"),
@@ -122,12 +122,12 @@ def test_overview_header_row_and_asset_rows():
     # asset legacy 100 (Asset B): complete + pre_stage both filled
     row_100 = header_row + 1
     assert [ws.cell(row=row_100, column=c).value for c in range(1, 6)] == [
-        100, "SN-B", "Asset B", "03/16/2026 04:00:00 AM", "03/16/2026 10:30:00 AM"]
+        100, "SN-B", "Asset B", "03/16/2026 04:00:00", "03/16/2026 10:30:00"]
     # asset legacy 200 (Asset C): only pre_stage filled, complete blank
     # (an empty-string cell round-trips through openpyxl save/load as None)
     row_200 = header_row + 2
     assert [ws.cell(row=row_200, column=c).value for c in range(1, 6)] == [
-        200, "SN-C", "Asset C", "03/16/2026 06:00:00 AM", None]
+        200, "SN-C", "Asset C", "03/16/2026 06:00:00", None]
 
 
 def test_overview_no_assets_shows_placeholder_message():
@@ -154,9 +154,9 @@ def test_scan_history_sheet_header_and_detail_sort():
     # sorted by asset_id then timestamp, regardless of insertion order
     rows = [[ws.cell(row=r, column=c).value for c in range(1, 6)] for r in (2, 3, 4)]
     assert rows == [
-        [100, "SN-B", "Asset B", "Pre-Stage", "03/16/2026 04:00:00 AM"],
-        [100, "SN-B", "Asset B", "Complete", "03/16/2026 10:30:00 AM"],
-        [200, "SN-C", "Asset C", "Pre-Stage", "03/16/2026 06:00:00 AM"],
+        [100, "SN-B", "Asset B", "Pre-Stage", "03/16/2026 04:00:00"],
+        [100, "SN-B", "Asset B", "Complete", "03/16/2026 10:30:00"],
+        [200, "SN-C", "Asset C", "Pre-Stage", "03/16/2026 06:00:00"],
     ]
     assert ws.cell(row=5, column=1).value is None
 
