@@ -50,6 +50,7 @@ export default function ScanTypeDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape' && savingRef.current === null) onClose();
     };
     document.addEventListener('keydown', onKey);

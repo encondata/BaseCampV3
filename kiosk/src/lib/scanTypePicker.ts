@@ -24,6 +24,10 @@ export function webScanTypes(types: SetupOptionScanType[]): SetupOptionScanType[
   return types.filter((t) => !hasRfid(t) && t.key !== WEB_HIDDEN_SCAN_STATUS);
 }
 
+/** How long a save may take before it gives up (a request that never answers
+ *  must not lock the kiosk). */
+export const SAVE_TIMEOUT_MS = 30_000;
+
 /** Changes the kiosk's scan type on the server, then in the saved setup.
  *  Resolves to the written selection, or null when the saved setup was
  *  cleared while the request was out (it stays cleared). Rejects with an
@@ -32,12 +36,29 @@ export function webScanTypes(types: SetupOptionScanType[]): SetupOptionScanType[
 export async function saveScanType(key: string): Promise<KioskSetupSelection | null> {
   const saved = readKioskSetup();
   if (!saved || !saved.initiativeId || !saved.siteId) throw new ApiError(0, 'no_setup');
-  const r = await submitKioskSetup({
-    serial: getIdentity().serial,
-    initiative_id: saved.initiativeId,
-    site_id: saved.siteId,
-    scan_status: key,
+  // Abort the request and race it against the timer: apiFetch may first await
+  // a session refresh that takes no signal. A late answer is ignored.
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ctrl.abort();
+      reject(new ApiError(0, 'network'));
+    }, SAVE_TIMEOUT_MS);
   });
+  let r: Awaited<ReturnType<typeof submitKioskSetup>>;
+  try {
+    const call = submitKioskSetup({
+      serial: getIdentity().serial,
+      initiative_id: saved.initiativeId,
+      site_id: saved.siteId,
+      scan_status: key,
+    }, { signal: ctrl.signal });
+    call.catch(() => {}); // a late failure after the timeout is not unhandled
+    r = await Promise.race([call, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
   const now = readKioskSetup();
   if (!now) return null;
   const next: KioskSetupSelection = {

@@ -75,7 +75,7 @@ const alarmApi = vi.hoisted(() => ({
 const pickerApi = vi.hoisted(() => ({
   getSetupOptions: vi.fn(() => Promise.resolve({
     initiatives: [],
-    scan_types: [{ key: 'k', label: 'Packed', color: '#2a7', platforms: ['web'] }],
+    scan_types: [{ key: 'k', label: 'Packed', color: '#2a7' }],
     sites: [],
   })),
 }));

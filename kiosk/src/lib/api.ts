@@ -375,9 +375,10 @@ export async function submitKioskSetup(body: {
   serial: string; initiative_id: string | null; site_id: string | null; scan_status?: string;
   station_type?: 'label' | 'rfid' | 'timeclock' | 'dock';
   rfid_type?: 'doorway' | 'dock_portal';
-}): Promise<KioskSetupResult> {
+}, opts?: { signal?: AbortSignal }): Promise<KioskSetupResult> {
   const resp = await apiFetch('/kiosk/setup', {
     method: 'POST',
+    signal: opts?.signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });

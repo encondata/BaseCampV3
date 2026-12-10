@@ -11,7 +11,7 @@ vi.mock('./api', async (importOriginal) => {
 import { ApiError, type KioskSetupResult } from './api';
 import { getIdentity } from './identity';
 import { clearKioskSetup, readKioskSetup, writeKioskSetup, type KioskSetupSelection } from './kioskSetup';
-import { saveScanType, webScanTypes } from './scanTypePicker';
+import { SAVE_TIMEOUT_MS, saveScanType, webScanTypes } from './scanTypePicker';
 
 const SETUP: KioskSetupSelection = {
   initiativeId: 'init-1',
@@ -67,7 +67,7 @@ describe('saveScanType', () => {
       initiative_id: 'init-1',
       site_id: 'site-1',
       scan_status: 'staged',
-    });
+    }, { signal: expect.any(AbortSignal) });
   });
 
   it("on success it writes the answer's move, site, role and scan type, keeping the rest", async () => {
@@ -104,11 +104,28 @@ describe('saveScanType', () => {
       throw new Error('quota');
     });
     await expect(saveScanType('staged')).rejects.toMatchObject({ code: 'storage_error' });
+    expect(readKioskSetup()).toEqual(SETUP);
   });
 
   it('with no saved setup it rejects no_setup and posts nothing', async () => {
     clearKioskSetup();
     await expect(saveScanType('staged')).rejects.toMatchObject({ code: 'no_setup' });
     expect(submitKioskSetup).not.toHaveBeenCalled();
+  });
+
+  it('gives up after 30 s: rejects network, aborts the request, writes nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      submitKioskSetup.mockReturnValue(new Promise(() => {}));
+      const p = saveScanType('staged');
+      const assertion = expect(p).rejects.toMatchObject({ code: 'network' });
+      await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+      await assertion;
+      const signal = submitKioskSetup.mock.calls[0][1].signal as AbortSignal;
+      expect(signal.aborted).toBe(true);
+      expect(readKioskSetup()).toEqual(SETUP);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

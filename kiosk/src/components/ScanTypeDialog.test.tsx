@@ -15,6 +15,7 @@ vi.mock('../lib/api', async (importOriginal) => {
 
 import { ApiError } from '../lib/api';
 import { readKioskSetup, writeKioskSetup, type KioskSetupSelection } from '../lib/kioskSetup';
+import { SAVE_TIMEOUT_MS } from '../lib/scanTypePicker';
 import ScanTypeDialog from './ScanTypeDialog';
 
 const SETUP: KioskSetupSelection = {
@@ -134,6 +135,28 @@ describe('ScanTypeDialog picking', () => {
   });
 });
 
+describe('ScanTypeDialog save timeout', () => {
+  it('a save that never answers fails after the timeout and frees the dialog', async () => {
+    submitKioskSetup.mockReturnValue(new Promise(() => {}));
+    const onClose = vi.fn();
+    render(<ScanTypeDialog onClose={onClose} />);
+    const staged = await screen.findByRole('button', { name: /Staged/ });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(staged);
+      await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS);
+    } finally {
+      vi.useRealTimers();
+    }
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe("Couldn't change the scan type (network). Try again.");
+    expect(rows().every((r) => !r.disabled)).toBe(true);
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(readKioskSetup()?.scanStatus).toBe('packed');
+  });
+});
+
 describe('ScanTypeDialog closing', () => {
   it('Cancel, Escape and a scrim mousedown each close it', async () => {
     const closers: Array<() => void> = [
@@ -199,6 +222,6 @@ describe('ScanTypeDialog review focus', () => {
     expect(document.body.textContent).not.toContain('✓');
     await userEvent.click(screen.getByRole('button', { name: /Staged/ }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(submitKioskSetup).toHaveBeenCalledWith(expect.objectContaining({ scan_status: 'staged' }));
+    expect(submitKioskSetup).toHaveBeenCalledWith(expect.objectContaining({ scan_status: 'staged' }), expect.anything());
   });
 });
