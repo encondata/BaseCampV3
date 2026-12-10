@@ -62,7 +62,7 @@ enum SyncSummary {
         s.parts.first { $0.name == name && $0.state == .done }?.count
     }
 
-    /// "Local data: 10 assets · … · 4 label templates · 2 fonts · synced 2:14 PM". Label counts
+    /// "Local data: 10 assets · … · 4 label templates · 2 fonts · synced 14:14". Label counts
     /// appear only for a part that finished: never-synced or failed ones are left out.
     @MainActor static func localDataLine(_ s: SyncStatus) -> String {
         func n(_ count: Int?, _ one: String, _ many: String) -> String {

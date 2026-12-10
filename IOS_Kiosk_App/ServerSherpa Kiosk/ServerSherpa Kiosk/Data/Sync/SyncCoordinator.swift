@@ -356,7 +356,7 @@ struct SyncMeta: Codable, Equatable, Sendable {
         }
     }
 
-    /// "2:14 PM" — the time alone; the kiosk syncs per shift.
+    /// "14:14" — the time alone, on a 24-hour clock; the kiosk syncs per shift.
     static func formatSyncedAt(_ iso: String) -> String { formatSyncedAt(iso, timeZone: .current) }
 
     static func formatSyncedAt(_ iso: String, timeZone: TimeZone) -> String {
@@ -364,7 +364,7 @@ struct SyncMeta: Codable, Equatable, Sendable {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
-        formatter.dateFormat = "h:mm a"
+        formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
     }
 

@@ -200,11 +200,12 @@ struct SyncTests {
         #expect(s.status.phase == .idle)
     }
 
-    @Test func formatSyncedAtShowsTheTimeAlone() {
+    @Test func formatSyncedAtShowsTheTimeAloneOnA24HourClock() {
         let utc = TimeZone(identifier: "UTC")!
-        #expect(Sync.formatSyncedAt("2023-11-14T22:13:20Z", timeZone: utc) == "10:13 PM")
-        #expect(Sync.formatSyncedAt("2023-11-14T09:05:00.123Z", timeZone: utc) == "9:05 AM")
-        #expect(Sync.formatSyncedAt("2023-11-14T00:00:00Z", timeZone: utc) == "12:00 AM")
+        #expect(Sync.formatSyncedAt("2023-11-14T22:13:20Z", timeZone: utc) == "22:13")
+        #expect(Sync.formatSyncedAt("2023-11-14T09:05:00.123Z", timeZone: utc) == "09:05")
+        #expect(Sync.formatSyncedAt("2023-11-14T00:00:00Z", timeZone: utc) == "00:00")
+        #expect(Sync.formatSyncedAt("2023-11-14T12:30:00Z", timeZone: utc) == "12:30")
         #expect(Sync.formatSyncedAt("not a date") == "not a date")
     }
 }
