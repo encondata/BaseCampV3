@@ -8,9 +8,10 @@ docs/superpowers/specs/2026-09-11-move-scan-history-design.md.
 import re
 from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.db.models import ReportDefinition, ReportRun
+from serversherpa.db.models import PersonRole, ReportDefinition, ReportRun
 from serversherpa.reports.move_report.gather import InitiativeUnavailable
 from serversherpa.reports.move_scan_history.gather import columns_for, gather
 from serversherpa.reports.move_scan_history.pdf import render_html, render_pdf
@@ -93,7 +94,13 @@ async def build(db: AsyncSession, run: ReportRun) -> ReportResult:
     status_columns = run_options.get(
         "status_columns", def_options.get("status_columns", "pipeline"))
 
-    data = await gather(db, run.initiative_id)
+    # A report runs in a worker with no request actor: whether developer-only statuses show
+    # follows the person who asked for it.
+    developer = run.requested_by is not None and await db.scalar(
+        select(PersonRole.id).where(
+            PersonRole.person_id == run.requested_by, PersonRole.role == "developer",
+            PersonRole.revoked_at.is_(None)).limit(1)) is not None
+    data = await gather(db, run.initiative_id, developer=developer)
     columns = columns_for(data, status_columns)
     generated_at = datetime.now(UTC)
     safe_name = _FILENAME_UNSAFE_RE.sub("-", data.name).strip() or "initiative"

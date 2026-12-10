@@ -20,6 +20,7 @@ from serversherpa.db.models import (
     Asset, Client, Initiative, InitiativeAsset, ProcessedScan, Site, StatusValue,
 )
 from serversherpa.reports.move_report.gather import InitiativeUnavailable
+from serversherpa.status.availability import offered
 
 __all__ = [
     "AssetRow", "InitiativeUnavailable", "PIPELINE_STATUS_KEYS", "ScanHistoryData",
@@ -127,7 +128,8 @@ def _other_status_sort_key(row: StatusValue) -> tuple[bool, int, str]:
     return (weight is None, weight or 0, row.sort_order, row.label)
 
 
-async def gather(db: AsyncSession, initiative_id: uuid.UUID) -> ScanHistoryData:
+async def gather(db: AsyncSession, initiative_id: uuid.UUID, *,
+                 developer: bool = False) -> ScanHistoryData:
     ini = await db.get(Initiative, initiative_id)
     if ini is None or ini.archived_at is not None:
         raise InitiativeUnavailable(str(initiative_id))
@@ -185,7 +187,8 @@ async def gather(db: AsyncSession, initiative_id: uuid.UUID) -> ScanHistoryData:
         scan_count=counts.get(key, 0),
     ) for key in PIPELINE_STATUS_KEYS]
 
-    # Non-pipeline statuses that are either active (the unscanned tail
+    # Non-pipeline statuses that are either offered on some surface to the
+    # runner (the unscanned tail
     # "all" mode shows) or were actually scanned on this move — even if
     # the vocabulary row has since been deactivated, a status a move
     # really passed through must not vanish from the Overview grid (the
@@ -194,7 +197,7 @@ async def gather(db: AsyncSession, initiative_id: uuid.UUID) -> ScanHistoryData:
     # pipeline, so it must include it too).
     other_rows = sorted(
         (row for key, row in vocab.items()
-         if key not in PIPELINE_STATUS_KEYS and (row.is_active or key in counts)),
+         if key not in PIPELINE_STATUS_KEYS and (offered(row, "any", developer) or key in counts)),
         key=_other_status_sort_key)
     other_cols = [StatusCol(key=row.key, label=row.label, color=row.color, in_pipeline=False,
                             scan_count=counts.get(row.key, 0)) for row in other_rows]

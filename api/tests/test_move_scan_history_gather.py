@@ -241,3 +241,22 @@ def test_initiative_unavailable_is_shared_with_move_report():
     move_scan_history run failure maps onto the same 'initiative_unavailable'
     error without any change to worker.py."""
     assert InitiativeUnavailable is MoveReportUnavailable
+
+
+async def test_report_hides_unscanned_dev_only_column(db):
+    """A non-developer's report has no column for an unscanned status only developers are
+    offered; a scanned one still appears. A developer's report has both."""
+    from sqlalchemy import update
+
+    ini = await _seed_move(db)
+    dev_only = {"portal": "dev", "kiosk_web": "dev", "kiosk_app": "dev"}
+    await db.execute(update(StatusValue).where(
+        StatusValue.record_type == "asset", StatusValue.key.in_(["cabling", "e_waste"]))
+        .values(availability=dev_only, is_active=True))
+    await db.commit()
+    # cabling was scanned on the move; e_waste was not
+
+    keys = {c.key for c in (await gather(db, ini.id)).statuses}
+    assert "cabling" in keys and "e_waste" not in keys
+    keys = {c.key for c in (await gather(db, ini.id, developer=True)).statuses}
+    assert "cabling" in keys and "e_waste" in keys

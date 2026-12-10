@@ -784,3 +784,33 @@ async def test_the_table_keeps_its_rules(db):
     assert await _count(db) == 1
     await db.execute(delete(Person).where(Person.id == person.id))
     assert await _count(db) == 0
+
+
+async def _set_availability(db, key, **settings):
+    """Give the asset status `key` these picker settings (the rest "no"). Committed."""
+    availability = {"portal": "no", "kiosk_web": "no", "kiosk_app": "no", **settings}
+    await db.execute(update(StatusValue).where(
+        StatusValue.record_type == "asset", StatusValue.key == key)
+        .values(availability=availability, is_active=True))
+    await db.commit()
+
+
+async def test_watch_on_kiosk_only_status_is_accepted(client, db):
+    """The Portal setting covers only pickers that change a status: a watch only looks at one,
+    so a status offered on any surface can be watched."""
+    me = await _login(db, client, "A")
+    asset = await _asset(db)
+    await _set_availability(db, "in_transit", kiosk_app="yes")
+    resp = await _post(client, me, asset.id, condition="status", status="in_transit")
+    assert resp.status_code == 201, resp.text
+
+
+async def test_watch_on_dev_only_status_needs_developer(client, db):
+    staff = await _login(db, client, "A")
+    developer = await _login(db, client, "B", role="developer")
+    asset = await _asset(db)
+    await _set_availability(db, "in_transit", portal="dev", kiosk_web="dev", kiosk_app="dev")
+    resp = await _post(client, staff, asset.id, condition="status", status="in_transit")
+    assert (resp.status_code, _code(resp)) == (422, "invalid_status")
+    resp = await _post(client, developer, asset.id, condition="status", status="in_transit")
+    assert resp.status_code == 201, resp.text

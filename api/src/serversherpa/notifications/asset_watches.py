@@ -45,7 +45,8 @@ from serversherpa.db.models import (
 )
 from serversherpa.notifications.access import visible_among, visible_rows
 from serversherpa.services.audit import audit, diff
-from serversherpa.status.labels import active_statuses, status_fields, status_labels
+from serversherpa.status.availability import pickable_asset_statuses
+from serversherpa.status.labels import status_fields, status_labels
 
 # What a watch waits for: the asset's next update, or a status.
 CONDITIONS = ("next_update", "status")
@@ -284,12 +285,14 @@ async def _own(db: AsyncSession, person_id: uuid.UUID, watch_id: uuid.UUID) -> A
     return watch
 
 
-async def _check(db: AsyncSession, condition: str, status: str | None, current: str) -> None:
+async def _check(db: AsyncSession, condition: str, status: str | None, current: str,
+                 developer: bool) -> None:
     """What the watch waits for, in the spec's order: the condition is one of the two (422
     `invalid_condition`); a Next update watch names no status (422 `invalid_status`); a Status
-    becomes watch names one (422 `status_required`) that is an active asset status, as the
-    pickers offer them (422 `invalid_status`), and not `current`, the status it reads now (422
-    `already_at_status`)."""
+    becomes watch names one (422 `status_required`) that is an asset status offered to the
+    person on any surface (portal, kiosk web or kiosk app; a developer-only one only to a
+    `developer`), since a watch looks at a status and doesn't set one (422 `invalid_status`),
+    and not `current`, the status it reads now (422 `already_at_status`)."""
     if condition not in CONDITIONS:
         raise AssetWatchError(422, "invalid_condition")
     if condition == "next_update":
@@ -298,7 +301,7 @@ async def _check(db: AsyncSession, condition: str, status: str | None, current: 
         return
     if status is None:
         raise AssetWatchError(422, "status_required")
-    if status not in {value.key for value in await active_statuses(db, "asset")}:
+    if status not in {value.key for value in await pickable_asset_statuses(db, "any", developer)}:
         raise AssetWatchError(422, "invalid_status")
     if status == current:
         raise AssetWatchError(422, "already_at_status")
@@ -319,7 +322,7 @@ def _audit(db: AsyncSession, person_id: uuid.UUID, action: str, changes: dict) -
 
 async def add_asset_watch(db: AsyncSession, person_id: uuid.UUID, *, asset_id: uuid.UUID,
                           initiative_id: uuid.UUID | None, condition: str,
-                          status: str | None) -> AssetWatch:
+                          status: str | None, developer: bool = False) -> AssetWatch:
     """Watch an asset for the person, on its own (`initiative_id` None) or on an initiative it
     is on, and keep a snapshot of it. Checked in the spec's order: access, the initiative row,
     the condition, the status. It flushes, audits `watch.add` and never commits.
@@ -341,7 +344,7 @@ async def add_asset_watch(db: AsyncSession, person_id: uuid.UUID, *, asset_id: u
         if taken is None:
             raise AssetWatchError(404, "thing_not_found")
         raise AssetWatchError(422, "not_on_initiative")
-    await _check(db, condition, status, current)
+    await _check(db, condition, status, current, developer)
     if await _existing(db, person_id, asset_id, initiative_id) is not None:
         raise AssetWatchError(409, "already_watching")
 
@@ -369,7 +372,8 @@ async def add_asset_watch(db: AsyncSession, person_id: uuid.UUID, *, asset_id: u
 
 
 async def change_asset_watch(db: AsyncSession, person_id: uuid.UUID, watch_id: uuid.UUID, *,
-                             condition: str, status: str | None) -> AssetWatch:
+                             condition: str, status: str | None,
+                             developer: bool = False) -> AssetWatch:
     """Change what one of the person's watches waits for. The watch starts over: it takes a new
     snapshot, and `created_at` becomes now, so even the same choice again is a change. Checked
     as a new watch is: access, the initiative row, the condition, the status. It flushes,
@@ -388,7 +392,7 @@ async def change_asset_watch(db: AsyncSession, person_id: uuid.UUID, watch_id: u
     current = watched_status(taken, watch.initiative_id)
     if current is None:
         raise AssetWatchError(422, "not_on_initiative")
-    await _check(db, condition, status, current)
+    await _check(db, condition, status, current, developer)
 
     before = {"condition": watch.condition, "status": watch.status}
     watch.condition, watch.status = condition, status

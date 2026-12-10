@@ -27,6 +27,7 @@ from serversherpa.db.models import (
 )
 from serversherpa.db.ordering import natural
 from serversherpa.services.audit import audit
+from serversherpa.status.availability import is_developer, pickable_asset_statuses
 from serversherpa.status_rules.catalog import (
     ACTIONS, CONDITION_FIELDS, OPERATORS, validate_action, validate_condition,
 )
@@ -233,7 +234,9 @@ async def rule_schema(
         return by_type.get(source.removeprefix("status:"), [])
 
     return {
-        "trigger_statuses": by_type.get("asset", []),
+        "trigger_statuses": [
+            {"value": v.key, "label": v.label, "color": v.color}
+            for v in await pickable_asset_statuses(db, "any", is_developer(actor))],
         "match_types": by_type.get("processed_scan", []),
         "operators": [{"key": k, "label": k.replace("_", " "),
                        "needs_value": k not in ("is_null", "is_not_null")}

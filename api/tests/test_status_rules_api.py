@@ -549,3 +549,27 @@ async def test_rule_names_are_looked_up_once_for_the_whole_list(client, db, seed
     await add_rule("B")
     await add_rule("C")
     assert await list_rules(3) == one
+
+
+async def test_rule_schema_offers_kiosk_only_status(client, db, seeded_user):
+    from tests.test_status_values_write import _make
+    await db.execute(text(
+        "UPDATE status_values SET availability = CAST(:a AS jsonb) "
+        "WHERE record_type = 'asset' AND key = 'racked'"),
+        {"a": '{"portal": "no", "kiosk_web": "no", "kiosk_app": "yes"}'})
+    await db.execute(text(
+        "UPDATE status_values SET availability = CAST(:a AS jsonb) "
+        "WHERE record_type = 'asset' AND key = 'in_transit'"),
+        {"a": '{"portal": "dev", "kiosk_web": "dev", "kiosk_app": "dev"}'})
+    await db.commit()
+
+    async def triggers(hdrs):
+        resp = await client.get("/status-rules/schema", headers=hdrs)
+        assert resp.status_code == 200, resp.text
+        return {s["value"] for s in resp.json()["trigger_statuses"]}
+
+    admin = await login_admin(client, db, seeded_user)
+    seen = await triggers(admin)
+    assert "racked" in seen and "in_transit" not in seen
+    developer = await _make(db, client, "developer", "rules-dev@test.example.com")
+    assert "in_transit" in await triggers(developer)
