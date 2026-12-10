@@ -33,7 +33,7 @@ private val TotalRule = Color(0xFFCBD5E1)
 /**
  * Clock Out: today so far (the big total and the day's punches), then Confirm Clock Out. In
  * landscape the total sits left of the table. A span that began before today shows its day
- * ("yesterday 10:00 PM"); a span still open reads "now".
+ * ("yesterday 22:00"); a span still open reads "now".
  */
 @Composable
 fun ClockOutSummary(status: KioskTimeclockStatus, busy: Boolean, error: String?, onConfirm: () -> Unit, onRetry: () -> Unit) {

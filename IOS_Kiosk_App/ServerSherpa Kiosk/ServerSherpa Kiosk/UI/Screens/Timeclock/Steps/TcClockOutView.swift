@@ -2,7 +2,7 @@ import SwiftUI
 
 /// kiosk/src/timeclock/screens/ClockOutSummary.tsx: today so far (the big total and
 /// the day's punches), then Confirm Clock Out. In landscape the total sits left of
-/// the table. A span that began before today shows its day ("yesterday 10:00 PM").
+/// the table. A span that began before today shows its day ("yesterday 22:00").
 struct TcClockOutView: View {
     let model: TimeclockFlowModel
     let status: KioskTimeclockStatus
