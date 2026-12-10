@@ -19,17 +19,28 @@
 #   KIOSK_DIR              install folder (default: see default_dirs)
 #   KIOSK_DATA_DIR         data folder    (default: see default_dirs)
 #   KIOSK_IMAGE            full image reference (tests and CI)
-#   KIOSK_INSTALLER_REF    git ref the companion files are fetched from (default main);
-#                          a ref other than main also pins update.sh's helper refresh
+#   KIOSK_INSTALLER_REF    git ref the companion files are downloaded from (default main),
+#                          when the kiosk image doesn't carry them; a ref other than
+#                          main also pins update.sh's helper refresh
+#   KIOSK_INSTALLER_BASE   URL the companion files are downloaded from instead of GitHub,
+#                          when the kiosk image doesn't carry them (setup.sh passes the
+#                          Devices page's .../laptop); files are BASE/NAME
 #   KIOSK_NONINTERACTIVE   1 = never prompt
 #
 # Testing hooks (not for normal use):
 #   KIOSK_TTY              file to read answers from instead of /dev/tty
-#   KIOSK_TEMPLATE_DIR     read companion files from this folder instead of downloading
+#   KIOSK_TEMPLATE_DIR     read companion files from this folder instead of the image
+#                          or a download
 #   KIOSK_INSTALL_LIB=1    define the functions without running main
 #   KIOSK_OS_RELEASE       os-release file (default /etc/os-release)
 #   KIOSK_APT_KEYRINGS     apt keyring folder (default /etc/apt/keyrings)
 #   KIOSK_APT_SOURCES      apt sources folder (default /etc/apt/sources.list.d)
+#
+# Companion files (docker-compose.yml, update.sh, launch.sh, hostnet.sh,
+# kiosk_session.py, setup.sh and this script) come out of the kiosk image's
+# /opt/kiosk-installer once it is pulled, so they match the app the laptop
+# runs; an image without that folder (built before it existed) means they are
+# downloaded from KIOSK_INSTALLER_BASE, else from GitHub.
 #
 # On Ubuntu, Docker Engine and Google Chrome come from the vendors' own apt
 # repositories (Docker's, falling back to Ubuntu's docker.io when Docker's
@@ -79,6 +90,7 @@ LEGACY_UNREADABLE=''  # a phase-1 container's /data folder this script can't rea
 TTY_PATH="${KIOSK_TTY:-/dev/tty}"
 DOCKER=(docker)
 TMP_FILES=()     # temp files to remove on exit (see cleanup)
+TMP_DIRS=()      # temp folders to remove on exit (see cleanup)
 HAS_SYSTEMD="${HAS_SYSTEMD:-}"   # 1/0; detected by check_minimums when blank
 BROWSER_BIN=''                   # Chrome/Chromium/Edge (a .app path on macOS)
 KIOSK_IDENTITY=''                # /edge/identity JSON, read by start_kiosk
@@ -109,6 +121,7 @@ cleanup() {
     rmdir "$DMG_MOUNT" 2>/dev/null || true
   fi
   for f in ${TMP_FILES[@]+"${TMP_FILES[@]}"}; do rm -f "$f"; done
+  for f in ${TMP_DIRS[@]+"${TMP_DIRS[@]}"}; do rm -rf "$f"; done
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -174,7 +187,7 @@ apt repositories (Docker's, or Ubuntu's docker.io when Docker's doesn't serve
 the release yet). Other Linux gets Docker from get.docker.com.
 
 Environment: KIOSK_DIR, KIOSK_DATA_DIR, KIOSK_IMAGE, KIOSK_INSTALLER_REF,
-KIOSK_NONINTERACTIVE.
+KIOSK_INSTALLER_BASE, KIOSK_NONINTERACTIVE.
 EOF
 }
 
@@ -190,16 +203,107 @@ safe_ref() {
   esac
 }
 
-BASE_URL="https://raw.githubusercontent.com/encondata/BaseCampV3/$(safe_ref "${KIOSK_INSTALLER_REF:-main}")/kiosk_laptop/installer"
+# installer_base_ok URL: 0 when URL starts with https:// or http:// and has
+# no quotes, spaces or control characters (setup.sh checks the same).
+installer_base_ok() {
+  case "$1" in https://*|http://*) ;; *) return 1 ;; esac
+  case "$1" in *[\"\'\ ]*|*[[:cntrl:]]*) return 1 ;; esac
+  return 0
+}
 
-# fetch_companion NAME DEST: copy from KIOSK_TEMPLATE_DIR, else download.
+# BASE_URL: where companion files are downloaded from when the kiosk image
+# doesn't carry them. KIOSK_INSTALLER_BASE when it is a sound URL, else GitHub
+# at KIOSK_INSTALLER_REF.
+BASE_URL="https://raw.githubusercontent.com/encondata/BaseCampV3/$(safe_ref "${KIOSK_INSTALLER_REF:-main}")/kiosk_laptop/installer"
+if [ -n "${KIOSK_INSTALLER_BASE:-}" ]; then
+  if installer_base_ok "$KIOSK_INSTALLER_BASE"; then
+    BASE_URL="${KIOSK_INSTALLER_BASE%/}"
+  else
+    warn "Ignoring KIOSK_INSTALLER_BASE (it must start with https:// or http:// and have no quotes, spaces or control characters); downloading from GitHub instead."
+  fi
+fi
+
+# The installer files the kiosk image carries, in this folder.
+IMAGE_INSTALLER_DIR='/opt/kiosk-installer'
+INSTALLER_FILES='setup.sh install.sh update.sh hostnet.sh launch.sh kiosk_session.py docker-compose.yml'
+COMPANION_DIR=''     # the image's installer files, copied out (prepare_companions)
+COMPANIONS_FROM=''   # template | image | download, once prepare_companions ran
+
+# extract_installer IMAGE DEST_DIR: copy IMAGE's /opt/kiosk-installer into
+# DEST_DIR (docker create + docker cp + docker rm; nothing runs). docker cp
+# streams a tar that this script unpacks, because on macOS docker runs as the
+# desktop user, who can't write root's temp folder. The image is never pulled
+# here (--pull never). Non-zero when the image or the folder is missing, or a
+# file in INSTALLER_FILES isn't in it.
+extract_installer() {
+  local image="$1" dest="$2" cid f rc=0
+  cid=$("${DOCKER[@]}" create --pull never "$image" 2>/dev/null | tail -n 1) || return 1
+  [ -n "$cid" ] || return 1
+  "${DOCKER[@]}" cp "$cid:$IMAGE_INSTALLER_DIR/." - 2>/dev/null | tar -xf - -C "$dest" 2>/dev/null || rc=1
+  "${DOCKER[@]}" rm -f "$cid" >/dev/null 2>&1 || true
+  [ "$rc" = 0 ] || return 1
+  for f in $INSTALLER_FILES; do
+    [ -f "$dest/$f" ] || return 1
+  done
+  return 0
+}
+
+# prepare_companions: decide, once, where companion files come from, and say
+# so: KIOSK_TEMPLATE_DIR (tests and CI), else the kiosk image (pulled by then),
+# else a download from BASE_URL.
+prepare_companions() {
+  local dir image
+  [ -z "$COMPANIONS_FROM" ] || return 0
+  if [ -n "${KIOSK_TEMPLATE_DIR:-}" ]; then
+    COMPANIONS_FROM=template
+    info "Using the installer files in $KIOSK_TEMPLATE_DIR."
+    return 0
+  fi
+  image=$(image_ref)
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/kiosk-installer.XXXXXX") || dir=''
+  if [ -n "$dir" ]; then
+    TMP_DIRS+=("$dir")
+    if extract_installer "$image" "$dir"; then
+      COMPANION_DIR="$dir"
+      COMPANIONS_FROM=image
+      info "Using the installer files from the kiosk image $image."
+      return 0
+    fi
+  fi
+  COMPANIONS_FROM=download
+  info "The kiosk image $image has no installer files; downloading them from $BASE_URL."
+}
+
+# remote_name NAME: the file's name at BASE_URL. The Devices page (a base
+# ending in /laptop) serves setup.sh as kiosk-setup.sh.
+remote_name() {
+  case "$1:$BASE_URL" in
+    setup.sh:*/laptop) printf 'kiosk-setup.sh' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# download_companion NAME DEST: download NAME from BASE_URL.
+download_companion() {
+  local url
+  url="$BASE_URL/$(remote_name "$1")"
+  curl -fsSL "$url" -o "$2" || die "Couldn't download $url"
+}
+
+# fetch_companion NAME DEST: copy from KIOSK_TEMPLATE_DIR, else from the kiosk
+# image, else download (prepare_companions).
 fetch_companion() {
   local name="$1" dest="$2"
   if [ -n "${KIOSK_TEMPLATE_DIR:-}" ]; then
     [ -f "$KIOSK_TEMPLATE_DIR/$name" ] || die "Missing $KIOSK_TEMPLATE_DIR/$name"
     cp "$KIOSK_TEMPLATE_DIR/$name" "$dest"
+    return 0
+  fi
+  prepare_companions
+  if [ -n "$COMPANION_DIR" ] && [ -f "$COMPANION_DIR/$name" ]; then
+    cp "$COMPANION_DIR/$name" "$dest"
   else
-    curl -fsSL "$BASE_URL/$name" -o "$dest" || die "Couldn't download $BASE_URL/$name"
+    download_companion "$name" "$dest"
   fi
 }
 
@@ -547,9 +651,14 @@ ensure_root() {
       || info "Using the installer from the main branch (set KIOSK_INSTALLER_REF to use another)."
     script=$(mktemp "${TMPDIR:-/tmp}/kiosk-install.XXXXXX")
     TMP_FILES+=("$script")
-    fetch_companion install.sh "$script"
+    # Docker isn't set up yet, so never from the image.
+    if [ -n "${KIOSK_TEMPLATE_DIR:-}" ]; then
+      fetch_companion install.sh "$script"
+    else
+      download_companion install.sh "$script"
+    fi
   fi
-  for v in KIOSK_INSTALLER_REF KIOSK_IMAGE KIOSK_NONINTERACTIVE KIOSK_TEMPLATE_DIR \
+  for v in KIOSK_INSTALLER_REF KIOSK_INSTALLER_BASE KIOSK_IMAGE KIOSK_NONINTERACTIVE KIOSK_TEMPLATE_DIR \
            KIOSK_CONFIRM_PURGE KIOSK_TTY EDGE_DATA_HOST_DIR; do
     [ -z "${!v:-}" ] || envs+=("$v=${!v}")
   done
@@ -1203,13 +1312,15 @@ write_update_state() {
     || warn "Couldn't write $KIOSK_DIR/update-state.json."
 }
 
-# pull_image: compose pull, shown as it runs, with a clear message when the
-# channel's image isn't published (or its package isn't public) yet.
+# pull_image: docker pull of the image the compose file runs (image_ref),
+# shown as it runs, with a clear message when the channel's image isn't
+# published (or its package isn't public) yet. Not compose pull: the compose
+# file is rendered from the template the image carries, so it comes after.
 pull_image() {
   local out rc=0 hint='try --channel edge, or ask your administrator'
   out=$(mktemp "${TMPDIR:-/tmp}/kiosk-pull.XXXXXX")
   TMP_FILES+=("$out")
-  compose pull 2>&1 | tee "$out" || rc=$?
+  "${DOCKER[@]}" pull "$(image_ref)" 2>&1 | tee "$out" || rc=$?
   [ "$rc" != 0 ] || return 0
   [ "$CFG_CHANNEL" != edge ] || hint='ask your administrator'
   if grep -qiE 'manifest unknown|not found|denied|unauthorized' "$out"; then
@@ -1308,6 +1419,7 @@ start_kept_previous() {
 }
 
 RUNNING_IMAGE=''   # the kiosk container's image ID before the pull (keep_running_image)
+IMAGE_PULLED=0     # 1 once prepare_kiosk_image kept the running image and pulled
 
 # keep_running_image REF: stop a phase-1 kiosk, then keep the running kiosk's
 # image as :previous. Called before the pull, while the channel tag REF still
@@ -1318,18 +1430,21 @@ keep_running_image() {
   [ -z "$RUNNING_IMAGE" ] || keep_previous "$RUNNING_IMAGE" "$1" || true
 }
 
-# start_kiosk: pull, start, wait until healthy, read the identity. Uses
-# update-state.json like the nightly update, except that a version rejected
-# before is tried again (retry_rejected_image); a new version that doesn't get
-# healthy is rolled back and rejected.
+# start_kiosk: pull (unless prepare_kiosk_image just did, in this run),
+# start, wait until healthy, read the identity. Uses update-state.json like
+# the nightly update, except that a version rejected before is tried again
+# (retry_rejected_image); a new version that doesn't get healthy is rolled
+# back and rejected.
 start_kiosk() {
   local ref prev new logs rejected_before
   ref=$(image_ref)
   logs="See: docker compose -f \"$KIOSK_DIR/docker-compose.yml\" logs edge"
-  keep_running_image "$ref"
+  if [ "$IMAGE_PULLED" != 1 ]; then
+    keep_running_image "$ref"
+    info "Downloading the kiosk image"
+    pull_image
+  fi
   prev="$RUNNING_IMAGE"
-  info "Downloading the kiosk image"
-  pull_image
   new=$("${DOCKER[@]}" image inspect -f '{{.Id}}' "$ref" 2>/dev/null || true)
   read_update_state
   rejected_before="$UPD_REJECTED"
@@ -1362,14 +1477,17 @@ start_kiosk() {
   info "The kiosk is running."
 }
 
-# prepare_kiosk_image (--step download): keep the running image as :previous
-# while the channel tag still names it, then pull. Starts nothing; the start
-# step's start_kiosk pulls again (cached, so quick), which also moves the
+# prepare_kiosk_image (main, and --step download): keep the running image as
+# :previous while the channel tag still names it, then pull, so the compose
+# template and the other companion files can come out of the new image.
+# Starts nothing. start_kiosk in the same run doesn't pull again; setup.sh's
+# start step (another run) does (cached, so quick), which also moves the
 # channel tag back to the new image on a retry after a rollback.
 prepare_kiosk_image() {
   keep_running_image "$(image_ref)"
   info "Downloading the kiosk image"
   pull_image
+  IMAGE_PULLED=1
 }
 
 # ── Login items ───────────────────────────────────────────────────────
@@ -1790,9 +1908,11 @@ install_login_items_linux() {
   info "Esc then the PIN csg closes the kiosk; Start Kiosk on the desktop opens it again."
 }
 
-# install_login_items: copy update.sh/launch.sh/hostnet.sh (and on Linux kiosk_session.py) in, then schedule them.
+# install_login_items: copy update.sh/launch.sh/hostnet.sh (and on Linux
+# kiosk_session.py) in, then schedule them. setup.sh and install.sh come in
+# too: the Set up kiosk runner runs that setup.sh, which uses that install.sh.
 install_login_items() {
-  local f files='update.sh launch.sh hostnet.sh'
+  local f files='update.sh launch.sh hostnet.sh setup.sh install.sh'
   [ "$OS" = Darwin ] || files="$files $SESSION_PY"
   for f in $files; do
     fetch_companion "$f" "$KIOSK_DIR/$f"
@@ -1961,7 +2081,7 @@ uninstall() {
     stop_kiosk_for_uninstall
   fi
   for f in docker-compose.yml config.env update.sh launch.sh hostnet.sh "$SESSION_PY" "$SETUP_RUNNER" \
-           install-state.json update-state.json; do
+           setup.sh install.sh install-state.json update-state.json; do
     rm -f "${KIOSK_DIR:?}/$f"
   done
   rm -rf "${KIOSK_DIR:?}/setup-snapshot"
@@ -2113,27 +2233,28 @@ check_rows() {
   return 0
 }
 
-# render_setup_runner FILE: the Set up kiosk icon's script. It downloads the
-# newest setup.sh (from the installer ref this install came from) every time.
+# sq TEXT: TEXT single-quoted for a shell script.
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# render_setup_runner FILE: the Set up kiosk icon's script. It runs setup.sh
+# from the install folder (the copy from the kiosk image, which the nightly
+# update keeps current) and downloads nothing. setup.sh gets this install's
+# installer ref, so a pinned ref stays pinned.
 render_setup_runner() {
-  local ref url
+  local ref
   ref=$(safe_ref "${KIOSK_INSTALLER_REF:-main}")
-  url="https://raw.githubusercontent.com/encondata/BaseCampV3/$ref/kiosk_laptop/installer/setup.sh"
   cat >"$1" <<EOF
 #!/usr/bin/env bash
-# Set up kiosk (desktop launcher): runs the newest setup.sh, downloaded fresh
-# each time. setup.sh gets the same ref, so it fetches install.sh from it too.
-url='$url'
-tmp=\$(mktemp "\${TMPDIR:-/tmp}/kiosk-setup.XXXXXX") || exit 1
+# Set up kiosk (desktop launcher): runs setup.sh from the install folder.
+setup=$(sq "$KIOSK_DIR/setup.sh")
 rc=0
-if wget -qO "\$tmp" "\$url" 2>/dev/null || curl -fsSL "\$url" -o "\$tmp" 2>/dev/null; then
-  KIOSK_INSTALLER_REF='$ref' bash "\$tmp" "\$@" || rc=\$?
+if [ -f "\$setup" ]; then
+  KIOSK_INSTALLER_REF='$ref' bash "\$setup" "\$@" || rc=\$?
 else
-  echo "Couldn't download the kiosk setup from \$url. Check the network, then try again."
+  echo "The kiosk setup isn't on this laptop (\$setup is missing). Download kiosk-setup.sh from the Devices page, then run: bash ~/Downloads/kiosk-setup.sh"
   rc=1
 fi
-rm -f "\$tmp"
-if [ "\$rc" != 0 ]; then printf 'Press Enter to close this window.'; read -r _ </dev/tty; fi
+if [ "\$rc" != 0 ] && [ -t 1 ]; then printf 'Press Enter to close this window.'; read -r _ </dev/tty; fi
 exit "\$rc"
 EOF
 }
@@ -2339,9 +2460,9 @@ run_step() {
       find_browser
       create_data_dir
       write_config "$KIOSK_DIR/config.env"
-      render_compose "$KIOSK_DIR/docker-compose.yml"
       migrate_legacy_data
       prepare_kiosk_image
+      render_compose "$KIOSK_DIR/docker-compose.yml"
       ;;
     start) merge_config; setup_docker_cli; start_kiosk ;;
     login-items) install_login_items ;;
@@ -2392,8 +2513,10 @@ main() {
   [ "$CHROME_INSTALLED" = 0 ] || find_browser
   create_data_dir
   write_config "$KIOSK_DIR/config.env"
-  render_compose "$KIOSK_DIR/docker-compose.yml"
   migrate_legacy_data
+  # The image first: the compose template comes out of it.
+  prepare_kiosk_image
+  render_compose "$KIOSK_DIR/docker-compose.yml"
   start_kiosk
   install_login_items
   summary

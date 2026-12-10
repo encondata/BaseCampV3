@@ -969,3 +969,165 @@ def test_the_refresh_follows_the_image_a_rollback_put_back(tmp_path):
     assert (tmp_path / "ld" / "running").read_text().strip() == "sha256:old"
     assert f"/{SHA_A}/kiosk_laptop/installer/hostnet.sh" in curl and SHA_B not in curl
     assert log.index("rolled back to sha256:old") < log.index(f"Refreshing helper scripts (ref {SHA_A})")
+
+
+# ── helpers from the running kiosk container's /opt/kiosk-installer ──
+from conftest import docker_calls, image_files, installer_docker  # noqa: E402
+
+CP_CALL = "cp serversherpa-kiosk-edge-1:/opt/kiosk-installer/. -"
+REFRESHED = ("launch.sh", "kiosk_session.py", "setup.sh", "install.sh", "update.sh", "hostnet.sh")
+
+
+def _from_image(tmp_path, files, config="", body='OS=Linux; refresh_helpers; echo rc=$?', installed=None,
+                label=SHA_B):
+    """update.sh against a container whose /opt/kiosk-installer holds FILES
+    (None = no folder), no KIOSK_TEMPLATE_DIR, curl stubbed. Returns
+    (CompletedProcess, KIOSK_DIR, curl.log text)."""
+    k = tmp_path / "k"; k.mkdir()
+    for name, text in (installed if installed is not None else
+                       {n: f"#!/usr/bin/env bash\necho old-{n}\n" for n in ("launch.sh", "hostnet.sh", "update.sh")}).items():
+        (k / name).write_text(text); (k / name).chmod(0o755)
+    (k / "docker-compose.yml").write_text("rendered compose\n")
+    if config:
+        (k / "config.env").write_text(config)
+    extra = ('case "$*" in *"{{.Image}}"*) echo sha256:old ;; '
+             f'*Labels*) echo "{label}" ;; esac\n')
+    fake = installer_docker(tmp_path, files, extra=extra)
+    bindir = _curl_stub(tmp_path)
+    env = {**os.environ, "KIOSK_UPDATE_LIB": "1", "KIOSK_DIR": str(k), "TMPDIR": str(tmp_path),
+           "PATH": f"{bindir}:{os.environ['PATH']}"}
+    env.pop("KIOSK_TEMPLATE_DIR", None)
+    r = subprocess.run([BASH, "-c", f'source "{UPDATE_SH}"; DOCKER=("{fake}"); HOSTNET_LIMIT_S=5; {body}'],
+                       capture_output=True, text=True, env=env, timeout=30)
+    curl = (bindir / "curl.log").read_text() if (bindir / "curl.log").exists() else ""
+    return r, k, curl
+
+
+def test_helpers_come_from_the_running_container_including_update_sh(tmp_path):
+    files = image_files("img")
+    files["hostnet.sh"] = "#!/usr/bin/env bash\necho ran >> \"$(dirname \"$0\")/ran.txt\"\n"
+    r, k, curl = _from_image(tmp_path, files, body='OS=Linux; refresh_helpers; echo rc=$?')
+    assert "rc=0" in r.stdout, r.stdout + r.stderr
+    assert curl == ""                                                  # nothing downloaded
+    assert CP_CALL in docker_calls(tmp_path)
+    assert "Refreshing helper scripts from the running kiosk image (/opt/kiosk-installer)" in r.stdout
+    for name in REFRESHED:
+        assert (k / name).read_text() == files[name], name
+        assert oct((k / name).stat().st_mode & 0o777) == "0o755", name
+        assert f"{name}: refreshed" in r.stdout
+    assert (k / "ran.txt").read_text() == "ran\n"                      # the new hostnet.sh ran once
+    assert (k / "docker-compose.yml").read_text() == "rendered compose\n"   # never re-rendered here
+    assert not [p for p in k.iterdir() if p.name.startswith(".")]      # no temp files left
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("kiosk-installer")]   # extraction removed
+
+
+def test_update_sh_is_replaced_by_a_rename_not_rewritten(tmp_path):
+    k_inode_file = tmp_path / "ino"
+    body = (f'OS=Linux; ls -i "$KIOSK_DIR/update.sh" | awk \'{{print $1}}\' > "{k_inode_file}"; '
+            'refresh_helpers; echo rc=$?')
+    r, k, _ = _from_image(tmp_path, image_files("img"), body=body)
+    assert "update.sh: refreshed" in r.stdout
+    assert int(k_inode_file.read_text()) != (k / "update.sh").stat().st_ino
+
+
+def test_a_file_from_the_image_that_fails_bash_n_is_not_installed(tmp_path):
+    files = image_files("img")
+    files["update.sh"] = "#!/usr/bin/env bash\nif then fi (\n"
+    files["setup.sh"] = "#!/usr/bin/env bash\ncase x in\n"
+    r, k, _ = _from_image(tmp_path, files)
+    assert "rc=0" in r.stdout
+    assert (k / "update.sh").read_text() == "#!/usr/bin/env bash\necho old-update.sh\n"
+    assert not (k / "setup.sh").exists()
+    assert "update.sh: failed (syntax error)" in r.stdout and "setup.sh: failed (syntax error)" in r.stdout
+    assert (k / "launch.sh").read_text() == files["launch.sh"]       # the others still come in
+
+
+def test_a_session_py_from_the_image_that_doesnt_compile_is_not_installed(tmp_path):
+    files = image_files("img")
+    files["kiosk_session.py"] = "#!/usr/bin/env python3\ndef broken(:\n"
+    r, k, _ = _from_image(tmp_path, files)
+    assert "kiosk_session.py: failed (syntax error)" in r.stdout and not (k / "kiosk_session.py").exists()
+    assert not [p for p in tmp_path.rglob("*.pyc")]                    # the compile check leaves nothing
+
+
+def test_a_compose_file_without_the_image_placeholder_is_ignored(tmp_path):
+    files = image_files("img")
+    files["docker-compose.yml"] = "services: {}\n"
+    r, k, curl = _from_image(tmp_path, files)
+    assert "rc=0" in r.stdout and curl == ""
+    assert "docker-compose.yml" in r.stdout and "ignored" in r.stdout
+    assert (k / "docker-compose.yml").read_text() == "rendered compose\n"
+    assert (k / "update.sh").read_text() == files["update.sh"]
+
+
+def test_session_py_from_the_image_is_skipped_on_macos(tmp_path):
+    r, k, _ = _from_image(tmp_path, image_files("img"), body='OS=Darwin; refresh_helpers; echo rc=$?')
+    assert "rc=0" in r.stdout and not (k / "kiosk_session.py").exists()
+
+
+def test_without_the_folder_the_revision_label_github_refresh_runs(tmp_path):
+    r, k, curl = _from_image(tmp_path, None)
+    assert "rc=0" in r.stdout
+    assert CP_CALL in docker_calls(tmp_path)
+    assert f"Refreshing helper scripts (ref {SHA_B})" in r.stdout
+    assert f"/BaseCampV3/{SHA_B}/kiosk_laptop/installer/hostnet.sh" in curl
+    assert "update.sh" not in curl and "setup.sh" not in curl and "install.sh" not in curl
+    assert (k / "update.sh").read_text() == "#!/usr/bin/env bash\necho old-update.sh\n"
+
+
+def test_an_incomplete_folder_falls_back_to_github(tmp_path):
+    files = image_files("img"); del files["install.sh"]
+    r, k, curl = _from_image(tmp_path, files)
+    assert f"Refreshing helper scripts (ref {SHA_B})" in r.stdout and "/hostnet.sh" in curl
+    assert (k / "update.sh").read_text() == "#!/usr/bin/env bash\necho old-update.sh\n"
+
+
+@pytest.mark.parametrize("pinned", ["feature-x", "release/1.2"])
+def test_a_pinned_ref_uses_github_not_the_image(tmp_path, pinned):
+    r, k, curl = _from_image(tmp_path, image_files("img"), config=f"KIOSK_INSTALLER_REF={pinned}\n")
+    assert "rc=0" in r.stdout
+    assert CP_CALL not in docker_calls(tmp_path)
+    assert f"/BaseCampV3/{pinned}/kiosk_laptop/installer/hostnet.sh" in curl
+    assert (k / "update.sh").read_text() == "#!/usr/bin/env bash\necho old-update.sh\n"
+
+
+@pytest.mark.parametrize("config", ["", "KIOSK_INSTALLER_REF=\n", "KIOSK_INSTALLER_REF=main\n"])
+def test_main_or_no_ref_uses_the_image(tmp_path, config):
+    r, _, curl = _from_image(tmp_path, image_files("img"), config=config)
+    assert CP_CALL in docker_calls(tmp_path) and curl == "" and "from the running kiosk image" in r.stdout
+
+
+def test_a_template_folder_still_wins_over_the_image(tmp_path):
+    r, k = _helpers(tmp_path, {"hostnet.sh": OLD_HOSTNET, "launch.sh": OLD_HOSTNET},
+                    {"hostnet.sh": NEW_HOSTNET, "launch.sh": NEW_HOSTNET})
+    assert "rc=0" in r.stdout and "from the running kiosk image" not in r.stdout
+    assert (k / "launch.sh").read_text() == NEW_HOSTNET
+
+
+def test_installer_scripts_are_left_when_the_folder_isnt_writable(tmp_path):
+    # macOS: the job runs as the desktop user; the folder and update.sh are root's.
+    installed = {"launch.sh": OLD_HOSTNET, "hostnet.sh": OLD_HOSTNET, "update.sh": "#!/usr/bin/env bash\n# old\n"}
+    files = image_files("img")
+    body = ('OS=Darwin; chmod 555 "$KIOSK_DIR/update.sh"; chmod 555 "$KIOSK_DIR"; '
+            'refresh_helpers; echo rc=$?; chmod 755 "$KIOSK_DIR"')
+    r, k, _ = _from_image(tmp_path, files, body=body, installed=installed)
+    assert "rc=0" in r.stdout
+    assert (k / "launch.sh").read_text() == files["launch.sh"]       # in place, as before
+    assert (k / "update.sh").read_text() == "#!/usr/bin/env bash\n# old\n"
+    assert "setup.sh, install.sh and update.sh: left as they are" in r.stdout
+    assert "can't update update.sh" not in r.stdout
+
+
+def test_the_image_refresh_runs_after_the_image_step(tmp_path):
+    k = tmp_path / "k"; k.mkdir()
+    for n in ("launch.sh", "hostnet.sh", "update.sh"):
+        (k / n).write_text(OLD_HOSTNET)
+    fake = installer_docker(tmp_path, image_files("img"))
+    st = tmp_path / "status.json"; st.write_text('{"outbox": {"queued": 2, "sending": 0}}')
+    env = {**os.environ, "KIOSK_UPDATE_LIB": "1", "KIOSK_DIR": str(k), "TMPDIR": str(tmp_path)}
+    env.pop("KIOSK_TEMPLATE_DIR", None)
+    r = subprocess.run([BASH, "-c", f'source "{UPDATE_SH}"; DOCKER=("{fake}"); status_json() {{ cat "{st}"; }}; '
+                        f'main; echo rc=$?'], capture_output=True, text=True, env=env)
+    log = (k / "update.log").read_text()
+    assert "rc=0" in r.stdout
+    assert log.index("skipped") < log.index("from the running kiosk image") < log.index("update.sh: refreshed")
