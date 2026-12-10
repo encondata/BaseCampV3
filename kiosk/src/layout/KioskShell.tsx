@@ -7,7 +7,7 @@
  * shows only the logo, mode chip, and kiosk name.
  */
 
-import { Fragment, useEffect, type ReactNode } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { registrationLabel } from '@portal/lib/devices';
@@ -17,6 +17,7 @@ import { useKioskAuth } from '../auth/KioskAuthContext';
 import LabelRegenScreen from '../components/LabelRegenScreen';
 import OffMoveAlarm from '../components/OffMoveAlarm';
 import ScanFlash from '../components/ScanFlash';
+import ScanTypeDialog, { ScanTypePickerOpenContext } from '../components/ScanTypeDialog';
 import SystemTray from '../components/lockdown/SystemTray';
 import type { RegistrationState } from '../lib/api';
 import { kioskVersion } from '../lib/config';
@@ -47,6 +48,8 @@ interface FootItem {
   status?: 'good' | 'bad';
   title?: string;
   className?: string;
+  /** Set: the item renders as a button (the web Scanning page's Scan type). */
+  onClick?: () => void;
 }
 
 /** Hover detail for the footer's one-word status and the top bar's
@@ -79,6 +82,7 @@ export default function KioskShell({ children }: { children: ReactNode }) {
   const webPrinter = useWebLabelSettings();
   const webPrintsLabels = useWebLabelPrinting();
   const laptop = isLaptop();
+  const [pickerOpen, setPickerOpen] = useState(false);
   // A laptop off Prod names its environment in the footer (none on Prod
   // or on the plain web kiosk, whose address already names it).
   const envBadge = environmentBadge(useEdgeEnvironment());
@@ -131,10 +135,14 @@ export default function KioskShell({ children }: { children: ReactNode }) {
   const moveName = kioskSetup?.initiativeName ?? kioskMove?.name;
   if (moveName) footItems.push({ label: 'Move', value: moveName });
   if (kioskSetup) {
-    footItems.push(
-      { label: 'Site', value: kioskSetup.siteName },
-      { label: 'Scan', value: kioskSetup.scanLabel },
-    );
+    footItems.push({ label: 'Site', value: kioskSetup.siteName });
+    if (kioskSetup.scanStatus) {
+      // The web Scanning page's Scan item opens the Scan type dialog.
+      const pickable = !laptop && location.pathname === '/scan';
+      footItems.push(pickable
+        ? { label: 'Scan', value: `${kioskSetup.scanLabel} \u25BE`, onClick: () => setPickerOpen(true) }
+        : { label: 'Scan', value: kioskSetup.scanLabel });
+    }
   }
   footItems.push({
     label: 'Data Sync',
@@ -207,21 +215,35 @@ export default function KioskShell({ children }: { children: ReactNode }) {
           )}
         </div>
       </header>
-      <main className="kiosk-main">{children}</main>
+      <main className="kiosk-main">
+        <ScanTypePickerOpenContext.Provider value={pickerOpen}>{children}</ScanTypePickerOpenContext.Provider>
+      </main>
       <footer className="kiosk-foot">
         {envBadge && <span className="chip c-amber"><span className="dot" />{envBadge}</span>}
         {footItems.map((item, i) => (
           <Fragment key={item.label}>
             {i > 0 && <span className="kiosk-foot-sep" aria-hidden="true">·</span>}
-            <span
-              className={`kiosk-foot-item${item.status ? ` is-status is-${item.status}` : ''}`
-                + `${item.className ? ` ${item.className}` : ''}`}
-              title={item.title}
-            >
-              {item.status
-                ? <b>{item.label}</b>
-                : <><b>{item.label}</b><span>{item.value}</span></>}
-            </span>
+            {item.onClick ? (
+              <button
+                type="button"
+                className={`kiosk-foot-item kiosk-foot-btn${item.className ? ` ${item.className}` : ''}`}
+                title={item.title}
+                aria-haspopup="dialog"
+                onClick={item.onClick}
+              >
+                <b>{item.label}</b><span>{item.value}</span>
+              </button>
+            ) : (
+              <span
+                className={`kiosk-foot-item${item.status ? ` is-status is-${item.status}` : ''}`
+                  + `${item.className ? ` ${item.className}` : ''}`}
+                title={item.title}
+              >
+                {item.status
+                  ? <b>{item.label}</b>
+                  : <><b>{item.label}</b><span>{item.value}</span></>}
+              </span>
+            )}
           </Fragment>
         ))}
         {devMode && (
@@ -236,6 +258,7 @@ export default function KioskShell({ children }: { children: ReactNode }) {
       {/* One overlay for the whole kiosk: scan feedback fires from the
           Scanning page but has to paint over the shell, not inside it. */}
       <ScanFlash />
+      {pickerOpen && <ScanTypeDialog onClose={() => setPickerOpen(false)} />}
       {/* The Asset Not Part Of Move takeover, over every page of an RFID
           Station or Dock laptop. Only while signed in: every alarm route
           needs an edge session, so a signed-out page would only poll 401s. */}

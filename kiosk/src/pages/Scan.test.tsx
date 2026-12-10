@@ -39,6 +39,7 @@ import { clearFlash, readFlash } from '../lib/flash';
 import { closeDb, replaceAll } from '../lib/localDb';
 import { writeKioskSetup } from '../lib/kioskSetup';
 import { resetOutboxForTest, stopSender } from '../lib/outbox';
+import { ScanTypePickerOpenContext } from '../components/ScanTypeDialog';
 import Scan from './Scan';
 
 const ASSETS = [
@@ -318,4 +319,36 @@ it('plays the good sound on a match and the not-found sound on a miss', async ()
   await userEvent.type(input, 'nope123{Enter}');
   expect(sound.playScanSound).toHaveBeenLastCalledWith('not_found');
   expect(sound.playScanSound).toHaveBeenCalledTimes(2);
+});
+
+it('focus returns to the scan box when the Scan type dialog closes', async () => {
+  await replaceAll('assets', ASSETS);
+  const tree = (open: boolean) => (
+    <MemoryRouter>
+      <ScanTypePickerOpenContext.Provider value={open}>
+        <Scan />
+        <button>Elsewhere</button>
+      </ScanTypePickerOpenContext.Provider>
+    </MemoryRouter>
+  );
+  const { rerender } = render(tree(false));
+  await waitFor(() =>
+    expect((screen.getByLabelText('Scan value') as HTMLInputElement).disabled).toBe(false));
+  const input = screen.getByLabelText('Scan value') as HTMLInputElement;
+
+  rerender(tree(true));
+  screen.getByRole('button', { name: 'Elsewhere' }).focus();
+  expect(document.activeElement).not.toBe(input);
+  rerender(tree(false));
+  await waitFor(() => expect(document.activeElement).toBe(input));
+});
+
+it('a scan after the scan type changes is queued with the new type', async () => {
+  const input = await renderScan();
+  writeKioskSetup({ ...SETUP, scanStatus: 'staged', scanLabel: 'Staged' });
+  await userEvent.type(input, 'SN-4242{Enter}');
+  await waitFor(() => expect(outbox.enqueueScan).toHaveBeenCalled());
+  expect(outbox.enqueueScan).toHaveBeenLastCalledWith(
+    expect.objectContaining({ scan_status: 'staged' }));
+  expect(document.querySelector('h1.page-title')?.textContent).toBe('Staged');
 });

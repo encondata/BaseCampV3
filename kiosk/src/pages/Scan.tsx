@@ -18,11 +18,12 @@
  * nothing.
  */
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 
 import { displayRfid } from '@portal/lib/format';
 
 import { hslCss, useAppearance } from '../lib/appearance';
+import { ScanTypePickerOpenContext } from '../components/ScanTypeDialog';
 import { dialogOpen } from '../lib/escapeToPin';
 import { flash } from '../lib/flash';
 import { useKioskSetup } from '../lib/kioskSetup';
@@ -122,6 +123,16 @@ export default function Scan() {
   useEffect(() => {
     if (!disabled) focusInput();
   }, [disabled]);
+
+  // Scanning's focus reclaimer already stands down while the dialog is open
+  // (dialogOpen()); this takes focus back once it closes, because the footer
+  // button that opened it leaves focus on a BUTTON the reclaimer respects.
+  const pickerOpen = useContext(ScanTypePickerOpenContext);
+  const wasPickerOpen = useRef(false);
+  useEffect(() => {
+    if (wasPickerOpen.current && !pickerOpen) focusInput();
+    wasPickerOpen.current = pickerOpen;
+  }, [pickerOpen]);
 
   // Focus is the whole interaction: a scanner types into whatever has
   // it. `focusout` fires before the new element is focused, so the check

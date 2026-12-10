@@ -72,6 +72,7 @@ import {
   type KioskSetupSelection, type RfidType, type StationType,
 } from '../lib/kioskSetup';
 import { isLaptop, platform } from '../lib/platform';
+import { hasRfid, webScanTypes } from '../lib/scanTypePicker';
 import { dismissSetupClearNotice, useSetupClearNotice } from '../lib/setupClear';
 import {
   isSetupComplete, readSetupState, useKioskSetupState, writeSetupState,
@@ -107,10 +108,6 @@ const DOCK_PORTAL_SCAN_STATUS = 'rfid_10_dock_to_truck';
 const DOCK_PORTAL_SCAN_LABEL = 'RFID 10 - Dock to Truck (Auto Container Pack)';
 /** Shown on a Dock Portal's Site step when the portal doesn't offer it. */
 const DOCK_PORTAL_SCAN_MISSING = "RFID 10 - Dock to Truck isn't available as a scan type. Turn it on in the portal, then try again.";
-
-/** A web kiosk's Scan type step leaves out Active (Jimmy, 2026-11-17),
- *  as well as every scan type with RFID in its name. */
-const WEB_HIDDEN_SCAN_STATUS = 'active';
 
 /** The steps this kiosk walks. Web mode skips the station type (RFID
  *  needs the laptop edge) and ends by asking whether it prints labels and,
@@ -199,13 +196,12 @@ export default function KioskSetup() {
   const sync = useSyncStatus();
   // An RFID station or a Dock only offers scan types with RFID in the name.
   // A web kiosk has no reader, so it offers none of those, and not Active.
-  const hasRfid = (t: { label: string }) => t.label.toLowerCase().includes('rfid');
   const scanTypes = options
     ? (isReaderStation(stationType) && laptop
       ? options.scan_types.filter(hasRfid)
       : laptop
         ? options.scan_types
-        : options.scan_types.filter((t) => !hasRfid(t) && t.key !== WEB_HIDDEN_SCAN_STATUS))
+        : webScanTypes(options.scan_types))
     : [];
   // A phone on the LAN changes the laptop's own setup, which every browser shares.
   const lanAccess = laptop && window.__KIOSK_CONFIG__?.lanAccess === true;
