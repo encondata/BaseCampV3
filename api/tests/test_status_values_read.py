@@ -162,3 +162,74 @@ async def test_asset_usage_counts_span_assets_and_initiative_assets(
     staged = next(r for r in rows
                   if r["record_type"] == "asset" and r["key"] == "staged")
     assert staged["usage_count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# surface filter — where an asset status may be picked
+# ---------------------------------------------------------------------------
+
+async def _seed_surface_rows(db):
+    from serversherpa.db.models import StatusValue
+    for key, portal in (("surf_yes", "yes"), ("surf_dev", "dev"),
+                        ("surf_no", "no")):
+        db.add(StatusValue(
+            record_type="asset", key=key, label=key, description="",
+            color="#336699", sort_order=900, is_active=True,
+            availability={"portal": portal, "kiosk_web": "yes",
+                          "kiosk_app": "yes"}))
+    await db.commit()
+
+
+def _surf_keys(resp):
+    return [r["key"] for r in resp.json() if r["key"].startswith("surf_")]
+
+
+async def test_surface_filters_for_non_developer(client, db, seeded_user):
+    await _seed_surface_rows(db)
+    hdrs = await login(client)
+    resp = await client.get("/status-values?record_type=asset&surface=portal",
+                            headers=hdrs)
+    assert resp.status_code == 200
+    assert _surf_keys(resp) == ["surf_yes"]
+
+
+async def test_surface_dev_rows_for_developer(client, db, seeded_user):
+    await _seed_surface_rows(db)
+    dev = await _make(db, client, "developer", "devsurf@test.example.com")
+    resp = await client.get("/status-values?record_type=asset&surface=portal",
+                            headers=dev)
+    assert sorted(_surf_keys(resp)) == ["surf_dev", "surf_yes"]
+
+
+async def test_no_surface_is_unchanged(client, db, seeded_user):
+    await _seed_surface_rows(db)
+    hdrs = await login(client)
+    resp = await client.get("/status-values?record_type=asset", headers=hdrs)
+    assert resp.status_code == 200
+    assert sorted(_surf_keys(resp)) == ["surf_dev", "surf_no", "surf_yes"]
+
+
+async def test_surface_on_other_record_type_is_422(client, db, seeded_user):
+    hdrs = await login(client)
+    for url in ("/status-values?record_type=site&surface=portal",
+                "/status-values?surface=portal"):
+        resp = await client.get(url, headers=hdrs)
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == "surface_not_supported"
+
+
+async def test_unknown_surface_is_422(client, db, seeded_user):
+    hdrs = await login(client)
+    resp = await client.get("/status-values?record_type=asset&surface=tv",
+                            headers=hdrs)
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "unknown_surface"
+
+
+async def test_full_listing_includes_availability(client, db, seeded_user):
+    dev = await _make(db, client, "developer", "devfull@test.example.com")
+    rows = (await client.get("/status-values", headers=dev)).json()
+    asset = [r for r in rows if r["record_type"] == "asset"]
+    assert asset and all(isinstance(r["availability"], dict) for r in asset)
+    site = [r for r in rows if r["record_type"] == "site"]
+    assert site and all(r["availability"] is None for r in site)
