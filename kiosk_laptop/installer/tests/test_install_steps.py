@@ -1015,8 +1015,8 @@ def _custom(tmp_path, owner=None, api="http://10.0.0.9:8000/", mounts="custom", 
     fake.chmod(0o755)
     def body(data_dir=custom, url=api):
         return (f'KIOSK_DIR="{inst}"; DOCKER=("{fake}"); KIOSK_DATA_DIR="{data_dir}"; '
-                f"OPT_API_URL='{url}'; clear_custom_data")
-    return inst, varlib, custom, prod, calls, body, {"KIOSK_VAR_LIB": str(varlib)}
+                f'OPT_API_URL="$API"; clear_custom_data')
+    return inst, varlib, custom, prod, calls, body, {"KIOSK_VAR_LIB": str(varlib), "API": api}
 
 
 def test_clear_custom_data_empties_another_servers_folder(sh, tmp_path):
@@ -1032,7 +1032,8 @@ def test_clear_custom_data_empties_another_servers_folder(sh, tmp_path):
 
 def test_clear_custom_data_keeps_the_same_servers_data(sh, tmp_path):
     _, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000/\n")
-    r = sh(body(url="http://10.0.0.5:8000"), env=env)
+    env["API"] = "http://10.0.0.5:8000"
+    r = sh(body(), env=env)
     assert (custom / "identity.json").exists() and not calls.exists()
     assert f"The kiosk data in {custom} is already for http://10.0.0.5:8000." in r.stdout
 
@@ -1041,7 +1042,7 @@ def test_clear_custom_data_without_an_owner_clears_and_claims(sh, tmp_path):
     inst, _, custom, _, calls, body, env = _custom(tmp_path, owner=None, mounts="prod", files=("edge.db",))
     r = sh(body(), env=env)
     assert os.listdir(custom) == [] and (inst / "custom-data-api").read_text() == "http://10.0.0.9:8000\n"
-    assert not calls.exists() or " stop" not in calls.read_text()
+    assert " stop" in calls.read_text()
     assert "another server" in r.stdout
 
 
@@ -1078,8 +1079,37 @@ def test_clear_custom_data_deletes_nothing_when_the_kiosk_wont_stop(sh, tmp_path
     assert "Couldn't stop the kiosk to clear its data." in r.stderr
 
 
-@pytest.mark.parametrize("url", ["", "10.0.0.5", "http://x'y"])
-def test_clear_custom_data_needs_a_clean_api_url(sh, tmp_path, url):
+@pytest.mark.parametrize("url,msg", [
+    ("", "The clear-custom-data step needs --api-url."),
+    ("10.0.0.5", "must start with http:// or https://"),
+    ("http://x'y", "contains a newline, quote or $ character"),
+    ("http://10.0.0.5:8000 ", "The API URL can't contain spaces."),
+])
+def test_clear_custom_data_needs_a_clean_api_url(sh, tmp_path, url, msg):
     _, _, custom, _, _, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
-    r = sh(body(url=url), env=env, check=False)
+    env["API"] = url
+    r = sh(body(), env=env, check=False)
     assert r.returncode != 0 and (custom / "identity.json").exists()
+    assert msg in r.stderr
+
+
+def test_clear_custom_data_stops_the_kiosk_whatever_the_compose_file_mounts(sh, tmp_path):
+    inst, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    (inst / "docker-compose.yml").write_text(f'volumes:\n  - "{custom}/:/data"\n')
+    sh(body(), env=env)
+    assert " stop" in calls.read_text() and os.listdir(custom) == []
+
+
+def test_clear_custom_data_makes_no_docker_calls_for_an_empty_or_missing_folder(sh, tmp_path):
+    _, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n", files=())
+    sh(body(), env=env)
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("owner", ["http://10.0.0.5:8000\r\n", "  http://10.0.0.5:8000  \n"])
+def test_clear_custom_data_owner_comparison_ignores_cr_and_spaces(sh, tmp_path, owner):
+    _, _, custom, _, calls, body, env = _custom(tmp_path, owner=owner)
+    env["API"] = "http://10.0.0.5:8000"
+    r = sh(body(), env=env)
+    assert (custom / "identity.json").exists() and not calls.exists()
+    assert "is already for" in r.stdout

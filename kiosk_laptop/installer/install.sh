@@ -2383,9 +2383,13 @@ move_dev_compose() {
 # OPT_API_URL (--api-url, the new address) come from the caller; no merge_config.
 #   - any folder but $CUSTOM_DATA_DIR, or a symbolic link, is refused;
 #   - the same address: nothing is touched;
-#   - otherwise stop the kiosk (only if its compose file mounts this folder),
-#     empty the folder (the folder itself stays), then write the new owner.
-# A failed stop deletes nothing and leaves the owner file as it was.
+#   - otherwise, if the folder holds anything, stop the kiosk whenever its
+#     compose file exists and docker answers, whatever that file mounts (it may
+#     name the wrong folder, or a container may still run on this one), empty
+#     the folder (the folder itself stays), then write the new owner.
+# A failed stop deletes nothing and leaves the owner file as it was. The owner
+# line is compared without a carriage return, surrounding spaces or trailing
+# slashes; an address with spaces in it is refused.
 clear_custom_data() {
   local dir="$KIOSK_DATA_DIR" api="$OPT_API_URL" marker="$KIOSK_DIR/custom-data-api"
   local file="$KIOSK_DIR/docker-compose.yml" owner='' tmp
@@ -2396,8 +2400,14 @@ clear_custom_data() {
   [ -n "$api" ] || die "The clear-custom-data step needs --api-url."
   check_url_scheme "The API URL" "$api"
   check_config_value "API URL" "$api"
+  case "$api" in
+    *[[:space:]]*) die "The API URL can't contain spaces." ;;
+  esac
   if [ -f "$marker" ]; then
     IFS= read -r owner < "$marker" || true
+    owner="${owner//$'\r'/}"
+    owner="${owner#"${owner%%[![:space:]]*}"}"
+    owner="${owner%"${owner##*[![:space:]]}"}"
     while [ "${owner%/}" != "$owner" ]; do owner="${owner%/}"; done
   fi
   if [ "$owner" = "$api" ]; then
@@ -2408,7 +2418,7 @@ clear_custom_data() {
     die "$dir is a symbolic link, so the installer won't clear it. Replace the link with a folder, then try again."
   fi
   if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
-    if [ -f "$file" ] && grep -qF "\"$dir:/data\"" "$file" && docker_answers; then
+    if [ -f "$file" ] && docker_answers; then
       compose stop >/dev/null 2>&1 \
         || die "Couldn't stop the kiosk to clear its data. Check 'systemctl status docker', then try again."
     fi
