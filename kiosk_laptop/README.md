@@ -45,9 +45,13 @@ It uses `wget` because a fresh Ubuntu has no `curl`. It asks for your password
    | Dev | Dev | `beta` (release candidates) |
    | Edge | Dev | `edge` (every build of `main`) |
    | Custom (keep current settings) | This laptop's current settings | Unchanged |
+   | Custom server | The API and portal addresses you type | The version you pick (stable, beta or edge) |
 
    A new laptop starts on Prod. Custom keeps whatever server addresses and
-   channel are already in `config.env`.
+   channel are already in `config.env`. Custom server is for a LAN or test
+   server; it asks for the API address, the portal address (filled in when
+   the API address starts with `api.`) and the app version, then checks that
+   the server answers.
 3. **Installing.** Each step shows its progress. If one fails, choose
    **Try again** (re-runs only that step), **Show details** (the end of the
    log) or **Quit**. The log is `/var/log/serversherpa-kiosk-setup.log`.
@@ -62,6 +66,13 @@ any problem:
 
 ```
 wget -qO- https://raw.githubusercontent.com/encondata/BaseCampV3/main/kiosk_laptop/installer/setup.sh | bash -s -- --env edge --yes
+```
+
+For a Custom server, add its addresses. `--portal-url` can be left out when
+the API address starts with `api.`:
+
+```
+wget -qO- https://raw.githubusercontent.com/encondata/BaseCampV3/main/kiosk_laptop/installer/setup.sh | bash -s -- --env custom --api-url http://10.10.48.20:8000 --portal-url http://10.10.48.20:5173 --yes
 ```
 
 The setup also puts a **Set up kiosk** icon on the desktop. It runs the
@@ -482,7 +493,15 @@ on the laptop, not a Docker volume. It holds:
 On Ubuntu the setup keeps production and dev data apart:
 
 - production data: `/var/lib/serversherpa-kiosk`;
-- dev data (the Dev and Edge environments): `/var/lib/serversherpa-kiosk-dev`.
+- dev data (the Dev and Edge environments): `/var/lib/serversherpa-kiosk-dev`;
+- custom server data (Custom server): `/var/lib/serversherpa-kiosk-custom`.
+
+All typed servers share it: when a laptop moves to a different custom
+address, the setup empties it first (the kiosk's identity, sign-ins and any
+unsent scans are dropped) and the laptop starts as a new kiosk on that
+server. Going back to the same address keeps it.
+`/opt/serversherpa-kiosk/custom-data-api` records which address the folder
+belongs to.
 
 Switching between server sets keeps both folders. A laptop that was already
 on the dev servers has its data moved, once, from the production folder to

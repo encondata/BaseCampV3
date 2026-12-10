@@ -1417,3 +1417,155 @@ def test_an_unknown_saved_channel_starts_custom_server_on_stable(setup, tmp_path
     assert r.stdout.splitlines()[-1].endswith(" TYPED_CHANNEL=stable")
     setup(ASK, answers=[f"0 {LAB}", f"0 {LAB_PORTAL}"])
     assert arg_after(calls_of(tmp_path, "--menu")[0], "--default-item") == "stable"
+
+
+# ── Custom server: the clear step, snapshot and restore ───────────────
+
+NEW_PORTAL = "http://10.0.0.9:5173"
+CUSTOM_ARGS = f"--api-url {OLD} --portal-url {OLD_PORTAL} --channel stable"
+CUSTOM_TAIL = ["move-dev-data", "clear-custom-data", "download", "start", "login-items", "launcher"]
+
+# A wrapper over the fake install.sh: its clear-custom-data step writes the
+# --api-url it was given into the owner file, as the real step does, then the
+# fake logs it. When owner.fail names that address, the step fails instead.
+OWNER_ENGINE = r'''#!/usr/bin/env bash
+d="$(dirname "$0")"; step=''; api=''; prev=''
+for a in "$@"; do
+  [ "$prev" != --step ] || step=$a
+  [ "$prev" != --api-url ] || api=$a
+  prev=$a
+done
+if [ "$step" = clear-custom-data ]; then
+  if [ "$(cat "$d/owner.fail" 2>/dev/null)" = "$api" ]; then echo clear-custom-data >> "$d/engine.fail"
+  else printf '%s\n' "$api" > "$KIOSK_DIR/custom-data-api"
+  fi
+fi
+exec bash "$d/engine.sh" "$@"
+'''
+
+
+def owner_engine(tmp_path):
+    w = tmp_path / "owner-engine.sh"; w.write_text(OWNER_ENGINE); w.chmod(0o755)
+    return {"KIOSK_SETUP_ENGINE": str(w)}
+
+
+def engine_lines(tmp_path, step):
+    return [l for l in (tmp_path / "engine.log").read_text().splitlines() if l.startswith(step + "|")]
+
+
+def test_new_laptop_custom_server_runs_the_clear_step(setup, tmp_path):
+    r = setup(FLOW + 'main', answers=["0", "0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable", "1"], check=False)
+    assert r.returncode == 0, r.stderr
+    assert engine_steps(tmp_path)[-len(CUSTOM_TAIL):] == CUSTOM_TAIL
+    for step in ("clear-custom-data", "download"):
+        line, = engine_lines(tmp_path, step)
+        assert CUSTOM_ARGS in line and line.split("|")[2] == f"{tmp_path}/{CUSTOM_DIR}"
+
+
+def test_yes_mode_custom_server_run(setup, tmp_path):
+    r = setup(FLOW + f'main --env custom --api-url {OLD} --portal-url {OLD_PORTAL} --yes', check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (tmp_path / "wt.log").exists()
+    assert "Done." in r.stdout
+    assert engine_steps(tmp_path)[-len(CUSTOM_TAIL):] == CUSTOM_TAIL
+    for step in ("clear-custom-data", "download"):
+        line, = engine_lines(tmp_path, step)
+        assert CUSTOM_ARGS in line and line.split("|")[2] == f"{tmp_path}/{CUSTOM_DIR}"
+
+
+def test_custom_server_with_prods_address_uses_the_prod_folder(setup, tmp_path):
+    r = setup(FLOW + 'main --env custom --api-url https://api.serversherpa.com/ '
+                     '--portal-url https://portal.serversherpa.com --yes', check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "clear-custom-data" not in engine_steps(tmp_path)
+    download, = engine_lines(tmp_path, "download")
+    assert download.split("|")[2] == f"{tmp_path}/varlib/serversherpa-kiosk"
+
+
+def test_keep_current_settings_never_clears(setup, tmp_path):
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    r = setup(FLOW + 'main --env custom --yes', check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    steps = engine_steps(tmp_path)
+    assert "download" in steps and "clear-custom-data" not in steps
+
+
+def test_quit_after_a_failed_custom_switch_restores_the_owner(setup, tmp_path):
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    before = (tmp_path / "opt" / "config.env").read_text()
+    owner = tmp_path / "opt" / "custom-data-api"; owner.write_text(OLD + "\n")
+    (tmp_path / "engine.fail").write_text("start\n")
+    r = setup(FLOW + 'main', env=owner_engine(tmp_path), check=False,
+              answers=["0", "0 typed", f"0 {NEW}", f"0 {NEW_PORTAL}", "0 stable", "0", "0 quit", "0"])
+    assert r.returncode == 1
+    assert owner.read_text() == OLD + "\n"
+    assert (tmp_path / "opt" / "config.env").read_text() == before
+    assert engine_steps(tmp_path)[-4:] == ["download", "start", "clear-custom-data", "restart"]
+    switch, back = engine_lines(tmp_path, "clear-custom-data")
+    assert f"--api-url {NEW} --portal-url {NEW_PORTAL} --channel stable" in switch
+    assert back.split("|")[1:3] == [f"--step clear-custom-data --yes --api-url {OLD}", f"{tmp_path}/{CUSTOM_DIR}"]
+    restart, = engine_lines(tmp_path, "restart")
+    assert "--api-url" not in restart and restart.split("|")[2] == ""
+    assert "The setup put this laptop back on Custom" in wt_calls(tmp_path)[-1]
+
+
+def test_restore_removes_an_owner_the_snapshot_did_not_have(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    (tmp_path / "engine.fail").write_text("start\n")
+    r = setup(FLOW + 'main', env=owner_engine(tmp_path), check=False,
+              answers=["0", "0 typed", f"0 {NEW}", f"0 {NEW_PORTAL}", "0 stable", "0", "0 quit", "0"])
+    assert r.returncode == 1
+    steps = engine_steps(tmp_path)
+    assert steps.count("clear-custom-data") == 1 and steps[-1] == "restart"
+    assert not (tmp_path / "opt" / "custom-data-api").exists()
+    assert "The setup put this laptop back on Prod" in wt_calls(tmp_path)[-1]
+
+
+def test_restore_leaves_an_unchanged_owner_alone(setup, tmp_path):
+    # The owner is compared as install.sh reads it: no CR or trailing slash.
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    owner = tmp_path / "opt" / "custom-data-api"; owner.write_text(OLD + "/\r\n")
+    (tmp_path / "engine.fail").write_text("start\n")
+    r = setup(FLOW + 'main', env=owner_engine(tmp_path), check=False,
+              answers=["0", "0 typed", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable", "0 quit", "0"])
+    assert r.returncode == 1
+    steps = engine_steps(tmp_path)
+    assert steps.count("clear-custom-data") == 1 and steps[-2:] == ["start", "restart"]
+    assert owner.exists()
+
+
+def test_restore_says_so_when_the_old_owner_is_not_put_back(setup, tmp_path):
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    (tmp_path / "opt" / "custom-data-api").write_text(OLD + "\n")
+    (tmp_path / "engine.fail").write_text("start\n")
+    (tmp_path / "owner.fail").write_text(OLD)
+    r = setup(FLOW + f'main --env custom --api-url {NEW} --portal-url {NEW_PORTAL} --yes',
+              env=owner_engine(tmp_path), check=False)
+    assert r.returncode == 1
+    steps = engine_steps(tmp_path)
+    assert steps.count("clear-custom-data") == 2 and "restart" not in steps
+    assert "The setup couldn't restart the Custom kiosk. Run the setup again, or see the log." in r.stdout
+
+
+def test_snapshot_keeps_the_owner_file(setup, tmp_path):
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    snap = tmp_path / "opt" / "setup-snapshot"
+    setup('STEP_LOG_DIR=$(mktemp -d); snapshot_config')
+    assert sorted(p.name for p in snap.iterdir()) == ["config.env"]
+    (tmp_path / "opt" / "custom-data-api").write_text(OLD + "\n")
+    setup('STEP_LOG_DIR=$(mktemp -d); snapshot_config')
+    assert sorted(p.name for p in snap.iterdir()) == ["config.env", "custom-data-api"]
+    assert (snap / "custom-data-api").read_text() == OLD + "\n"
+
+
+def test_restore_leaves_the_owner_when_the_snapshot_copy_names_no_address(setup, tmp_path):
+    # A blank copy has no address to clear for, and never deletes the owner file.
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    owner = tmp_path / "opt" / "custom-data-api"; owner.write_text("\n")
+    (tmp_path / "engine.fail").write_text("start\n")
+    r = setup(FLOW + f'main --env custom --api-url {NEW} --portal-url {NEW_PORTAL} --yes',
+              env=owner_engine(tmp_path), check=False)
+    assert r.returncode == 1
+    steps = engine_steps(tmp_path)
+    assert steps.count("clear-custom-data") == 1 and steps[-1] == "restart"
+    assert owner.read_text() == NEW + "\n"

@@ -285,13 +285,14 @@ current_data_dir() {
   printf '%s' "${d:-$PROD_DATA_DIR}"
 }
 
-# custom_owner: the API address the custom folder's data belongs to (the
-# owner file's first line without carriage returns, surrounding spaces or
-# trailing slashes, as install.sh reads it), or nothing.
+# custom_owner [FILE]: the API address the custom folder's data belongs to
+# (the owner file's first line without carriage returns, surrounding spaces or
+# trailing slashes, as install.sh reads it), or nothing. FILE defaults to the
+# owner file (the snapshot's copy is read the same way).
 custom_owner() {
-  local owner=''
-  [ -f "$CUSTOM_OWNER_FILE" ] || return 0
-  { IFS= read -r owner <"$CUSTOM_OWNER_FILE"; } 2>/dev/null || true
+  local owner='' file="${1:-$CUSTOM_OWNER_FILE}"
+  [ -f "$file" ] || return 0
+  { IFS= read -r owner <"$file"; } 2>/dev/null || true
   owner="${owner//$'\r'/}"
   owner="${owner#"${owner%%[![:space:]]*}"}"
   owner="${owner%"${owner##*[![:space:]]}"}"
@@ -1102,9 +1103,10 @@ step_needed() {
   esac
 }
 
-# snapshot_config: copy config.env and docker-compose.yml aside once per run,
-# before the first download (a retry must not snapshot a half-written switch).
-# The marker is a file: steps run in a background subshell.
+# snapshot_config: copy config.env, docker-compose.yml and the Custom server
+# owner file aside once per run, before the first download (a retry must not
+# snapshot a half-written switch). The marker is a file: steps run in a
+# background subshell.
 snapshot_config() {
   local snap="$KIOSK_DIR/setup-snapshot"
   [ ! -e "$STEP_LOG_DIR/snapshot.taken" ] || return 0
@@ -1115,19 +1117,47 @@ snapshot_config() {
     if [ -f "$KIOSK_DIR/docker-compose.yml" ]; then
       as_root cp -p "$KIOSK_DIR/docker-compose.yml" "$snap/docker-compose.yml" || return 1
     fi
+    if [ -f "$CUSTOM_OWNER_FILE" ]; then
+      as_root cp -p "$CUSTOM_OWNER_FILE" "$snap/custom-data-api" || return 1
+    fi
   fi
   touch "$STEP_LOG_DIR/snapshot.taken"
 }
 
 # restore_config: put the snapshot back and restart that kiosk as it was.
+# The owner file is never copied back: once this run cleared the custom
+# folder for a new address, the new server may have written files there. So
+# when the owner changed, clear-custom-data runs again for the snapshot's
+# address (it empties the folder and writes that owner). With no owner in the
+# snapshot, the owner file goes: a folder that holds data with no owner is
+# cleared on the next Custom server run.
 restore_config() {
-  local snap="$KIOSK_DIR/setup-snapshot"
+  local snap="$KIOSK_DIR/setup-snapshot" old
   ENGINE_ARGS=(); ENGINE_DATA_DIR=''
   as_root cp -p "$snap/config.env" "$KIOSK_DIR/config.env" || return 1
   if [ -f "$snap/docker-compose.yml" ]; then
     as_root cp -p "$snap/docker-compose.yml" "$KIOSK_DIR/docker-compose.yml" || return 1
   fi
+  if [ ! -f "$snap/custom-data-api" ]; then
+    as_root rm -f "$CUSTOM_OWNER_FILE" || return 1
+  else
+    # A copy that reads empty names no address to clear for: left alone.
+    old=$(custom_owner "$snap/custom-data-api")
+    if [ -n "$old" ] && [ "$(custom_owner)" != "$old" ]; then
+      ENGINE_ARGS=(--api-url "$old"); ENGINE_DATA_DIR=$CUSTOM_DATA_DIR
+      run_engine clear-custom-data "$SETUP_STEP_LOG" || return 1
+      ENGINE_ARGS=(); ENGINE_DATA_DIR=''
+    fi
+  fi
   run_engine restart "$SETUP_STEP_LOG"
+}
+
+# clear_custom_step LOG: install.sh's clear-custom-data, which empties the
+# custom folder when it holds another address's data, only when this run uses
+# that folder (a Custom server on a LAN or test address); else nothing.
+clear_custom_step() {
+  [ "$ENGINE_DATA_DIR" = "$CUSTOM_DATA_DIR" ] || return 0
+  engine_step clear-custom-data "$1"
 }
 
 # run_setup_step IDX LOG: the install.sh steps behind progress step IDX. The
@@ -1135,7 +1165,8 @@ restore_config() {
 # steps run in a background subshell).
 run_setup_step() {
   case "${STEP_IDS[$1]}" in
-    download) engine_step move-dev-data "$2" && snapshot_config && engine_step download "$2" ;;
+    download) engine_step move-dev-data "$2" && snapshot_config && clear_custom_step "$2" \
+                && engine_step download "$2" ;;
     finish) engine_step login-items "$2" && engine_step launcher "$2" ;;
     *) engine_step "${STEP_IDS[$1]}" "$2" ;;
   esac
