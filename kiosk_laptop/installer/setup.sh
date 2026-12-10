@@ -322,22 +322,28 @@ dir_kiosk() {
     *) printf 'a separate kiosk for %s' "$(trim_slashes "$TYPED_API")" ;;
   esac
 }
-# The prod or dev folder of a laptop on another server (a LAN laptop set up
-# by hand) holds that server's data, named by its address; with no address to
-# name, it is the laptop's current kiosk data.
 dir_data() {
   local name
   case "$1" in
-    "$PROD_DATA_DIR"|"$DEV_DATA_DIR")
-      if [ "$(url_server_set "$SAVED_API")" != other ]; then
-        if [ "$1" = "$PROD_DATA_DIR" ]; then printf 'Its production kiosk data'; else printf 'Its dev kiosk data'; fi
-        return 0
-      fi
-      name=$(trim_slashes "$SAVED_API") ;;
+    "$PROD_DATA_DIR") printf 'Its production kiosk data' ;;
+    "$DEV_DATA_DIR") printf 'Its dev kiosk data' ;;
     *) name=$(custom_owner)
-       [ -n "$name" ] || name=$(trim_slashes "$SAVED_API") ;;
+       [ -n "$name" ] || name=$(trim_slashes "$SAVED_API")
+       if [ -n "$name" ]; then printf 'Its kiosk data for %s' "$name"; else printf 'Its current kiosk data'; fi ;;
   esac
-  if [ -n "$name" ]; then printf 'Its kiosk data for %s' "$name"; else printf 'Its current kiosk data'; fi
+}
+
+# lan_data DIR: when DIR is the prod or dev folder of a laptop on another
+# server (a LAN laptop set up by hand), that data named for the switch note;
+# else 1. No picker choice leads back to it once the laptop leaves: typing
+# that address again uses the custom folder, and Prod or Dev would take it
+# over.
+lan_data() {
+  local name
+  case "$1" in "$PROD_DATA_DIR"|"$DEV_DATA_DIR") ;; *) return 1 ;; esac
+  [ "$(url_server_set "$SAVED_API")" = other ] || return 1
+  name=$(trim_slashes "$SAVED_API")
+  if [ -n "$name" ]; then printf 'The kiosk data for %s' "$name"; else printf "This laptop's current kiosk data"; fi
 }
 
 # server_set_note FROM TO: what the switch does to the kiosk data, when it
@@ -346,21 +352,39 @@ dir_data() {
 # With no config (FROM none) nothing moves, but the custom folder can still
 # hold data kept for another address (after an uninstall).
 server_set_note() {
-  local from_dir to_dir owner typed move='' clear=''
+  local from_dir to_dir owner='' typed lan new=0 cleared=0 move='' clear=''
   [ -z "$(saved_custom_data_dir)" ] || return 0
   if [ "$2" = custom ]; then to_dir=$(current_data_dir); else to_dir=$(data_dir_for "$2"); fi
+  typed=$(trim_slashes "$TYPED_API")
+  # A Custom server on the custom folder starts a new kiosk unless the folder
+  # is already this address's, and clears data kept there for another address.
+  # A folder that is gone (an uninstall can delete it) holds nothing to clear.
+  # Keeping the current settings (custom) never clears anything.
+  if [ "$2" = typed ] && [ "$to_dir" = "$CUSTOM_DATA_DIR" ]; then
+    [ ! -d "$CUSTOM_DATA_DIR" ] || owner=$(custom_owner)
+    [ "$owner" = "$typed" ] || new=1
+    [ -z "$owner" ] || [ "$owner" = "$typed" ] || cleared=1
+  fi
   if [ "$1" != none ]; then
     from_dir=$(current_data_dir)
     if [ "$from_dir" != "$to_dir" ]; then
-      move="This laptop will use $(dir_kiosk "$to_dir"). $(dir_data "$from_dir") is kept for when you switch back."
+      move="This laptop will use $(dir_kiosk "$to_dir")."
+      if lan=$(lan_data "$from_dir"); then
+        if [ "$cleared" = 1 ]; then
+          printf '%s %s is left behind, the kiosk data kept for %s is cleared (unsent scans included in both), and this laptop starts as a new kiosk on %s.' \
+            "$move" "$lan" "$owner" "$typed"
+        elif [ "$new" = 1 ]; then
+          printf '%s %s is left behind, unsent scans included, and this laptop starts as a new kiosk on %s.' "$move" "$lan" "$typed"
+        else
+          printf '%s %s is left behind, unsent scans included.' "$move" "$lan"
+        fi
+        return 0
+      fi
+      move="$move $(dir_data "$from_dir") is kept for when you switch back."
     fi
   fi
-  # Keeping the current settings (custom) never clears anything.
-  if [ "$2" = typed ] && [ "$to_dir" = "$CUSTOM_DATA_DIR" ]; then
-    owner=$(custom_owner); typed=$(trim_slashes "$TYPED_API")
-    if [ -n "$owner" ] && [ "$owner" != "$typed" ]; then
-      clear="The kiosk data kept for $owner is cleared, unsent scans included, and this laptop starts as a new kiosk on $typed."
-    fi
+  if [ "$cleared" = 1 ]; then
+    clear="The kiosk data kept for $owner is cleared, unsent scans included, and this laptop starts as a new kiosk on $typed."
   fi
   printf '%s%s%s' "$move" "${move:+${clear:+ }}" "$clear"
 }
@@ -369,12 +393,15 @@ server_set_note() {
 set_engine_args() {
   if [ "$1" = custom ]; then
     ENGINE_ARGS=(); ENGINE_DATA_DIR=''
+    # Its own folder, as install.sh reads it from config.env.
+    [ "$(current_data_dir)" != "$CUSTOM_DATA_DIR" ] || ENGINE_ARGS=(--start-fresh)
     return 0
   fi
   ENGINE_ARGS=(--api-url "$(env_api "$1")" --portal-url "$(env_portal "$1")" --channel "$(env_channel "$1")")
   ENGINE_DATA_DIR=$(data_dir_for "$1")
   # The custom folder is emptied for each new address: install.sh must never
-  # refill it with a phase-1 kiosk's data (--start-fresh skips only that copy).
+  # refill it with a phase-1 kiosk's data (--start-fresh skips only that copy,
+  # so it is harmless when the folder holds data).
   [ "$ENGINE_DATA_DIR" != "$CUSTOM_DATA_DIR" ] || ENGINE_ARGS+=(--start-fresh)
 }
 
@@ -982,8 +1009,13 @@ ask_typed() {
   chan0=${TYPED_CHANNEL:-$(start_channel)}
   api=$(ask_address "Type the API address of the server, like http://10.10.48.20:8000." "$api0") || return 1
   # A changed API address (or one with no portal to go with it) suggests its
-  # own portal address.
-  if [ "$api" = "$api0" ] && [ -n "$portal0" ]; then def=$portal0; else def=$(derive_portal "$api"); fi
+  # own portal address: a custom laptop's own address its saved portal, else
+  # the api. to portal. rule.
+  if [ "$api" = "$api0" ] && [ -n "$portal0" ]; then def=$portal0
+  elif [ "${CURRENT_ENV:-none}" = custom ] && [ "$api" = "$(trim_slashes "$SAVED_API")" ] && [ -n "$SAVED_PORTAL" ]; then
+    def=$(trim_slashes "$SAVED_PORTAL")
+  else def=$(derive_portal "$api")
+  fi
   LAST_API=$api; LAST_PORTAL=$def
   portal=$(ask_address "Type the portal address of the server (where its web app opens)." "$def") || return 1
   LAST_PORTAL=$portal
@@ -1165,7 +1197,8 @@ snapshot_config() {
 # empties the folder and writes that owner; RESTORE_CLEARED names it). With
 # no owner in the snapshot, the owner file goes. Either way, a clear that
 # fails or is cut short leaves data with no owner, which the next Custom
-# server run clears.
+# server run clears. So a failed re-clear stops the restore only when the
+# laptop's own kiosk is on the custom folder; any other kiosk still restarts.
 restore_config() {
   local snap="$KIOSK_DIR/setup-snapshot" old
   ENGINE_ARGS=(); ENGINE_DATA_DIR=''
@@ -1181,9 +1214,14 @@ restore_config() {
     if [ -n "$old" ] && [ "$(custom_owner)" != "$old" ]; then
       as_root rm -f "$CUSTOM_OWNER_FILE" || return 1
       ENGINE_ARGS=(--api-url "$old"); ENGINE_DATA_DIR=$CUSTOM_DATA_DIR
-      run_engine clear-custom-data "$SETUP_STEP_LOG" || return 1
+      if run_engine clear-custom-data "$SETUP_STEP_LOG"; then
+        RESTORE_CLEARED=$old
+      else
+        [ "$(current_data_dir)" != "$CUSTOM_DATA_DIR" ] || return 1
+        printf "Couldn't clear the Custom server folder for %s. It has no owner now, so the next Custom server run clears it.\n" \
+          "$old" >>"$SETUP_STEP_LOG"
+      fi
       ENGINE_ARGS=(); ENGINE_DATA_DIR=''
-      RESTORE_CLEARED=$old
     fi
   fi
   run_engine restart "$SETUP_STEP_LOG"

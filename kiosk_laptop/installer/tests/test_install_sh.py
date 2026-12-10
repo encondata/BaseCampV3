@@ -1731,3 +1731,19 @@ def test_dockerfile_carries_the_installer_files_but_not_the_tests():
     assert "installer/tests" not in text
     # before the revision ARG, so a new commit doesn't rebuild more than it must
     assert runtime.index("/opt/kiosk-installer/") < runtime.index("ARG KIOSK_REVISION")
+
+
+@pytest.mark.parametrize("folder,purge,owner_kept", [
+    ("serversherpa-kiosk-custom", True, False),    # the custom folder is deleted: its owner goes too
+    ("serversherpa-kiosk", True, True),            # another folder: the custom folder and its owner stay
+    ("serversherpa-kiosk-custom", False, True),    # nothing deleted
+])
+def test_uninstall_purge_removes_the_owner_with_the_custom_folder(sh, tmp_path, folder, purge, owner_kept):
+    inst, varlib = tmp_path / "inst", tmp_path / "varlib"
+    data = varlib / folder
+    inst.mkdir(); data.mkdir(parents=True); (data / "identity.json").write_text("{}")
+    owner = inst / "custom-data-api"; owner.write_text("http://10.0.0.5:8000\n")
+    sh(f'DOCKER=(true); KIOSK_DIR="{inst}"; KIOSK_DATA_DIR="{data}/"; PURGE_DATA={int(purge)}; '
+       f'remove_login_items() {{ :; }}; uninstall', env={"KIOSK_CONFIRM_PURGE": "DELETE", "KIOSK_VAR_LIB": str(varlib)})
+    assert data.exists() != purge
+    assert owner.exists() == owner_kept

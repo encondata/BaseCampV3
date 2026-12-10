@@ -162,6 +162,9 @@ into the new, empty data folder, once. If the installer can't read that folder
 `\\wsl$\<distro>\home\<you>\ServerSherpaKiosk`), it stops and tells you where
 the data is: copy it into the data folder yourself and run the command again,
 or run it with `--start-fresh` (Windows: `-StartFresh`) to start without it.
+On Ubuntu, a Custom server setup that uses the custom data folder
+(`/var/lib/serversherpa-kiosk-custom`) always starts fresh: the earlier
+kiosk's data, unsent scans included, stays in `~/ServerSherpaKiosk`.
 
 Windows notes:
 

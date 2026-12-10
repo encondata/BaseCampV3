@@ -2074,7 +2074,7 @@ stop_kiosk_for_uninstall() {
 }
 
 uninstall() {
-  local f
+  local f d
   check_rm_target "The install folder (KIOSK_DIR)" "$KIOSK_DIR"
   check_rm_target "The data folder (KIOSK_DATA_DIR)" "$KIOSK_DATA_DIR"
   if [ "$PURGE_DATA" = 1 ] && [ -d "$KIOSK_DATA_DIR" ]; then
@@ -2099,6 +2099,10 @@ uninstall() {
     if [ -d "$KIOSK_DATA_DIR" ]; then
       rm -rf "${KIOSK_DATA_DIR:?}"
       info "Deleted the data folder $KIOSK_DATA_DIR."
+      # The custom folder's owner file names whose data it held: gone with it.
+      d="$KIOSK_DATA_DIR"
+      while [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+      [ "$d" != "$CUSTOM_DATA_DIR" ] || rm -f "${KIOSK_DIR:?}/custom-data-api"
     fi
   else
     info "Kept the data folder $KIOSK_DATA_DIR. It holds the kiosk's identity (its serial and key) and any scans not yet uploaded; reinstalling picks it up again. To delete it too: --uninstall --purge-data."
