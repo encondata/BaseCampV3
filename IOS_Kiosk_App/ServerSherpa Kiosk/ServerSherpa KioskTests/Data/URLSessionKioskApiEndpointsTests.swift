@@ -22,7 +22,7 @@ struct URLSessionKioskApiEndpointsTests {
         let opts = try await h.api.setupOptions()
         #expect(opts.initiatives[0].name == "Move A"); #expect(opts.initiatives[0].sourceSite?.name == "Origin")
         let optsReq = try #require(h.server.takeRequest())
-        #expect(optsReq.method == "GET"); #expect(optsReq.path == "/kiosk/setup-options")
+        #expect(optsReq.method == "GET"); #expect(optsReq.path == "/kiosk/setup-options?surface=kiosk_app")
         #expect(optsReq.header("Authorization") == "Bearer tok1")
         h.server.enqueue(.json(200, #"{"device_id":"d","initiative_id":"i1","initiative_name":"Move A","site_id":"s1","site_name":"Origin","site_role":"source","scan_status":"pre_stage","scan_status_label":"Pre-stage"}"#))
         let res = try await h.api.submitSetup(KioskSetupIn(serial: "serial", initiativeId: "i1", siteId: "s1", scanStatus: "pre_stage"))
