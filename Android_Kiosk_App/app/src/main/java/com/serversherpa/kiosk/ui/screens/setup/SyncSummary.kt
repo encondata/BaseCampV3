@@ -42,7 +42,7 @@ fun partLines(status: SyncStatus): List<PartLine> = status.parts.map { p ->
 
 private fun SyncStatus.doneCount(name: String): Int? = parts.firstOrNull { it.name == name && it.state == PartState.DONE }?.count
 
-/** "Local data: 10 assets · … · 4 label templates · 2 fonts · synced 2:14 PM". Label counts
+/** "Local data: 10 assets · … · 4 label templates · 2 fonts · synced 14:02". Label counts
  *  appear only for a part that finished: never-synced or failed ones are left out. */
 fun localDataLine(s: SyncStatus): String = buildString {
     fun n(count: Int?, one: String, many: String) = (count ?: 0).let { "$it ${if (it == 1) one else many}" }
