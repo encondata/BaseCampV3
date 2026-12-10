@@ -219,13 +219,13 @@ def test_comments_resolved_reply_quote_and_line_breaks():
     assert out.count("ss-reply") == 1
     assert "&lt;b&gt;x&lt;/b&gt;" in out
     assert "a<br>b" in out
-    assert "September 30, 2026 at 4:05 PM" in out
+    assert "September 30, 2026 at 16:05" in out
 
 
-def test_day_time_twelve_hour_clock():
-    assert day_time(datetime(2026, 9, 30, 16, 5)) == "September 30, 2026 at 4:05 PM"
-    assert day_time(datetime(2026, 9, 30, 0, 30)) == "September 30, 2026 at 12:30 AM"
-    assert day_time(datetime(2026, 9, 30, 12, 0)).endswith("12:00 PM")
+def test_day_time_24_hour_clock():
+    assert day_time(datetime(2026, 9, 30, 16, 5)) == "September 30, 2026 at 16:05"
+    assert day_time(datetime(2026, 9, 30, 0, 30)) == "September 30, 2026 at 00:30"
+    assert day_time(datetime(2026, 9, 30, 12, 0)).endswith("12:00")
 
 
 def test_a_quote_split_by_formatting_inside_a_word_stays_one_word():

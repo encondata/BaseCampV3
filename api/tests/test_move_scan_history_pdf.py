@@ -90,7 +90,7 @@ def test_render_html_contains_title_sections_and_data():
     assert "End of Report" in html
     # the zone is named once up front and tagged on the generated stamp
     assert "Time Zone: America/New_York (EDT, UTC-04:00)" in html
-    assert "04:00:00 AM EDT" in html
+    assert "04:00:00 EDT" in html
     assert "Timestamp (EDT)" in html
 
 
@@ -153,11 +153,11 @@ def test_render_html_detail_rows_sort_chronologically_not_by_formatted_string():
         source_name=None, destination_name=None,
         assets=[AssetRow(500, "SN-500", "Asset Z")], statuses=[],
         scan_progress={500: [
-            # 1/1/2026 19:00 UTC -> 1/1/2026 02:00 PM ET (latest)
+            # 1/1/2026 19:00 UTC -> 1/1/2026 14:00 ET (latest)
             ScanHit("complete", "Complete", datetime(2026, 1, 1, 19, 0, tzinfo=UTC)),
-            # 12/31/2025 08:00 UTC -> 12/31/2025 03:00 AM ET (earliest)
+            # 12/31/2025 08:00 UTC -> 12/31/2025 03:00 ET (earliest)
             ScanHit("pre_stage", "Pre-Stage", datetime(2025, 12, 31, 8, 0, tzinfo=UTC)),
-            # 1/1/2026 08:00 UTC -> 1/1/2026 03:00 AM ET (middle)
+            # 1/1/2026 08:00 UTC -> 1/1/2026 03:00 ET (middle)
             ScanHit("labeled", "Labeled", datetime(2026, 1, 1, 8, 0, tzinfo=UTC)),
         ]},
         total_assets=1, scanned_assets=1, completed=0, completion_pct=0,

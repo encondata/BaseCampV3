@@ -139,9 +139,9 @@ def _move_context(initiative: Initiative | None, asset_count: int) -> dict:
     return {
         "id": str(initiative.id) if initiative.id is not None else "",
         "name": initiative.name or "",
-        "scheduled_start": start.strftime("%Y-%m-%d %I:%M %p") if start else "",
+        "scheduled_start": start.strftime("%Y-%m-%d %H:%M") if start else "",
         "scheduled_start_date": start.strftime("%Y-%m-%d") if start else "",
-        "scheduled_start_time": start.strftime("%I:%M %p") if start else "",
+        "scheduled_start_time": start.strftime("%H:%M") if start else "",
         "asset_count": asset_count,
         # moves_survey_data doesn't exist yet in V3 either — reserved,
         # same as V2's `move.survey.*` (see the annotation guide).

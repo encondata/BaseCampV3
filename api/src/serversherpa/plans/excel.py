@@ -141,9 +141,9 @@ ICON_COLUMNS = frozenset({"indicators"})   # the sheet's, skipped by the export
 DATE_COLUMNS = frozenset({"start", "finish", "deadline", "constraint_date", "actual_start",
                           "actual_finish", "baseline_start", "baseline_finish", "created",
                           "updated"})
-# the sheet's own date text: `Mon 11/2/26`, `Mon 11/2/26 8:00 AM` (Show times)
+# the sheet's own date text: `Mon 11/2/26`, `Mon 11/2/26 08:00` (Show times)
 DATE_FORMAT = "ddd m/d/yy"
-DATETIME_FORMAT = "ddd m/d/yy h:mm AM/PM"
+DATETIME_FORMAT = "ddd m/d/yy hh:mm"
 PERCENT_FORMAT = "0%"
 MAX_CELL_TEXT = 32_767                     # the most characters an Excel cell holds
 MODE_LABELS = {"auto": "Auto Scheduled", "manual": "Manually Scheduled"}

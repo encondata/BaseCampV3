@@ -113,7 +113,7 @@ async def test_file_preview_then_json_commit_adds_pending_import_entries(
     [entry] = await imported(db)
     assert [(r["row"], r["action"], r["entry_id"]) for r in out["rows"]] == [
         (2, "created", str(entry.id)), (3, "skipped", None)]
-    assert out["rows"][0]["detail"] == "Jun 1, 7:00 AM – 3:30 PM EDT"
+    assert out["rows"][0]["detail"] == "Jun 1, 07:00 – 15:30 EDT"
     assert (entry.person_id, entry.status, entry.source) == (ana.id, "pending", "import")
     assert (entry.break_minutes, entry.notes, entry.adjusted) == (30, "first day", False)
     assert entry.created_by == admin.id
@@ -160,7 +160,7 @@ async def test_commit_rechecks_overlaps_and_refuses_the_run(client, db, seeded_u
     assert detail["code"] == "rows_invalid"
     assert [r["row"] for r in detail["rows"]] == [2]
     assert detail["rows"][0]["errors"] == [
-        "Overlaps Ana Lopez's existing entry on Jun 2, 8:00 AM – 10:00 AM EDT."]
+        "Overlaps Ana Lopez's existing entry on Jun 2, 08:00 – 10:00 EDT."]
     assert await imported(db) == []
     assert list(await db.scalars(select(AuditLog).where(
         AuditLog.entity_type == "time_entry"))) == []

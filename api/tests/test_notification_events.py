@@ -192,13 +192,13 @@ def test_thing_and_item_json():
 
 
 @pytest.mark.parametrize("at,expected", [
-    (datetime(2026, 11, 2, 20, 4, tzinfo=UTC), "Nov 2, 3:04 PM EST"),
-    (datetime(2026, 7, 4, 15, 30, tzinfo=UTC), "Jul 4, 11:30 AM EDT"),       # summer time
-    (datetime(2026, 11, 2, 5, 0, tzinfo=UTC), "Nov 2, 12:00 AM EST"),        # midnight
-    (datetime(2026, 11, 2, 17, 5, tzinfo=UTC), "Nov 2, 12:05 PM EST"),       # just after noon
-    (datetime(2026, 11, 3, 4, 59, tzinfo=UTC), "Nov 2, 11:59 PM EST"),       # the local day
+    (datetime(2026, 11, 2, 20, 4, tzinfo=UTC), "Nov 2, 15:04 EST"),
+    (datetime(2026, 7, 4, 15, 30, tzinfo=UTC), "Jul 4, 11:30 EDT"),       # summer time
+    (datetime(2026, 11, 2, 5, 0, tzinfo=UTC), "Nov 2, 00:00 EST"),        # midnight
+    (datetime(2026, 11, 2, 17, 5, tzinfo=UTC), "Nov 2, 12:05 EST"),       # just after noon
+    (datetime(2026, 11, 3, 4, 59, tzinfo=UTC), "Nov 2, 23:59 EST"),       # the local day
     (datetime(2026, 11, 2, 12, 0, tzinfo=ZoneInfo("America/Los_Angeles")),   # any aware time
-     "Nov 2, 3:00 PM EST"),
+     "Nov 2, 15:00 EST"),
 ])
 def test_event_time_is_read_in_the_reference_zone(at, expected):
     assert event_time(at) == expected
@@ -417,7 +417,7 @@ async def test_macropoint_apply_announces_each_change(client, db, seeded_user):
     # each carries the time of the message that moved the truck, not the time of the apply
     assert (first.item["line"], second.item["line"]) == (
         event_time(departed.recorded_at), event_time(arrived.recorded_at))
-    assert first.item["line"] == "Oct 15, 11:11 AM EDT"
+    assert first.item["line"] == "Oct 15, 11:11 EDT"
     assert [datetime.fromisoformat(e.item["at"]) for e in (first, second)] == [
         departed.recorded_at, arrived.recorded_at]
     for event in (first, second):

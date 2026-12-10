@@ -220,7 +220,7 @@ async def test_device_watch_hears_its_offline_notice(db):
     for person in (on_device, on_site):
         [note] = await _notifications(person)
         assert (note.kind, note.title, note.body, note.link) == (
-            OFFLINE, "Device A is offline", "RFID Station · last seen Nov 2, 3:50 PM EST",
+            OFFLINE, "Device A is offline", "RFID Station · last seen Nov 2, 15:50 EST",
             f"/hardware/kiosks/{station.id}")
         assert note.payload["via"] == ["watch"]
         assert note.payload["subjects"] == [{"type": "device", "id": str(station.id)}]

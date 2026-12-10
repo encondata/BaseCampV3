@@ -194,7 +194,7 @@ async def test_zone_is_the_site_then_the_jobs_site_then_the_default(db, seeded_u
     assert [rows[n]["action"] for n in range(1, 6)] == ["add"] * 5
     assert rows[1]["clock_in_at"] == "2026-09-24T14:00:00+00:00"
     assert rows[1]["zone"] == "America/Los_Angeles"
-    assert rows[1]["shift"] == "Sep 24, 7:00 AM – 3:30 PM PDT"
+    assert rows[1]["shift"] == "Sep 24, 07:00 – 15:30 PDT"
     assert rows[1]["minutes"] == 510
     assert rows[2]["clock_in_at"] == "2026-09-23T12:00:00+00:00"
     assert rows[2]["zone"] == "America/Chicago"
@@ -219,7 +219,7 @@ async def test_dst_fall_back_reads_the_first_occurrence(db, seeded_user):
     [row] = (await preview(db, [shift(clock_in="2026-11-01 01:30", clock_out="2026-11-01 09:00")],
                            now=datetime(2026, 11, 2, tzinfo=UTC)))["rows"]
     assert row["clock_in_at"] == "2026-11-01T05:30:00+00:00"
-    assert row["shift"] == "Nov 1, 1:30 AM EDT – 9:00 AM EST"
+    assert row["shift"] == "Nov 1, 01:30 EDT – 09:00 EST"
     assert row["minutes"] == 510
 
 
@@ -234,7 +234,7 @@ async def test_dst_fall_back_reads_the_first_occurrence(db, seeded_user):
     ({"clock_out": "2026-09-25 07:01"}, "The shift is longer than 24 hours."),
     ({"clock_in": "2026-09-25 13:00", "clock_out": "2026-09-25 18:00"},
      "Clock-in is in the future."),
-    # 7:00 AM EDT is before NOW (8:00 AM EDT); 9:00 AM EDT is after it
+    # 07:00 EDT is before NOW (08:00 EDT); 09:00 EDT is after it
     ({"clock_in": "2026-09-25 07:00", "clock_out": "2026-09-25 09:00"},
      "Clock-out is in the future."),
     ({"break_minutes": "abc"}, "The break must be a whole number of minutes, 0 or more."),
@@ -260,14 +260,14 @@ async def test_overlaps_with_existing_time(db, seeded_user):
     dee = await worker(db, "Dee", "Moss")
     ben = await worker(db, "Ben", "Ng")
     db.add_all([
-        # 6:00–8:00 AM EDT on Sep 24
+        # 06:00–08:00 EDT on Sep 24
         TimeEntry(person_id=ana.id, clock_in_at=utc(24, 10), clock_out_at=utc(24, 12),
                   status="approved"),
         TimeEntry(person_id=cy.id, clock_in_at=utc(24, 11), clock_out_at=utc(24, 19),
                   status="rejected"),
-        # still open since Sep 23, 10:00 PM EDT
+        # still open since Sep 23, 22:00 EDT
         TimeEntry(person_id=dee.id, clock_in_at=utc(24, 2), status="open"),
-        # ends at 7:00 AM EDT, exactly when the imported shift starts
+        # ends at 07:00 EDT, exactly when the imported shift starts
         TimeEntry(person_id=ben.id, clock_in_at=utc(24, 7), clock_out_at=utc(24, 11),
                   status="pending"),
     ])
@@ -276,10 +276,10 @@ async def test_overlaps_with_existing_time(db, seeded_user):
         "Ana Lopez", "Cy Park", "Dee Moss", "Ben Ng")]))
     assert rows[1]["action"] == "error"
     assert rows[1]["errors"] == [
-        "Overlaps Ana Lopez's existing entry on Sep 24, 6:00 AM – 8:00 AM EDT."]
+        "Overlaps Ana Lopez's existing entry on Sep 24, 06:00 – 08:00 EDT."]
     assert rows[2]["action"] == "add"                  # rejected time is ignored
     assert rows[3]["errors"] == [
-        "Overlaps Dee Moss's open entry that started Sep 23, 10:00 PM EDT."]
+        "Overlaps Dee Moss's open entry that started Sep 23, 22:00 EDT."]
     assert rows[4]["action"] == "add"                  # touching is not overlapping
 
 
@@ -289,9 +289,9 @@ async def test_an_open_entry_that_starts_after_the_shift_ends_does_not_overlap(
     dee = await worker(db, "Dee", "Moss")
     eve = await worker(db, "Eve", "Hart")
     db.add_all([
-        # opened at 3:30 PM EDT, exactly when the imported shift ends
+        # opened at 15:30 EDT, exactly when the imported shift ends
         TimeEntry(person_id=dee.id, clock_in_at=utc(24, 19, 30), status="open"),
-        # opened at 6:00 PM EDT, well after it
+        # opened at 18:00 EDT, well after it
         TimeEntry(person_id=eve.id, clock_in_at=utc(24, 22), status="open"),
     ])
     await db.commit()
@@ -357,7 +357,7 @@ async def test_an_exact_repeat_with_a_row_error_is_still_an_error(db, seeded_use
     assert row["action"] == "error"
     assert row["errors"] == [
         "The break must be a whole number of minutes, 0 or more.",
-        "Overlaps Ana Lopez's existing entry on Sep 24, 7:00 AM – 3:30 PM EDT."]
+        "Overlaps Ana Lopez's existing entry on Sep 24, 07:00 – 15:30 EDT."]
 
 
 async def test_no_overlap_checks_while_the_time_zone_is_unresolved(db, seeded_user):
@@ -368,7 +368,7 @@ async def test_no_overlap_checks_while_the_time_zone_is_unresolved(db, seeded_us
     await site(db, "DC Twin")
     await job(db, "Dallas Move", site_=chi)
     await job(db, "Dallas Move", site_=chi)
-    # 6:00–9:00 AM EDT on Sep 24; every Ana row below overlaps it in Eastern time
+    # 06:00–09:00 EDT on Sep 24; every Ana row below overlaps it in Eastern time
     db.add(TimeEntry(person_id=ana.id, clock_in_at=utc(24, 10), clock_out_at=utc(24, 13),
                      status="approved"))
     await db.commit()
@@ -385,14 +385,14 @@ async def test_no_overlap_checks_while_the_time_zone_is_unresolved(db, seeded_us
         assert rows[n]["issues"]                             # still needs a match
     assert rows[4]["action"] == "error"
     assert rows[4]["errors"] == [
-        "Overlaps Ana Lopez's existing entry on Sep 24, 5:00 AM – 8:00 AM CDT."]
+        "Overlaps Ana Lopez's existing entry on Sep 24, 05:00 – 08:00 CDT."]
     assert (rows[6]["action"], rows[6]["errors"]) == ("add", [])   # row 5 is not a clash yet
     # once the site is picked, the checks run
     east = await site(db, "DC East", tz="America/New_York")
     picked = by_row(await preview(db, [shift(site="Nowhere DC")],
                                   overrides={1: {"site": str(east.id)}}))
     assert picked[1]["errors"] == [
-        "Overlaps Ana Lopez's existing entry on Sep 24, 6:00 AM – 9:00 AM EDT."]
+        "Overlaps Ana Lopez's existing entry on Sep 24, 06:00 – 09:00 EDT."]
 
 
 async def test_overlaps_within_the_file(db, seeded_user):

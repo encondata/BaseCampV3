@@ -142,14 +142,13 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 
 def sheet_day(moment: datetime | None, show_times: bool = False) -> str:
-    """`Mon 11/2/26`, or `Mon 11/2/26 8:00 AM` when the plan shows times."""
+    """`Mon 11/2/26`, or `Mon 11/2/26 08:00` when the plan shows times."""
     if moment is None:
         return ""
     text = (f"{_WEEKDAYS[moment.isoweekday() % 7]} {moment.month}/{moment.day}/"
             f"{moment.year % 100:02d}")
     if show_times:
-        hour = moment.hour
-        text += f" {hour % 12 or 12}:{moment.minute:02d} {'AM' if hour < 12 else 'PM'}"
+        text += f" {moment.hour:02d}:{moment.minute:02d}"
     return text
 
 

@@ -25,10 +25,10 @@ from serversherpa.status.labels import status_labels
 
 def event_time(at: datetime) -> str:
     """A moment in the company reference zone with its abbreviation, as it reads on
-    a notification line: "Nov 2, 3:04 PM EST". `at` must be timezone-aware."""
+    a notification line, on a 24-hour clock: "Nov 2, 15:04 EST". `at` must be
+    timezone-aware."""
     local = at.astimezone(ZoneInfo(DEFAULT_TIMEZONE))
-    return (f"{local.strftime('%b')} {local.day}, {local.hour % 12 or 12}:{local.minute:02d} "
-            f"{local.strftime('%p %Z')}")
+    return f"{local.strftime('%b')} {local.day}, {local:%H:%M %Z}"
 
 
 def _title(name: str, old: str, new: str, labels: dict[str, tuple[str, str]]) -> str:

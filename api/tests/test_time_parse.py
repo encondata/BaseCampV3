@@ -74,11 +74,11 @@ def test_parse_break(text, minutes):
 def test_shift_and_clock_text():
     utc = lambda *a: datetime(*a, tzinfo=UTC)
     assert tp.shift_text(utc(2026, 9, 24, 14), utc(2026, 9, 24, 22, 30), LA) \
-        == "Sep 24, 7:00 AM – 3:30 PM PDT"
+        == "Sep 24, 07:00 – 15:30 PDT"
     assert tp.shift_text(utc(2026, 9, 25, 2), utc(2026, 9, 25, 10), NY) \
-        == "Sep 24, 10:00 PM – Sep 25, 6:00 AM EDT"
+        == "Sep 24, 22:00 – Sep 25, 06:00 EDT"
     assert tp.shift_text(utc(2026, 11, 1, 5, 30), utc(2026, 11, 1, 14), NY) \
-        == "Nov 1, 1:30 AM EDT – 9:00 AM EST"
+        == "Nov 1, 01:30 EDT – 09:00 EST"
     assert tp.shift_text(utc(2026, 9, 24, 4), utc(2026, 9, 24, 16), NY) \
-        == "Sep 24, 12:00 AM – 12:00 PM EDT"
-    assert tp.clock_text(utc(2026, 9, 24, 2), NY) == "Sep 23, 10:00 PM EDT"
+        == "Sep 24, 00:00 – 12:00 EDT"
+    assert tp.clock_text(utc(2026, 9, 24, 2), NY) == "Sep 23, 22:00 EDT"

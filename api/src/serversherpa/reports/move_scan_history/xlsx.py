@@ -18,8 +18,8 @@ from serversherpa.services.timezone import stored_day
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-_OVERVIEW_DT_FMT = "%m/%d/%Y, %I:%M:%S %p"
-_CELL_DT_FMT = "%m/%d/%Y %I:%M:%S %p"
+_OVERVIEW_DT_FMT = "%m/%d/%Y, %H:%M:%S"
+_CELL_DT_FMT = "%m/%d/%Y %H:%M:%S"
 _DATE_FMT = "%m/%d/%Y"
 
 _BOLD = Font(bold=True)

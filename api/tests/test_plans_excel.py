@@ -583,6 +583,17 @@ def test_midnight_is_a_day_alone_only_in_a_date_format():
     assert (afternoon.date_only, afternoon.start) == (set(), datetime(2026, 11, 4, 13, 0))
 
 
+def test_export_times_use_a_24_hour_clock_and_import_back_as_times():
+    """With Show times on, the export's date cells read `Mon 11/2/26 13:05`
+    (never AM/PM), and the importer still reads that format as a time: a
+    midnight cell stays midnight instead of becoming a day alone."""
+    assert excel.DATETIME_FORMAT == "ddd m/d/yy hh:mm"
+    content = _xlsx([["Name", "Start"], ["Clock", datetime(2026, 11, 4)]],
+                    formats={(2, 2): excel.DATETIME_FORMAT})
+    (clock,) = excel.parse_workbook(content).tasks
+    assert (clock.date_only, clock.start) == (set(), datetime(2026, 11, 4, 0, 0))
+
+
 async def test_manual_milestone_on_a_day_alone_stays_zero_length(client, db):
     """A manual milestone whose Start and Finish are the same day alone: its
     Finish takes its resolved Start, so it stays a zero-length milestone."""

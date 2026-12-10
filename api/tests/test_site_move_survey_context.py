@@ -187,9 +187,9 @@ def test_build_context_move_fields_from_initiative():
 
     assert ctx["move"]["id"] == str(initiative.id)
     assert ctx["move"]["name"] == "Q3 Data Center Relocation"
-    assert ctx["move"]["scheduled_start"] == "2026-07-15 08:30 AM"
+    assert ctx["move"]["scheduled_start"] == "2026-07-15 08:30"
     assert ctx["move"]["scheduled_start_date"] == "2026-07-15"
-    assert ctx["move"]["scheduled_start_time"] == "08:30 AM"
+    assert ctx["move"]["scheduled_start_time"] == "08:30"
     assert ctx["move"]["asset_count"] == 4
     assert ctx["move"]["survey"] == {}   # move.survey.* stays reserved/empty
 

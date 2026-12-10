@@ -34,7 +34,7 @@ from tests.test_notification_event_sweep import (
     _watch,
 )
 
-NOW = datetime(2026, 11, 2, 21, 0, tzinfo=UTC)         # 4:00 PM EST
+NOW = datetime(2026, 11, 2, 21, 0, tzinfo=UTC)         # 16:00 EST
 OFFLINE = "device_offline"
 QUIET = timedelta(minutes=10)                           # past every threshold
 
@@ -136,7 +136,7 @@ async def test_an_offline_station_is_announced(db):
     [event] = await _events()
     assert (event.kind, event.subject_type, event.subject_id) == (OFFLINE, "device", station.id)
     assert event.item == {
-        "title": "Device A is offline", "line": "RFID Station · last seen Nov 2, 3:50 PM EST",
+        "title": "Device A is offline", "line": "RFID Station · last seen Nov 2, 15:50 EST",
         "link": f"/hardware/kiosks/{station.id}", "initiative_id": str(initiative.id),
         "at": None, "list_link": "/hardware/kiosks"}
     # its site, then its move and the moves above it
@@ -168,7 +168,7 @@ async def test_once_per_outage(db):
     assert await _check(again) == 1
     _, second = await _events()
     assert (second.subject_id, second.item["line"]) == (
-        station.id, "RFID Station · last seen Nov 2, 4:01 PM EST")
+        station.id, "RFID Station · last seen Nov 2, 16:01 EST")
     assert await _notified_at(station) == again
 
 
@@ -195,16 +195,16 @@ async def test_boundaries_and_kinds(db):
     [event] = await _events()
     assert event.subject_id == unreachable.id
     assert (event.item["title"], event.item["line"]) == (
-        "Device C is offline", "Fixed Reader · last seen Nov 2, 4:00 PM EST")
+        "Device C is offline", "Fixed Reader · last seen Nov 2, 16:00 EST")
     assert (event.item["link"], event.item["list_link"]) == (
         f"/hardware/fixed-readers?focus={unreachable.id}", "/hardware/fixed-readers")
 
     assert await _check(NOW + timedelta(seconds=1)) == 2      # a second past 3 and 4 minutes
     by_device = {event.subject_id: event for event in await _events()}
-    assert by_device[station.id].item["line"] == "RFID Station · last seen Nov 2, 3:57 PM EST"
+    assert by_device[station.id].item["line"] == "RFID Station · last seen Nov 2, 15:57 EST"
     item = by_device[router.id].item
     assert (item["title"], item["line"]) == (
-        "Device B is offline", "Router · last seen Nov 2, 3:56 PM EST")
+        "Device B is offline", "Router · last seen Nov 2, 15:56 EST")
     assert (item["link"], item["list_link"]) == (
         f"/hardware/routers?focus={router.id}", "/hardware/routers")
 
@@ -229,7 +229,7 @@ async def test_a_router_is_named_as_on_the_routers_page(db):
     assert await _sweep() == 1
     [note] = await _notifications(person)
     assert (note.title, note.body) == (
-        "CSG Router Kit 19 is offline", "Router · last seen Nov 2, 3:50 PM EST")
+        "CSG Router Kit 19 is offline", "Router · last seen Nov 2, 15:50 EST")
 
 
 async def test_a_device_no_longer_covered_is_cleared(db):
@@ -404,8 +404,8 @@ async def test_station_and_reader_group_into_one(db):
     assert (note.kind, note.title, note.link) == (
         OFFLINE, "Device offline (2)", f"/initiatives/{initiative.id}")
     assert note.body.split("\n") == [
-        "Device A is offline · RFID Station · last seen Nov 2, 3:50 PM EST",
-        "Device B is offline · Fixed Reader · last seen Nov 2, 3:51 PM EST"]
+        "Device A is offline · RFID Station · last seen Nov 2, 15:50 EST",
+        "Device B is offline · Fixed Reader · last seen Nov 2, 15:51 EST"]
     assert note.payload["subjects"] == [_ref("device", station), _ref("device", reader)]
     assert note.payload["via"] == ["watch"]
 
