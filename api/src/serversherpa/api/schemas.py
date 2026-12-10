@@ -3943,6 +3943,8 @@ class SetupOptionsOut(BaseModel):
     scan_types: list[SetupOptionScanType]
     # every active site, for a Time Clock station's no-move Site step
     sites: list[SetupOptionSite]
+    # a returned scan type is there only because the caller is a developer
+    developer_only_included: bool = False
 
 
 class KioskReaderIn(BaseModel):

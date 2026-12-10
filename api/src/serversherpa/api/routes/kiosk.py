@@ -118,6 +118,9 @@ from serversherpa.services.kiosk_registration import (  # noqa: F401 (re-exporte
 )
 from serversherpa.services.password_policy import load_policy
 from serversherpa.services.storage import delete_object, get_object, presign_get, put_object
+from serversherpa.status.availability import (
+    includes_developer_only, is_developer, pickable_asset_statuses, surface_for_sub_type,
+)
 from serversherpa.status.labels import UNKNOWN_COLOR, status_labels
 from serversherpa.wiki.share_links import IpRateLimiter
 
@@ -728,13 +731,6 @@ async def _allowed_initiatives_with_sites(
                   Initiative.scheduled_start, natural(Initiative.name)))).all())
 
 
-async def _active_scan_types(db: AsyncSession) -> list[StatusValue]:
-    return list((await db.scalars(
-        select(StatusValue)
-        .where(StatusValue.record_type == "asset", StatusValue.is_active.is_(True))
-        .order_by(StatusValue.sort_order, natural(StatusValue.label)))).all())
-
-
 # A Label Station records one scan type only (Jimmy, 2026-10-19).
 LABEL_STATION_SCAN_STATUS = "labeled"
 
@@ -748,28 +744,44 @@ def is_station(device: Device) -> bool:
             and device.station_type in station_keys.STATION_TYPES)
 
 
-async def allowed_scan_types(db: AsyncSession, device: Device) -> list[StatusValue]:
+# The browser kiosk (device sub type "web") has no reader and no Active scan
+# type; kiosk/src/lib/scanTypePicker.ts webScanTypes applies the same rule.
+WEB_KIOSK_HIDDEN_SCAN_STATUS = "active"
+
+
+async def allowed_scan_types(
+        db: AsyncSession, device: Device, developer: bool) -> list[StatusValue]:
     """The scan types this kiosk may be set to, by Kiosk Setup's rule: the
-    active asset status values, and on an RFID or Dock Station only those whose
-    label contains "RFID" (any case); a Label Station only Labeled. None
-    without a current move."""
+    asset status values its surface offers (kiosk web for a web, laptop or pi
+    kiosk; kiosk app for an android, zebra or ios one; both for a kiosk of
+    unknown kind), with developer-only ones only when `developer`. On an RFID
+    or Dock Station only those whose label contains "RFID" (any case); a Label
+    Station only Labeled. A "web" (browser) kiosk never gets an RFID label or
+    Active. None without a current move."""
     if device.current_initiative_id is None:
         return []
-    types = await _active_scan_types(db)
+    types = await pickable_asset_statuses(
+        db, surface_for_sub_type(device.sub_type), developer)
     if device.station_type == "label":
         return [t for t in types if t.key == LABEL_STATION_SCAN_STATUS]
     if is_reader_station(device):
         types = [t for t in types if "rfid" in t.label.lower()]
+    if device.sub_type == "web":
+        types = [t for t in types if "rfid" not in t.label.lower()
+                 and t.key != WEB_KIOSK_HIDDEN_SCAN_STATUS]
     return types
 
 
 @router.get("/setup-options", response_model=SetupOptionsOut)
 async def setup_options(
     db: DbSession,
+    surface: Annotated[str | None, Query()] = None,
     actor: AuthContext = require_kiosk_data(),
 ) -> SetupOptionsOut:
     """Move initiatives that are not complete or historical (see
-    HISTORICAL_INITIATIVE_STATUSES) and active asset status values, for the
+    HISTORICAL_INITIATIVE_STATUSES) and the asset status values the kiosk
+    surface offers (`surface` kiosk_web or kiosk_app; without it only those
+    both offer; anything else is 422 `unknown_surface`), for the
     Kiosk Setup wizard's card pickers. Workers hold kiosk:view but not
     initiatives:view, so they cannot call /initiatives directly; this
     endpoint gives the kiosk only the narrow slice of that data the wizard
@@ -788,13 +800,17 @@ async def setup_options(
     for the accepted-risk writeup. One exception: a person with client group
     limits gets 403 `forbidden` here and on every kiosk route that hands
     out roster or asset data (`require_kiosk_data`), because none of them
-    apply group rules."""
+    apply group rules. `developer_only_included` is true when a returned scan
+    type is there only because the caller is a developer."""
+    if surface is not None and surface not in ("kiosk_web", "kiosk_app"):
+        raise _err(422, "unknown_surface")
     rows = await _allowed_initiatives_with_sites(db)
     if actor.session.initiative_id is not None:
         # a move-password session sees only its own move (none once that
         # move has gone inactive — the filters above still apply)
         rows = [r for r in rows if r[0].id == actor.session.initiative_id]
-    scan_types = await _active_scan_types(db)
+    developer = is_developer(actor)
+    scan_types = await pickable_asset_statuses(db, surface, developer)
     status_labels = await _initiative_status_labels(db)
     # every active site, for a Time Clock station's no-move Site step; a
     # move-password session can only set up its own move, so it gets none
@@ -816,7 +832,8 @@ async def setup_options(
             for i, origin, dest, client in rows],
         scan_types=[SetupOptionScanType(key=s.key, label=s.label, color=s.color)
                    for s in scan_types],
-        sites=[SetupOptionSite(id=s.id, name=s.name) for s in sites])
+        sites=[SetupOptionSite(id=s.id, name=s.name) for s in sites],
+        developer_only_included=includes_developer_only(scan_types, surface))
 
 
 @router.post("/setup", response_model=KioskSetupOut)
@@ -850,7 +867,7 @@ async def kiosk_setup(
                     else body.scan_status)
         scan_type = (await db.get(StatusValue, ("asset", scan_key))
                      if scan_key is not None else None)
-        # An inactive status is only left out of the pickers (_active_scan_types);
+        # An inactive status is only left out of the pickers (the pickers);
         # a kiosk that names one is still set up with it (Jimmy, 2026-11-27).
         if scan_type is None:
             raise _err(422, "bad_scan_status")
