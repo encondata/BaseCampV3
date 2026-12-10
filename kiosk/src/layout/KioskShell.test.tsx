@@ -72,6 +72,13 @@ const alarmApi = vi.hoisted(() => ({
   })),
 }));
 // The laptop's current environment (the non-Prod badge reads it).
+const pickerApi = vi.hoisted(() => ({
+  getSetupOptions: vi.fn(() => Promise.resolve({
+    initiatives: [],
+    scan_types: [{ key: 'k', label: 'Packed', color: '#2a7', platforms: ['web'] }],
+    sites: [],
+  })),
+}));
 const envApi = vi.hoisted(() => ({
   getEdgeEnvironment: vi.fn(() => Promise.resolve({
     kind: 'named', id: 'prod', name: 'Prod', domain: 'serversherpa.com',
@@ -80,7 +87,7 @@ const envApi = vi.hoisted(() => ({
   })),
 }));
 vi.mock('../lib/api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/api')>()), ...labelApi, ...alarmApi, ...envApi,
+  ...(await importOriginal<typeof import('../lib/api')>()), ...labelApi, ...alarmApi, ...envApi, ...pickerApi,
 }));
 
 import { kioskVersion } from '../lib/config';
@@ -756,4 +763,54 @@ it('a laptop Label Station with a web printer left in this browser polls only it
   } finally {
     delete window.__KIOSK_CONFIG__;
   }
+});
+
+describe('the footer Scan item', () => {
+  const PACKED = { ...SAVED, scanLabel: 'Packed' };
+  const noBadge = () => expect(document.querySelector('.kiosk-foot')!.textContent).not.toContain('\u25BE');
+
+  it('on /scan in web mode the Scan item is a button reading "<label> \u25BE" that opens the Scan type dialog', async () => {
+    writeKioskSetup(PACKED);
+    render(<MemoryRouter initialEntries={['/scan']}><KioskShell><p>body</p></KioskShell></MemoryRouter>);
+    await userEvent.click(screen.getByRole('button', { name: /Scan\s*Packed \u25BE/ }));
+    expect(await screen.findByRole('dialog', { name: 'Scan type' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Scan type' })).toBeNull();
+  });
+
+  it('off /scan the Scan item is plain text with no \u25BE', () => {
+    writeKioskSetup(PACKED);
+    render(<MemoryRouter initialEntries={['/']}><KioskShell><p>body</p></KioskShell></MemoryRouter>);
+    expect(screen.getByText('Packed')).toBeTruthy();
+    noBadge();
+    expect(screen.queryByRole('button', { name: /Scan/ })).toBeNull();
+  });
+
+  it('a laptop on /scan keeps the plain Scan item', () => {
+    window.__KIOSK_CONFIG__ = { mode: 'laptop', identity: { serial: 'kiosk-laptop-1', name: 'Kiosk 0001' } };
+    try {
+      writeKioskSetup(PACKED);
+      render(<MemoryRouter initialEntries={['/scan']}><KioskShell><p>body</p></KioskShell></MemoryRouter>);
+      expect(screen.getByText('Packed')).toBeTruthy();
+      noBadge();
+      expect(screen.queryByRole('button', { name: /Scan/ })).toBeNull();
+    } finally {
+      delete window.__KIOSK_CONFIG__;
+    }
+  });
+
+  it('a setup with no scan type has no Scan item', () => {
+    window.__KIOSK_CONFIG__ = { mode: 'laptop', identity: { serial: 'kiosk-laptop-1', name: 'Kiosk 0001' } };
+    try {
+      writeKioskSetup({
+        initiativeId: '', initiativeName: 'No move', siteId: '', siteName: 'No site',
+        siteRole: 'none', scanStatus: '', scanLabel: '', stationType: 'timeclock',
+      });
+      render(<MemoryRouter><KioskShell><p>body</p></KioskShell></MemoryRouter>);
+      const labels = [...screen.getByRole('contentinfo').querySelectorAll('b')].map((b) => b.textContent);
+      expect(labels).not.toContain('Scan');
+    } finally {
+      delete window.__KIOSK_CONFIG__;
+    }
+  });
 });
