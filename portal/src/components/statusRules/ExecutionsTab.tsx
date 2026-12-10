@@ -18,6 +18,7 @@ import {
 } from '../../lib/api';
 import { ColHead, listGridStyle, listScale, titleFor, type ColumnDef } from '../../lib/listTools';
 import ComboBox, { type ComboOption } from '../ComboBox';
+import { fullDateTime } from '../../lib/format';
 import '../../styles/status-rules.css';
 
 const PAGE = 100;
@@ -175,7 +176,7 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
           {rows.map((exec) => {
             const result = resultChip(exec);
             const actionsTitle = actionsTooltip(exec);
-            const time = new Date(exec.executed_at).toLocaleString();
+            const time = fullDateTime(exec.executed_at);
             const scanValue = exec.scanned_value ?? '—';
             const scanStatus = exec.scan_status ?? '—';
             const actionsText = actionsSummary(exec.actions_applied);

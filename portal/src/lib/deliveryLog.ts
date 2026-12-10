@@ -183,14 +183,12 @@ export function outcomeOf(e: DeliveryLogEntry): { label: string; chip: string } 
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-/** A moment as local weekday and 12-hour clock: "Mon 7:00 AM". Built by hand,
- *  like formatQuietHours, so it reads the same in every browser (Intl puts a
- *  narrow no-break space before AM/PM in some). */
+/** A moment as local weekday and 24-hour clock: "Mon 07:00". Built by hand,
+ *  like formatQuietHours, so it reads the same in every browser. */
 export function shortWhen(iso: string): string {
   const d = new Date(iso);
-  const h = d.getHours();
-  const h12 = h % 12 === 0 ? 12 : h % 12;
-  return `${DAY_NAMES[d.getDay()]} ${h12}:${String(d.getMinutes()).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${DAY_NAMES[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** A moment as local 24-hour "HH:MM". */
@@ -270,7 +268,7 @@ const QUEUED_FLAGS: readonly (readonly [string, string])[] = [
 
 /** The one-line detail of a log row: when an email is due ("Due now · critical",
  *  "Summary email · 3 notifications"), why it waits for the summary ("Until
- *  Mon 7:00 AM · Quiet hours"), how a send went ("Attempt 2 failed (OSError) —
+ *  Mon 07:00 · Quiet hours"), how a send went ("Attempt 2 failed (OSError) —
  *  retrying"), or the reason an inbox row or an email did not happen ("Already
  *  read in the portal"), with whose switch it was when a switch turned it
  *  down ("Category turned off · Their choice"). An inbox row the event sweep
@@ -278,7 +276,7 @@ const QUEUED_FLAGS: readonly (readonly [string, string])[] = [
  *  and one it kept out says that after its reason ("Category turned off ·
  *  Their choice · Watching · their own"). A queued email from before
  *  Phase 1 that carries `deferred` keeps its older words ("Held until Mon
- *  7:00 AM · Quiet hours · Destination Side Ops Team"). Empty when there is
+ *  07:00 · Quiet hours · Destination Side Ops Team"). Empty when there is
  *  nothing to add (an inbox row that logged no routes, an email in a summary). */
 export function describeEntry(e: DeliveryLogEntry): string {
   const d = e.detail ?? {};

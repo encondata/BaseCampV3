@@ -6,12 +6,12 @@ import { naturalCompare } from './naturalSort';
 describe('formatQuietHours', () => {
   it('formats a normal (non-overnight) window with the tz abbreviation', () => {
     expect(formatQuietHours('21:00:00', '07:00:00', 'America/Chicago'))
-      .toBe('9:00 PM – 7:00 AM CT');
+      .toBe('21:00 – 07:00 CT');
   });
 
   it('formats an overnight window the same way (start > end is allowed)', () => {
     expect(formatQuietHours('22:00:00', '06:30:00', 'America/New_York'))
-      .toBe('10:00 PM – 6:30 AM ET');
+      .toBe('22:00 – 06:30 ET');
   });
 
   it('returns an em dash when there are no quiet hours', () => {

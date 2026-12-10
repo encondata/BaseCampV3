@@ -51,13 +51,11 @@ export function formatDay(s: string | null | undefined): string {
   return at ? dayText(at) : '';
 }
 
-/** `Mon 11/2/26 8:00 AM`; '' for a missing or bad value. */
+/** `Mon 11/2/26 08:00`, on a 24-hour clock; '' for a missing or bad value. */
 export function formatDayTime(s: string | null | undefined): string {
   const at = parts(s);
   if (!at) return '';
-  const hours = at.getUTCHours();
-  const clock = `${hours % 12 === 0 ? 12 : hours % 12}:${pad(at.getUTCMinutes())} ${hours < 12 ? 'AM' : 'PM'}`;
-  return `${dayText(at)} ${clock}`;
+  return `${dayText(at)} ${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;
 }
 
 /** A sheet date cell: with its time when the plan shows times. */

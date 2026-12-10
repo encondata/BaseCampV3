@@ -62,7 +62,7 @@ describe('PLAN_COLUMNS', () => {
 describe('cell values', () => {
   it('dates follow the plan’s Show times setting', () => {
     expect(cell('start', { start: '2026-11-02T08:00' })).toBe('Mon 11/2/26');
-    expect(cell('start', { start: '2026-11-02T08:00' }, { showTimes: true })).toBe('Mon 11/2/26 8:00 AM');
+    expect(cell('start', { start: '2026-11-02T08:00' }, { showTimes: true })).toBe('Mon 11/2/26 08:00');
     expect(cell('deadline', { deadline: null })).toBe('');
   });
 
@@ -121,9 +121,9 @@ describe('cell values', () => {
   });
 
   it('Created and Updated read in the plan’s time zone', () => {
-    // 15:30 UTC is 9:30 AM in Chicago (CST from Nov 1)
+    // 15:30 UTC is 09:30 in Chicago (CST from Nov 1)
     expect(cell('updated', { updated_at: '2026-11-04T15:30:00Z' }, { showTimes: true }))
-      .toBe('Wed 11/4/26 9:30 AM');
+      .toBe('Wed 11/4/26 09:30');
     expect(cell('created', { created_at: '2026-11-03T03:00:00Z' })).toBe('Mon 11/2/26');
   });
 });

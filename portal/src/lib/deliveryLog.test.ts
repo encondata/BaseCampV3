@@ -21,7 +21,7 @@ const entry = (over: Partial<DeliveryLogEntry> = {}): DeliveryLogEntry => ({
   outbox_id: null, to_address: null, outbox_status: null, ...over,
 });
 
-/** Local Monday 2 November 2026, 7:00 AM — the fixtures read in local time. */
+/** Local Monday 2 November 2026, 07:00 — the fixtures read in local time. */
 const MONDAY_7AM = new Date(2026, 10, 2, 7, 0, 0).toISOString();
 
 describe('labels', () => {
@@ -196,16 +196,16 @@ describe('describeEntry', () => {
   it('an email held for the summary says until when, and why', () => {
     expect(describeEntry(entry({
       event: 'email_held', channel: 'email', reason: 'quiet_hours', detail: { summary_at: MONDAY_7AM },
-    }))).toBe('Until Mon 7:00 AM · Quiet hours');
+    }))).toBe('Until Mon 07:00 · Quiet hours');
     expect(describeEntry(entry({
       event: 'email_held', channel: 'email', reason: 'inactive_day', detail: { summary_at: MONDAY_7AM },
-    }))).toBe('Until Mon 7:00 AM · Not an active day');
+    }))).toBe('Until Mon 07:00 · Not an active day');
   });
 
   it('a held email whose reason is new shows the code, and one with no time says only why', () => {
     expect(describeEntry(entry({
       event: 'email_held', channel: 'email', reason: 'holiday', detail: { summary_at: MONDAY_7AM },
-    }))).toBe('Until Mon 7:00 AM · holiday');
+    }))).toBe('Until Mon 07:00 · holiday');
     expect(describeEntry(entry({ event: 'email_held', channel: 'email', reason: 'quiet_hours' })))
       .toBe('Quiet hours');
   });
@@ -257,7 +257,7 @@ describe('describeEntry', () => {
         template: 'notification', send_at: MONDAY_7AM, deferred: true, reason: 'quiet_hours',
         groups: ['Destination Side Ops Team'], via: 'contact',
       },
-    }))).toBe('Held until Mon 7:00 AM · Quiet hours · Destination Side Ops Team');
+    }))).toBe('Held until Mon 07:00 · Quiet hours · Destination Side Ops Team');
   });
 
   it('a queued email from before Phase 1 that went at once names the groups that let it go', () => {
@@ -274,7 +274,7 @@ describe('describeEntry', () => {
     expect(describeEntry(entry({
       event: 'email_queued', channel: 'email',
       detail: { template: 'notification', send_at: MONDAY_7AM, deferred: true, reason: 'holiday' },
-    }))).toBe('Held until Mon 7:00 AM · holiday');
+    }))).toBe('Held until Mon 07:00 · holiday');
   });
 
   it('a retry names the attempt and the error class', () => {
@@ -472,10 +472,10 @@ describe('describeEntry', () => {
 
 describe('times', () => {
   it('shortWhen reads a local time as weekday and 12-hour clock', () => {
-    expect(shortWhen(MONDAY_7AM)).toBe('Mon 7:00 AM');
-    expect(shortWhen(new Date(2026, 10, 3, 21, 5).toISOString())).toBe('Tue 9:05 PM');
-    expect(shortWhen(new Date(2026, 10, 4, 0, 0).toISOString())).toBe('Wed 12:00 AM');
-    expect(shortWhen(new Date(2026, 10, 4, 12, 30).toISOString())).toBe('Wed 12:30 PM');
+    expect(shortWhen(MONDAY_7AM)).toBe('Mon 07:00');
+    expect(shortWhen(new Date(2026, 10, 3, 21, 5).toISOString())).toBe('Tue 21:05');
+    expect(shortWhen(new Date(2026, 10, 4, 0, 0).toISOString())).toBe('Wed 00:00');
+    expect(shortWhen(new Date(2026, 10, 4, 12, 30).toISOString())).toBe('Wed 12:30');
   });
 
   it('sinceFor turns a time range into the oldest moment to show, or null for all', () => {

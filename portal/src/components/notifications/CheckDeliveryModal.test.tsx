@@ -33,9 +33,9 @@ vi.mock('../../lib/api', async (importActual) => ({
 
 const { default: CheckDeliveryModal } = await import('./CheckDeliveryModal');
 
-/** Local Monday 2 November 2026, 7:00 AM. */
+/** Local Monday 2 November 2026, 07:00. */
 const MONDAY_7AM = new Date(2026, 10, 2, 7, 0, 0).toISOString();
-/** Local Tuesday 3 November 2026, 7:00 AM. */
+/** Local Tuesday 3 November 2026, 07:00. */
 const TUESDAY_7AM = new Date(2026, 10, 3, 7, 0, 0).toISOString();
 const NOW = new Date().toISOString();
 
@@ -287,13 +287,13 @@ it('a held email says until the summary time, why, and where the summary goes', 
   const dialog = open();
   await ask(dialog, user);
   expect(line(dialog, 'Email'))
-    .toBe('Held until Mon 7:00 AM · Quiet hours · to ada@example.com (sign-in email)');
+    .toBe('Held until Mon 07:00 · Quiet hours · to ada@example.com (sign-in email)');
   expect(within(dialog).getByText('Held', { selector: '.chip' }).className).toContain('c-amber');
   // the same answer carries the switches and the schedule that explain it
   expect(line(dialog, 'Inbox')).toBe('In inbox · Company default');
   expect(line(dialog, 'Their switches')).toBe('Inbox on (Company default) · Email on (Their choice)');
   expect(line(dialog, 'Their schedule'))
-    .toBe('America/Chicago · Mon–Fri · 9:00 PM – 7:00 AM CT · now In quiet hours');
+    .toBe('America/Chicago · Mon–Fri · 21:00 – 07:00 CT · now In quiet hours');
   expect(line(dialog, 'Critical type')).toBe('No');
 });
 
@@ -306,7 +306,7 @@ it('a held email on a day off says so, with the summary time before the next wor
   const dialog = open();
   await ask(dialog, user);
   expect(line(dialog, 'Email'))
-    .toBe('Held until Tue 7:00 AM · Not an active day · to ada@example.com (contact email)');
+    .toBe('Held until Tue 07:00 · Not an active day · to ada@example.com (contact email)');
   expect(line(dialog, 'Their schedule')).toContain('now Day off');
 });
 
@@ -387,7 +387,7 @@ it('Their schedule gives the zone, days, quiet hours and whether it is open righ
   const dialog = open();
   await ask(dialog, user);
   expect(line(dialog, 'Their schedule')).toBe(`America/Chicago · Mon–Fri · ${quiet} · now Open`);
-  expect(quiet).toBe('9:00 PM – 7:00 AM CT');
+  expect(quiet).toBe('21:00 – 07:00 CT');
   expect(within(dialog).getByText('Open', { selector: '.chip' }).className).toContain('c-green');
 });
 
@@ -410,7 +410,7 @@ it('Their schedule says In quiet hours, in amber, when the quiet hours are on ri
   const dialog = open();
   await ask(dialog, user);
   expect(line(dialog, 'Their schedule'))
-    .toBe('America/Chicago · Mon–Fri · 9:00 PM – 7:00 AM CT · now In quiet hours');
+    .toBe('America/Chicago · Mon–Fri · 21:00 – 07:00 CT · now In quiet hours');
   expect(within(dialog).getByText('In quiet hours', { selector: '.chip' }).className).toContain('c-amber');
 });
 

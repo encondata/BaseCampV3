@@ -54,7 +54,7 @@ import {
   PROCESSED_SCAN_COLUMNS as COLUMNS, PROCESSED_SCAN_PRIMARY_COL as PRIMARY_COL,
   PROCESSED_SCAN_TRAILING,
 } from '../../lib/scanColumns';
-import { displayScanValue } from '../../lib/format';
+import { displayScanValue, fullDateTime } from '../../lib/format';
 
 const ALL_COLUMN_KEYS = new Set<string>(
   [...COLUMNS.map((c) => c.key), 'primary', 'archived']);
@@ -244,11 +244,11 @@ export default function ProcessedScansTab({ onCount }: {
           : <span className="cell-top cell-line" title={titleFor(text)}>{text}</span>;
       }
       case 'scanned': {
-        const text = new Date(s.scanned_at).toLocaleString();
+        const text = fullDateTime(s.scanned_at);
         return <span className="mono cell-line" title={titleFor(text)}>{text}</span>;
       }
       case 'processed': {
-        const text = new Date(s.processed_at).toLocaleString();
+        const text = fullDateTime(s.processed_at);
         return <span className="mono cell-line" title={titleFor(text)}>{text}</span>;
       }
       case 'scan_type':
@@ -417,7 +417,7 @@ function ProcessedScanRowDetail({ scan, godVisible, pending, onMark, onUnmark }:
         <dl className="kv">
           <dt>Value</dt><dd className="mono">{scan.scanned_value}</dd>
           <dt>Method</dt><dd>{scan.scan_type_label}</dd>
-          <dt>Scanned</dt><dd>{new Date(scan.scanned_at).toLocaleString()}</dd>
+          <dt>Scanned</dt><dd>{fullDateTime(scan.scanned_at)}</dd>
           <dt>Device</dt><dd className="mono">{scan.device_id || '—'}</dd>
           <dt>Operator</dt><dd>{scan.operator_name ?? '—'}</dd>
           <dt>Site</dt><dd>{scan.site_name ?? '—'}</dd>
@@ -436,7 +436,7 @@ function ProcessedScanRowDetail({ scan, godVisible, pending, onMark, onUnmark }:
               {scan.matched_name ?? scan.match_type_label} ↗
             </Link>
           ) : (scan.matched_name ?? '—')}</dd>
-          <dt>Processed</dt><dd>{new Date(scan.processed_at).toLocaleString()}</dd>
+          <dt>Processed</dt><dd>{fullDateTime(scan.processed_at)}</dd>
           <dt>Raw scan id</dt>
           <dd className="mono">{scan.raw_scan_id ?? '—'}</dd>
           <dt>Record id</dt><dd className="mono">{scan.id}</dd>

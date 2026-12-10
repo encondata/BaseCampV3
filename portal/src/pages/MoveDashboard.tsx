@@ -29,7 +29,7 @@ import {
 } from '../lib/listTools';
 import { VirtualRows } from '../lib/virtualRows';
 import { naturalCompare } from '../lib/sites';
-import { longDateOf } from '../lib/format';
+import { clockTimeSeconds, longDateOf } from '../lib/format';
 import { parseApiDay } from '../lib/timeline';
 import RackViewModal from '../components/initiatives/RackViewModal';
 import StatusHover from '../components/StatusHover';
@@ -360,7 +360,7 @@ export default function MoveDashboard() {
           {updatedAt && (
             <span className="dash-asof">
               {refreshSec > 0 && <span className="dash-asof-dot" aria-hidden="true" />}
-              updated {updatedAt.toLocaleTimeString()}
+              updated {clockTimeSeconds(updatedAt)}
             </span>
           )}
         </div>

@@ -40,7 +40,7 @@ const { default: DeliveryLogTab } = await import('./DeliveryLogTab');
 
 const DAY = 86_400_000;
 const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
-/** Local Monday 2 November 2026, 7:00 AM. */
+/** Local Monday 2 November 2026, 07:00. */
 const MONDAY_7AM = new Date(2026, 10, 2, 7, 0, 0).toISOString();
 
 const entry = (id: number, over: Partial<DeliveryLogEntry> = {}): DeliveryLogEntry => ({
@@ -176,7 +176,7 @@ it('an email held for the summary is amber, one in a summary blue, and a row fro
   const chipOf = (row: HTMLElement, label: string) => within(row).getByText(label, { selector: '.chip' });
   const held = rowOf('NAP12 move report is ready');
   expect(chipOf(held, 'Held for summary').className).toContain('c-amber');
-  expect(within(held).getByText('Until Mon 7:00 AM · Quiet hours')).toBeTruthy();
+  expect(within(held).getByText('Until Mon 07:00 · Quiet hours')).toBeTruthy();
   expect(within(held).getByText('Email', { selector: '.chip' })).toBeTruthy();
 
   const summarized = rowOf('Comment on the rack plan');
@@ -192,7 +192,7 @@ it('an email held for the summary is amber, one in a summary blue, and a row fro
   // a queued row from before Phase 1 that carries deferred keeps its words
   const old = rowOf('Rack plan was updated');
   expect(chipOf(old, 'Held').className).toContain('c-amber');
-  expect(within(old).getByText('Held until Mon 7:00 AM · Quiet hours · Night Desk')).toBeTruthy();
+  expect(within(old).getByText('Held until Mon 07:00 · Quiet hours · Night Desk')).toBeTruthy();
 });
 
 it('a queued email says why it did not wait, in the Detail column', async () => {
@@ -224,8 +224,8 @@ it('fills When, Person, Notification, Category, Channel and Detail', async () =>
   expect(within(held).getByText('Page updated')).toBeTruthy();                 // the kind under the title
   expect(within(held).getByText('Wiki', { selector: '.chip' })).toBeTruthy();
   expect(within(held).getByText('Email', { selector: '.chip' })).toBeTruthy();
-  const detail = within(held).getByText('Held until Mon 7:00 AM · Quiet hours · Night Desk');
-  expect(detail.getAttribute('title')).toBe('Held until Mon 7:00 AM · Quiet hours · Night Desk');
+  const detail = within(held).getByText('Held until Mon 07:00 · Quiet hours · Night Desk');
+  expect(detail.getAttribute('title')).toBe('Held until Mon 07:00 · Quiet hours · Night Desk');
 
   // template mail: no person, no category; the kind stands in for the title
   const template = rowOf('learning_reminder');
@@ -421,7 +421,7 @@ it('a held notification\'s trail reads inbox, held for the summary, then in the 
   const trail = await screen.findByRole('table', { name: 'Delivery trail' });
   const rows = within(trail).getAllByRole('row').slice(1);
   expect(rows.map((r) => r.children[1].textContent)).toEqual(['In inbox', 'Held for summary', 'In summary']);
-  expect(rows.map((r) => r.children[2].textContent)).toEqual(['—', 'Until Mon 7:00 AM · Quiet hours', '—']);
+  expect(rows.map((r) => r.children[2].textContent)).toEqual(['—', 'Until Mon 07:00 · Quiet hours', '—']);
   expect(within(rows[1]).getByText('Held for summary').className).toContain('c-amber');
   expect(within(rows[2]).getByText('In summary').className).toContain('c-blue');
   // the address is the summary email's, from its outbox row

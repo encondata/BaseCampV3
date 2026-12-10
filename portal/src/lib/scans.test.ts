@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { passesColumnFilters } from './columnMenu';
 
 import type { ProcessedScanRow, RawScanRow } from './api';
+import { fullDateTime } from './format';
 import {
   matchedHref, processedScanCellText, processedScanSearchText,
   PROCESSED_SCAN_GOD_FIELDS, rawScanCellText, rawScanSearchText, SCANS_ERRORS,
@@ -56,11 +57,10 @@ describe('processedScanCellText', () => {
     expect(processedScanCellText({ ...row, location_detail: '' }, 'location'))
       .toBe('—');
   });
-  it('formats the timestamp columns as locale strings', () => {
-    expect(processedScanCellText(row, 'scanned'))
-      .toBe(new Date(row.scanned_at).toLocaleString());
-    expect(processedScanCellText(row, 'processed'))
-      .toBe(new Date(row.processed_at).toLocaleString());
+  it('formats the timestamp columns as local date and 24-hour time', () => {
+    expect(processedScanCellText(row, 'scanned')).toBe(fullDateTime(row.scanned_at));
+    expect(processedScanCellText(row, 'processed')).toBe(fullDateTime(row.processed_at));
+    expect(processedScanCellText(row, 'scanned')).not.toMatch(/AM|PM/i);
   });
 });
 
@@ -132,11 +132,10 @@ describe('rawScanCellText', () => {
     expect(rawScanCellText(rawRow, 'status')).toBe('Labeled');
     expect(rawScanCellText({ ...rawRow, status_label: null }, 'status')).toBe('—');
   });
-  it('formats the timestamp columns as locale strings', () => {
-    expect(rawScanCellText(rawRow, 'scanned'))
-      .toBe(new Date(rawRow.scanned_at).toLocaleString());
-    expect(rawScanCellText(rawRow, 'ingested'))
-      .toBe(new Date(rawRow.created_at).toLocaleString());
+  it('formats the timestamp columns as local date and 24-hour time', () => {
+    expect(rawScanCellText(rawRow, 'scanned')).toBe(fullDateTime(rawRow.scanned_at));
+    expect(rawScanCellText(rawRow, 'ingested')).toBe(fullDateTime(rawRow.created_at));
+    expect(rawScanCellText(rawRow, 'ingested')).not.toMatch(/AM|PM/i);
   });
 });
 

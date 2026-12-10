@@ -17,7 +17,7 @@ import {
 } from '../lib/api';
 import type { WorkerItem } from '../lib/workers';
 import { buildTimeclockEvents, hoursDayPoints } from '../lib/peopleDashboard';
-import { avatarGradient, initials, relativeTime } from '../lib/format';
+import { avatarGradient, clockTime, clockTimeSeconds, initials, relativeTime } from '../lib/format';
 import { elapsedSince, formatMinutes } from '../lib/timeFormat';
 import { DailyBars } from '../components/dashboard/charts';
 import '../styles/directory.css';
@@ -38,7 +38,7 @@ const nf = new Intl.NumberFormat();
 const skel = <span className="dash-skel" aria-label="loading" />;
 
 function fmtClockTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return clockTime(iso);
 }
 
 /** Horizontally-scrolling rail of badge-read cards, newest first (the
@@ -166,7 +166,7 @@ export default function PeopleDashboard() {
           {updatedAt && (
             <span className="dash-asof">
               {refreshSec > 0 && <span className="dash-asof-dot" aria-hidden="true" />}
-              updated {updatedAt.toLocaleTimeString()}
+              updated {clockTimeSeconds(updatedAt)}
             </span>
           )}
         </div>

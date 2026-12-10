@@ -207,7 +207,7 @@ describe('toCalendar and systemValueText', () => {
     expect(systemValueText('completion', 'predecessors', 'block')).toBe('Must be complete first');
     expect(systemValueText('reminders', 'enabled', true)).toBe('On');
     expect(systemValueText('reminders', 'offsets_days', [3, 1])).toBe('3 and 1 days before');
-    expect(systemValueText('reminders', 'send_time', '08:00')).toBe('8:00 AM');
+    expect(systemValueText('reminders', 'send_time', '08:00')).toBe('08:00');
     expect(systemValueText('reminders', 'overdue', 'daily')).toBe('Daily');
   });
 });

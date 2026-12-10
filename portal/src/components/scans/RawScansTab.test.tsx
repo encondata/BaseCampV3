@@ -354,7 +354,7 @@ it('restores saved sort and filters, and ignores old Scanned / Ingested filters'
     filters: {
       site: { values: ['HQ'] },
       scanned: { text: '10/20/2026' },
-      ingested: { values: ['10/20/2026, 9:01:00 AM'] },
+      ingested: { values: ['10/20/2026, 09:01:00'] },
     },
   } });
   mount();

@@ -8,7 +8,7 @@
  * is the API's (api/src/serversherpa/notifications/schedule.py): email held
  * by quiet hours or a day off goes out as one summary an hour before the
  * person is back online — an hour before quiet hours end, or, for a day off
- * with no quiet hours, at 11:00 PM the night before the next day they work.
+ * with no quiet hours, at 23:00 the night before the next day they work.
  *
  * Quiet hours of an hour or less hold nothing. The summary goes out an hour
  * before they end, which is no later than they begin, so mail that arrives
@@ -77,7 +77,7 @@ export function summaryLine(
 
   const zone = tzAbbrev(s.timezone ?? DEFAULT_TIMEZONE);
   const everyDay = DAYS.every((d) => s.days.includes(d));
-  const daysOff = `Email from days off arrives as one summary at 11:00 PM ${zone} the night before the next day you work.`;
+  const daysOff = `Email from days off arrives as one summary at 23:00 ${zone} the night before the next day you work.`;
 
   // What the line says when no quiet hours can hold mail, because they are off
   // or too short: only a day off makes email wait.
@@ -95,7 +95,7 @@ export function summaryLine(
 
   // One hour before quiet hours end, wrapping back past midnight.
   const at = timeLabel(clockOf((minutesOf(end) - SUMMARY_LEAD + 1440) % 1440));
-  // A window that wraps past midnight, or starts at 12:00 AM, runs into the
+  // A window that wraps past midnight, or starts at 00:00, runs into the
   // next day, so a day off and quiet hours share one summary.
   const coversMidnight = minutesOf(start) > minutesOf(end) || minutesOf(start) === 0;
   const text = everyDay || coversMidnight

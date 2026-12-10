@@ -21,15 +21,15 @@ describe('TIME_CHOICES', () => {
 
 describe('timeLabel', () => {
   it('reads a time in 12-hour form, whatever the locale', () => {
-    expect(timeLabel('21:00')).toBe('9:00 PM');
-    expect(timeLabel('07:30')).toBe('7:30 AM');
-    expect(timeLabel('00:00')).toBe('12:00 AM');
-    expect(timeLabel('12:00')).toBe('12:00 PM');
-    expect(timeLabel('23:45')).toBe('11:45 PM');
+    expect(timeLabel('21:00')).toBe('21:00');
+    expect(timeLabel('07:30')).toBe('07:30');
+    expect(timeLabel('00:00')).toBe('00:00');
+    expect(timeLabel('12:00')).toBe('12:00');
+    expect(timeLabel('23:45')).toBe('23:45');
   });
 
   it('ignores seconds, the way the API sends a stored time', () => {
-    expect(timeLabel('21:10:00')).toBe('9:10 PM');
+    expect(timeLabel('21:10:00')).toBe('21:10');
   });
 
   it('passes through a value that is not a time', () => {
@@ -41,8 +41,8 @@ describe('timeOptions', () => {
   it('is the quarter-hour grid with 12-hour labels when there is no current time', () => {
     const options = timeOptions(null);
     expect(options.length).toBe(96);
-    expect(options[0]).toEqual({ value: '00:00', label: '12:00 AM' });
-    expect(options.find((o) => o.value === '21:00')).toEqual({ value: '21:00', label: '9:00 PM' });
+    expect(options[0]).toEqual({ value: '00:00', label: '00:00' });
+    expect(options.find((o) => o.value === '21:00')).toEqual({ value: '21:00', label: '21:00' });
   });
 
   it('adds nothing when the current time is already on the grid, seconds or not', () => {
@@ -53,7 +53,7 @@ describe('timeOptions', () => {
 
   it('slots an off-grid time in order, as HH:MM, between its quarter-hour neighbors', () => {
     const options = timeOptions('21:10:00');
-    expect(options).toContainEqual({ value: '21:10', label: '9:10 PM' });
+    expect(options).toContainEqual({ value: '21:10', label: '21:10' });
     const values = options.map((o) => o.value);
     expect(values.length).toBe(97);
     expect(values.indexOf('21:10')).toBe(values.indexOf('21:00') + 1);
@@ -62,9 +62,9 @@ describe('timeOptions', () => {
   });
 
   it('puts an off-grid time at either end of the day where it belongs', () => {
-    expect(timeOptions('00:05')[1]).toEqual({ value: '00:05', label: '12:05 AM' });
+    expect(timeOptions('00:05')[1]).toEqual({ value: '00:05', label: '00:05' });
     const late = timeOptions('23:50');
-    expect(late[late.length - 1]).toEqual({ value: '23:50', label: '11:50 PM' });
+    expect(late[late.length - 1]).toEqual({ value: '23:50', label: '23:50' });
   });
 
   it('ignores a value that is not a time', () => {

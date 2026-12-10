@@ -256,7 +256,7 @@ describe('moving a bar', () => {
     const tip = q('.pln-drag-tip') as HTMLElement;
     expect(tip.textContent).toContain('Pack');
     expect(tip.textContent).toContain('Start');
-    expect(tip.textContent).toContain('Wed 11/4/26 1:00 PM');
+    expect(tip.textContent).toContain('Wed 11/4/26 13:00');
     fireEvent.pointerUp(bar, { clientX: x + 58, clientY: rowY(1), pointerId: 1 });
     expect(q('.pln-drag-ghost')).toBeNull();
     expect(q('.pln-drag-tip')).toBeNull();

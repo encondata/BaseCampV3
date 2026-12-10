@@ -140,7 +140,7 @@ function WithPicker({ onClose }: { onClose: () => void }) {
   return (
     <StandardModal eyebrow="e" title="Picker" onClose={onClose}>
       <ComboBox ariaLabel="Start" value={value} onChange={setValue}
-                options={[{ value: '21:00', label: '9:00 PM' }, { value: '22:00', label: '10:00 PM' }]} />
+                options={[{ value: '21:00', label: '21:00' }, { value: '22:00', label: '22:00' }]} />
     </StandardModal>
   );
 }
@@ -152,10 +152,10 @@ it('Escape that closes an open ComboBox list does not also close the dialog', as
 
   const combo = screen.getByRole('combobox', { name: 'Start' });
   await user.click(combo);
-  expect(await screen.findByRole('button', { name: '10:00 PM' })).not.toBeNull();   // list is open
+  expect(await screen.findByRole('button', { name: '22:00' })).not.toBeNull();   // list is open
 
   await user.keyboard('{Escape}');
-  expect(screen.queryByRole('button', { name: '10:00 PM' })).toBeNull();            // list closed
+  expect(screen.queryByRole('button', { name: '22:00' })).toBeNull();            // list closed
   expect(onClose).not.toHaveBeenCalled();                                           // dialog stays
 
   fireEvent.keyDown(document, { key: 'Escape' });                                   // nothing open now
@@ -167,6 +167,6 @@ it('a ComboBox list inside the dialog opens outside the card, so the card cannot
   render(<WithPicker onClose={() => {}} />);
 
   await user.click(screen.getByRole('combobox', { name: 'Start' }));
-  const option = await screen.findByRole('button', { name: '10:00 PM' });
+  const option = await screen.findByRole('button', { name: '22:00' });
   expect(screen.getByRole('dialog').contains(option)).toBe(false);
 });

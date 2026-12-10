@@ -15,6 +15,7 @@ import ComboBox from '../ComboBox';
 import DataTable from '../DataTable';
 import MultiFileDropzone from '../MultiFileDropzone';
 import MacroPointSummary from './MacroPointSummary';
+import { fullDateTime } from '../../lib/format';
 
 type Step = 'input' | 'review' | 'summary';
 const STEPS: { key: Step; label: string }[] = [
@@ -193,7 +194,7 @@ export default function MacroPointPanel({ onClose, onApplied, onBusy }: Props) {
                     key: `${i}`,
                     className: r.duplicate ? 'mp-dup' : undefined,
                     cells: [
-                      new Date(r.recorded_at).toLocaleString(),
+                      fullDateTime(r.recorded_at),
                       `${r.location ?? r.event ?? ''}${r.duplicate ? ' · Already recorded' : ''}`,
                       r.address || '—',
                       r.status_to_label ? `→ ${r.status_to_label}` : '',

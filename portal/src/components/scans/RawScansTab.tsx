@@ -43,7 +43,7 @@ import { VirtualRows } from '../../lib/virtualRows';
 import {
   RAW_SCAN_COLUMNS as COLUMNS, RAW_SCAN_PRIMARY_COL as PRIMARY_COL,
 } from '../../lib/scanColumns';
-import { displayScanValue } from '../../lib/format';
+import { displayScanValue, fullDateTime } from '../../lib/format';
 
 const ALL_COLUMN_KEYS = new Set<string>([...COLUMNS.map((c) => c.key), 'primary']);
 
@@ -157,7 +157,7 @@ export default function RawScansTab({ onCount }: {
           </span>
         );
       case 'scanned': {
-        const text = new Date(r.scanned_at).toLocaleString();
+        const text = fullDateTime(r.scanned_at);
         return <span className="mono cell-line" title={titleFor(text)}>{text}</span>;
       }
       case 'device': {
@@ -181,7 +181,7 @@ export default function RawScansTab({ onCount }: {
         return <span className="cell-top cell-line" title={titleFor(text)}>{text}</span>;
       }
       case 'ingested': {
-        const text = new Date(r.created_at).toLocaleString();
+        const text = fullDateTime(r.created_at);
         return <span className="mono cell-line" title={titleFor(text)}>{text}</span>;
       }
       default:
@@ -329,7 +329,7 @@ function RawScanRowDetail({ scan }: { scan: RawScanRow }) {
         <dl className="kv">
           <dt>Value</dt><dd className="mono" title={scan.scanned_value}>{displayScanValue(scan.scanned_value, scan.scan_type)}</dd>
           <dt>Method</dt><dd>{scan.scan_type_label}</dd>
-          <dt>Scanned</dt><dd>{new Date(scan.scanned_at).toLocaleString()}</dd>
+          <dt>Scanned</dt><dd>{fullDateTime(scan.scanned_at)}</dd>
           <dt>Device</dt><dd className="mono">{scan.device_id || '—'}</dd>
           <dt>Operator</dt><dd>{scan.operator_name ?? '—'}</dd>
           <dt>Site</dt><dd>{scan.site_name ?? '—'}</dd>
@@ -340,7 +340,7 @@ function RawScanRowDetail({ scan }: { scan: RawScanRow }) {
       <div className="detail-block">
         <p className="eyebrow-sm">Record</p>
         <dl className="kv">
-          <dt>Ingested</dt><dd>{new Date(scan.created_at).toLocaleString()}</dd>
+          <dt>Ingested</dt><dd>{fullDateTime(scan.created_at)}</dd>
           <dt>Record id</dt><dd className="mono">{scan.id}</dd>
         </dl>
       </div>

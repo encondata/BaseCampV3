@@ -9,6 +9,7 @@ import type { ReportRun } from '../../lib/api';
 import { ColHead, listGridStyle, listScale, titleFor, type ColumnDef } from '../../lib/listTools';
 import { formatBytes, openPresigned, runErrorText } from '../../lib/reports';
 import { RowActionsMenu } from '../hardware/RowActionsMenu';
+import { fullDateTime } from '../../lib/format';
 
 export const HISTORY_POLL_MS = 3000;
 export const HISTORY_PAGE_SIZE = 100;
@@ -139,7 +140,7 @@ export default function HistoryTab({ highlightRunId, onCount }: {
       </div>
       {runs && rows.length === 0 && <div className="dir-empty">No reports generated yet.</div>}
       {rows.map((r) => {
-        const requestedAt = new Date(r.created_at).toLocaleString();
+        const requestedAt = fullDateTime(r.created_at);
         const size = formatBytes(r.size_bytes);
         return (
           <div key={r.id} className={`dir-row ${r.id === highlightRunId ? 'row-highlight' : ''}`}

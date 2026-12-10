@@ -113,7 +113,7 @@ describe('Plan settings', () => {
     const { patch, user } = open(plan());
     await user.click(section('Reminders'));
     expect(within(dialog()).queryByLabelText('Send time')).toBeNull();
-    await user.click(within(dialog()).getByRole('checkbox', { name: 'Send time: use system default (8:00 AM)' }));
+    await user.click(within(dialog()).getByRole('checkbox', { name: 'Send time: use system default (08:00)' }));
     fireEvent.change(within(dialog()).getByLabelText('Send time'), { target: { value: '07:30' } });
     await user.click(save());
     await waitFor(() => expect(patch).toHaveBeenCalledWith({ settings: { reminders: { send_time: '07:30' } } }));
@@ -130,7 +130,7 @@ describe('Plan settings', () => {
   it('Reminders: the native time field sits inside a .pf-form (house rule for native date and time inputs)', async () => {
     const { user } = open(plan());
     await user.click(section('Reminders'));
-    await user.click(within(dialog()).getByRole('checkbox', { name: 'Send time: use system default (8:00 AM)' }));
+    await user.click(within(dialog()).getByRole('checkbox', { name: 'Send time: use system default (08:00)' }));
     const time = within(dialog()).getByLabelText('Send time') as HTMLInputElement;
     expect(time.type).toBe('time');
     expect(time.closest('.pf-form')).not.toBeNull();

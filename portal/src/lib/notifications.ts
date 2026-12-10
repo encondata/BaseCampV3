@@ -7,6 +7,7 @@
  */
 
 import { naturalCompare } from './naturalSort';
+import { timeLabel } from './timeChoices';
 
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type Day = typeof DAYS[number];
@@ -15,14 +16,9 @@ export const DAY_LABELS: Record<Day, string> = {
   mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun',
 };
 
-/** '21:00:00' -> '9:00 PM' (also accepts 'HH:MM'). */
+/** '21:00:00' -> '21:00' (also accepts 'HH:MM'). */
 function formatClock(hms: string): string {
-  const [hStr, mStr] = hms.split(':');
-  const h = Number(hStr);
-  const m = Number(mStr);
-  const period = h >= 12 ? 'PM' : 'AM';
-  const h12 = h % 12 === 0 ? 12 : h % 12;
-  return `${h12}:${String(m).padStart(2, '0')} ${period}`;
+  return timeLabel(hms);
 }
 
 /** Short timezone abbreviation for an IANA zone, via Intl's 'short'
@@ -47,7 +43,7 @@ export function tzAbbrev(tz: string): string {
   }
 }
 
-/** '21:00:00', '07:00:00', 'America/Chicago' -> '9:00 PM – 7:00 AM CT'.
+/** '21:00:00', '07:00:00', 'America/Chicago' -> '21:00 – 07:00 CT'.
  *  Either time null (both should be — quiet hours are both-or-neither)
  *  -> '—'. */
 export function formatQuietHours(

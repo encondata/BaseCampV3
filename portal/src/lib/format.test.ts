@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { ageText, displayRfid, displayScanValue, fullDateTime, generateTempPassword } from './format';
+import {
+  ageText, clockTime, clockTimeSeconds, displayRfid, displayScanValue, fullDateTime, generateTempPassword,
+} from './format';
 
 describe('displayRfid', () => {
   it('drops the zero padding of an EPC', () => {
@@ -78,5 +80,28 @@ describe('fullDateTime', () => {
 
   it('is never when unset', () => {
     expect(fullDateTime(null)).toBe('never');
+  });
+
+  it('takes a Date as well as an ISO string', () => {
+    expect(fullDateTime(new Date(2026, 9, 17, 22, 0, 0))).toMatch(/ 22:00:00$/);
+  });
+});
+
+describe('clockTime', () => {
+  const at = (h: number, m: number, s = 0) => new Date(2026, 9, 17, h, m, s);
+
+  it('is a local time of day as HH:MM on a 24-hour clock', () => {
+    expect(clockTime(at(13, 5).toISOString())).toBe('13:05');
+    expect(clockTime(at(21, 0))).toBe('21:00');
+  });
+
+  it('keeps the leading zero in the morning and shows midnight as 00', () => {
+    expect(clockTime(at(7, 4))).toBe('07:04');
+    expect(clockTime(at(0, 0))).toBe('00:00');
+  });
+
+  it('clockTimeSeconds adds the seconds', () => {
+    expect(clockTimeSeconds(at(13, 5, 9))).toBe('13:05:09');
+    expect(clockTimeSeconds(at(7, 4, 3).toISOString())).toBe('07:04:03');
   });
 });

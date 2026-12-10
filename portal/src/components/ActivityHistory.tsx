@@ -14,7 +14,7 @@ import {
   actionLabel, changeRows, entityHref, entityLabel, recordTooltip,
   targetLabel as sharedTargetLabel,
 } from '../lib/auditFormat';
-import { relativeTime } from '../lib/format';
+import { fullDateTime, relativeTime } from '../lib/format';
 import {
   ColHead,
   ColumnsButton,
@@ -198,7 +198,7 @@ export default function ActivityHistory(
                  style={{ minWidth: rowStyle.minWidth }}>
               <div className="row-main" style={rowStyle}
                    onClick={() => setOpenId(open ? null : r.id)}>
-                <div className="cell" title={new Date(r.at).toLocaleString()}>
+                <div className="cell" title={fullDateTime(r.at)}>
                   <span className="mono cell-line">{relativeTime(r.at)}</span>
                 </div>
                 {shownCols.map((c) => (
@@ -225,7 +225,7 @@ export default function ActivityHistory(
                       <div className="activity-detail">
                         <dl className="kv">
                           <dt>Exact time</dt>
-                          <dd className="mono">{new Date(r.at).toLocaleString()}</dd>
+                          <dd className="mono">{fullDateTime(r.at)}</dd>
                           <dt>Actor</dt><dd>{whoLabel(r, subject)}</dd>
                           <dt>Action</dt><dd className="mono">{r.action}</dd>
                           <dt>Record</dt>

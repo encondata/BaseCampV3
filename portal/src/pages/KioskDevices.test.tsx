@@ -23,6 +23,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ApiError, type DeviceItem, type UiPreferences } from '../lib/api';
+import { fullDateTime } from '../lib/format';
 import { LIST_FIT, columnFloor, listGridStyle } from '../lib/listTools';
 
 const auth = vi.hoisted(() => {
@@ -658,7 +659,7 @@ it('RFID kiosk gets a Station/Reader switcher and a Reader table with the paired
   for (const v of ['192.168.8.77', 'FX9600', '23001010101010', '3.4.2', '2.1.0', '1.9.9']) {
     expect(within(t).getByText(v)).not.toBeNull();
   }
-  expect(within(t).getByText(new Date(READER.paired_at).toLocaleString())).not.toBeNull();
+  expect(within(t).getByText(fullDateTime(READER.paired_at)).textContent).not.toMatch(/AM|PM/i);
 });
 
 it('Reader table falls back to dashes for missing versions and paired time', async () => {

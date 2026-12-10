@@ -24,6 +24,7 @@ import {
   FIXED_VISIBILITY_KINDS, VISIBILITY_LABEL, visibilityOptions, type Visibility,
 } from '../lib/visibility';
 import CollapsePanel from './CollapsePanel';
+import { fullDateTime } from '../lib/format';
 
 type Entry =
   | { kind: 'note'; at: string; note: NoteOut }
@@ -382,7 +383,7 @@ export default function NotesFilesPanel({ entityType, entityId, canWrite }: {
                     <p className="nf-body">{entry.note.body}</p>
                     <div className="nf-meta">
                       <span className="cell-top">{entry.note.author_name ?? 'Unknown'}</span>
-                      <span className="mono">{new Date(entry.note.created_at).toLocaleString()}</span>
+                      <span className="mono">{fullDateTime(entry.note.created_at)}</span>
                       {visibilityChip(entry.note.visibility)}
                       {writable && (
                         <span className="nf-actions">
@@ -415,7 +416,7 @@ export default function NotesFilesPanel({ entityType, entityId, canWrite }: {
                 </p>
                 <div className="nf-meta">
                   <span className="mono">{(entry.file.size_bytes / 1024).toFixed(0)} KB</span>
-                  <span className="mono">{new Date(entry.file.created_at).toLocaleString()}</span>
+                  <span className="mono">{fullDateTime(entry.file.created_at)}</span>
                   {writable && (
                     <span className="nf-actions">
                       {visibilityButton(entry.file)}

@@ -127,7 +127,7 @@ function switchesLine(r: DeliveryCheck): string {
   return `${one('Inbox', inbox)} · ${inbox.on ? one('Email', email) : 'Email off (needs Inbox)'}`;
 }
 
-/** "America/Chicago · Mon–Fri · 9:00 PM – 7:00 AM CT · now In quiet hours". */
+/** "America/Chicago · Mon–Fri · 21:00 – 07:00 CT · now In quiet hours". */
 function scheduleLine(r: DeliveryCheck): ReactNode {
   const { timezone, days, quiet_start: start, quiet_end: end, state } = r.schedule;
   const quiet = formatQuietHours(start, end, timezone);

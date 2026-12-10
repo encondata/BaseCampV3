@@ -31,16 +31,29 @@ export function ageText(iso: string | null, nowMs: number = Date.now()): string 
   return unit(Math.floor(hours / 24), 'day');
 }
 
-/** The full local date and time on a 24-hour clock ("10/17/2026, 13:05:09",
- *  never AM/PM; "never" when unset) — the hover for ageText and what CSV
- *  exports carry. */
-export function fullDateTime(iso: string | null): string {
-  return iso
-    ? new Date(iso).toLocaleString(undefined, {
-      year: 'numeric', month: 'numeric', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+/** Every time the portal shows is on a 24-hour clock with a leading zero
+ *  (07:04, 13:05, 00:00), never AM/PM. */
+const H23 = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const;
+
+/** The full local date and time on a 24-hour clock ("10/17/2026, 13:05:09";
+ *  "never" when unset) — the hover for ageText, the timestamp columns and
+ *  details, and what CSV exports carry. */
+export function fullDateTime(at: string | Date | null): string {
+  return at
+    ? new Date(at).toLocaleString(undefined, {
+      year: 'numeric', month: 'numeric', day: 'numeric', ...H23, second: '2-digit',
     })
     : 'never';
+}
+
+/** A local time of day as HH:MM ("07:04", "21:00"). */
+export function clockTime(at: string | Date): string {
+  return new Date(at).toLocaleTimeString(undefined, H23);
+}
+
+/** A local time of day as HH:MM:SS ("07:04:03"): the dashboards' "updated". */
+export function clockTimeSeconds(at: string | Date): string {
+  return new Date(at).toLocaleTimeString(undefined, { ...H23, second: '2-digit' });
 }
 
 export function longDate(iso: string | null): string {

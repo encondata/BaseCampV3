@@ -22,6 +22,7 @@ import {
 } from '../lib/api';
 import { statusChip as chip } from '../lib/chips';
 import { parseLocationText, sourceLabel, TRUCK_ERRORS } from '../lib/trucks';
+import { fullDateTime } from '../lib/format';
 import '../styles/directory.css';
 import '../styles/initiatives.css';
 import '../styles/profile.css';
@@ -377,7 +378,7 @@ export default function TruckDetail() {
               rows={(updates ?? []).map((u) => ({
                 key: u.id,
                 cells: [
-                  new Date(u.recorded_at).toLocaleString(),
+                  fullDateTime(u.recorded_at),
                   u.location,
                   u.approximate_address || '—',
                   u.source ? sourceLabel(u.source) : '—',
@@ -400,7 +401,7 @@ export default function TruckDetail() {
               ]}
               rows={(events ?? []).map((e) => ({
                 key: e.id,
-                cells: [new Date(e.recorded_at).toLocaleString(), e.event, e.source ? sourceLabel(e.source) : '—'],
+                cells: [fullDateTime(e.recorded_at), e.event, e.source ? sourceLabel(e.source) : '—'],
               }))}
               emptyText="No trip events yet."
             />
