@@ -407,7 +407,6 @@ async def test_scan_type_dev_row_needs_developer_portal_user(client, db, seeded_
 
 
 async def test_kiosk_keeps_scanning_as_hidden_status(client, db, seeded_user):
-    from tests.test_sites_api import login
     move, origin, _ = await _move(db)
     row = await db.get(StatusValue, ("asset", "pre_stage"))
     device = await _kiosk(db, sub_type="android", current_initiative_id=move.id,

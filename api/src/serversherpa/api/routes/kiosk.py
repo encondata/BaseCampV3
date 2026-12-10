@@ -867,7 +867,7 @@ async def kiosk_setup(
                     else body.scan_status)
         scan_type = (await db.get(StatusValue, ("asset", scan_key))
                      if scan_key is not None else None)
-        # An inactive status is only left out of the pickers (the pickers);
+        # An inactive status is only left out of the scan type pickers;
         # a kiosk that names one is still set up with it (Jimmy, 2026-11-27).
         if scan_type is None:
             raise _err(422, "bad_scan_status")
