@@ -1,6 +1,7 @@
 package com.serversherpa.kiosk.ui.screens.timeclock.flow
 
 import com.serversherpa.kiosk.core.model.KioskTimeclockPerson
+import com.serversherpa.kiosk.core.text.KioskClock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -22,20 +23,19 @@ fun formatWorked(minutes: Double): String {
 
 fun formatWorked(minutes: Int): String = formatWorked(minutes.toDouble())
 
-private fun clockFormat(locale: Locale) = DateTimeFormatter.ofPattern("h:mm a", locale)
-
-/** A punch time as a short clock time ("8:02 AM"). An unreadable timestamp is shown as is. */
-fun formatClock(iso: String, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String =
-    try { clockFormat(locale).format(Instant.parse(iso).atZone(zone)) } catch (e: Exception) { iso }
+/** A time on a 24-hour clock ("08:02", "22:00"): the header clock and each punch. An unreadable
+ *  timestamp is shown as is. */
+fun formatClock(iso: String, zone: ZoneId = ZoneId.systemDefault()): String =
+    try { KioskClock.time(Instant.parse(iso), zone) } catch (e: Exception) { iso }
 
 /** A punch on Clock Out's table: its clock time, prefixed "yesterday" when it falls on the
- *  previous local day ("yesterday 10:00 PM"), or its short date when older ("Oct 18 10:00 PM"),
+ *  previous local day ("yesterday 22:00"), or its short date when older ("Oct 18 22:00"),
  *  so an overnight span reads right. */
 fun formatPunch(
     iso: String, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault(),
 ): String {
     val at = try { Instant.parse(iso).atZone(zone) } catch (e: Exception) { return iso }
-    val time = clockFormat(locale).format(at)
+    val time = KioskClock.time(at)
     val day = at.toLocalDate()
     val today = now.atZone(zone).toLocalDate()
     if (!day.isBefore(today)) return time
