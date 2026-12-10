@@ -4,8 +4,10 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.serversherpa.kiosk.core.ApiError
 import com.serversherpa.kiosk.core.devices.RegistrationState
 import com.serversherpa.kiosk.core.model.HeartbeatResult
+import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
+import com.serversherpa.kiosk.data.api.KioskJson
 import com.serversherpa.kiosk.data.auth.LoginMethod
 import com.serversherpa.kiosk.core.environment.SavedEnvironment
 import com.serversherpa.kiosk.data.config.KioskConfig
@@ -243,5 +245,123 @@ class HeartbeatTest {
         // A beat that starts afterwards is the new server's: its reply counts.
         hb.now()
         assertEquals(RegistrationState.OK, hb.registration.value)
+    }
+
+    private val staged = KioskSetupSelection("m1", "Move 1", "s1", "Site 1", "source", "staged", "Staged", labelKind = "front")
+
+    private fun replyWith(status: String?, label: String?) =
+        { body: com.serversherpa.kiosk.core.model.HeartbeatIn ->
+            HeartbeatResult("d", body.name, "ok", null, scan_status = status, scan_status_label = label)
+        }
+
+    @Test fun aDifferentScanTypeFromTheServerUpdatesTheSavedSetup() = runTest {
+        val api = FakeKioskApi()
+        api.heartbeatResult = replyWith("loaded", "Loaded")
+        val (hb, prefs) = harness(backgroundScope, api)
+        prefs.setSetupSelection(staged)
+        hb.now()
+        assertEquals(staged.copy(scanStatus = "loaded", scanLabel = "Loaded"), prefs.setupSelection.first())
+    }
+
+    @Test fun aMissingOrBlankLabelFallsBackToTheKey() = runTest {
+        val api = FakeKioskApi()
+        val (hb, prefs) = harness(backgroundScope, api)
+        for (label in listOf(null, "")) {
+            prefs.setSetupSelection(staged)
+            api.heartbeatResult = replyWith("loaded", label)
+            hb.now()
+            assertEquals("loaded", prefs.setupSelection.first()?.scanLabel)
+        }
+    }
+
+    @Test fun aNullOrBlankScanTypeChangesNothing() = runTest {
+        val api = FakeKioskApi()
+        val (hb, prefs) = harness(backgroundScope, api)
+        prefs.setSetupSelection(staged)
+        for (status in listOf(null, "", "  ")) {
+            api.heartbeatResult = replyWith(status, "Loaded")
+            hb.now()
+            assertEquals(staged, prefs.setupSelection.first())
+        }
+    }
+
+    @Test fun theSameScanTypeChangesNothing() = runTest {
+        val api = FakeKioskApi()
+        api.heartbeatResult = replyWith("staged", "Staged")
+        val (hb, prefs) = harness(backgroundScope, api)
+        prefs.setSetupSelection(staged)
+        hb.now()
+        assertEquals(staged, prefs.setupSelection.first())
+    }
+
+    @Test fun noSavedSetupStaysEmpty() = runTest {
+        val api = FakeKioskApi()
+        api.heartbeatResult = replyWith("loaded", "Loaded")
+        val (hb, prefs) = harness(backgroundScope, api)
+        hb.now()
+        assertNull(prefs.setupSelection.first())
+    }
+
+    /** A gated fake: the beat waits on [gate] after being sent, then answers with [reply]. */
+    private fun gatedApi(gate: CompletableDeferred<Unit>) =
+        object : FakeKioskApi() {
+            override suspend fun heartbeat(body: com.serversherpa.kiosk.core.model.HeartbeatIn): HeartbeatResult {
+                gate.await(); return super.heartbeat(body)
+            }
+        }
+
+    @Test fun aSelectionChangedWhileABeatIsInFlightIsNotOverwritten() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val api = gatedApi(gate)
+        api.heartbeatResult = replyWith("staged", "Staged")
+        val (hb, prefs) = harness(backgroundScope, api)
+        prefs.setSetupSelection(staged)
+        backgroundScope.launch { hb.now() }
+        settle()                                                    // the beat is waiting
+        prefs.updateSetupSelection { it.copy(scanStatus = "loaded", scanLabel = "Loaded") }   // the picker's save
+        gate.complete(Unit); settle()
+        assertEquals("loaded", prefs.setupSelection.first()?.scanStatus)
+        assertEquals("Loaded", prefs.setupSelection.first()?.scanLabel)
+        api.heartbeatResult = replyWith("loaded", "Loaded")          // the next beat agrees
+        hb.now()
+        assertEquals("loaded", prefs.setupSelection.first()?.scanStatus)
+    }
+
+    @Test fun aReplyAfterStopAndDropRepliesWritesNoScanType() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val api = gatedApi(gate)
+        api.heartbeatResult = replyWith("loaded", "Loaded")
+        val (hb, prefs) = harness(backgroundScope, api)
+        prefs.setSetupSelection(staged)
+        backgroundScope.launch { hb.now() }
+        settle()
+        hb.stopAndDropReplies()
+        gate.complete(Unit); settle()
+        assertEquals(staged, prefs.setupSelection.first())
+    }
+
+    @Test fun aClearSetupAndAScanTypeInOneReplyLeaveTheSetupCleared() = runTest {
+        val api = FakeKioskApi()
+        api.heartbeatResult = { HeartbeatResult("d", it.name, "ok", null, clear_setup = "c1", scan_status = "loaded", scan_status_label = "Loaded") }
+        val (hb, prefs) = harness(backgroundScope, api)
+        prefs.setSetupSelection(staged)
+        prefs.setSetupState(SetupState.COMPLETE)
+        val events = mutableListOf<String>()
+        backgroundScope.launch { hb.setupCleared.collect { events += it } }
+        settle()                                                    // the collector is listening
+        hb.now(); settle()
+        assertNull(prefs.setupSelection.first())
+        assertEquals(SetupState.INCOMPLETE, prefs.setupState.first())
+        assertEquals(listOf("c1"), events)
+    }
+
+    @Test fun theReplyDecodesTheScanTypeFieldsAndAnOlderServersReplyStillDecodes() {
+        fun decode(json: String) = KioskJson.decodeFromString(HeartbeatResult.serializer(), json)
+        val full = decode("""{"device_id":"d1","name":"K","registration":"ok","clear_setup":"c1","scan_status":"loaded","scan_status_label":"Loaded"}""")
+        assertEquals("c1", full.clear_setup); assertEquals("loaded", full.scan_status); assertEquals("Loaded", full.scan_status_label)
+        val older = decode("""{"device_id":"d1","name":"K","registration":"ok"}""")
+        assertNull(older.clear_setup); assertNull(older.scan_status); assertNull(older.scan_status_label)
+        val nulls = decode("""{"device_id":"d1","name":"K","registration":"ok","scan_status":null,"scan_status_label":null}""")
+        assertNull(nulls.scan_status); assertNull(nulls.scan_status_label)
     }
 }
