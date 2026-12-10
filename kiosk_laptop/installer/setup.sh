@@ -35,14 +35,31 @@ KIOSK_DIR="${KIOSK_DIR:-/opt/serversherpa-kiosk}"
 VAR_LIB="${KIOSK_VAR_LIB:-/var/lib}"
 PROD_DATA_DIR="$VAR_LIB/serversherpa-kiosk"
 DEV_DATA_DIR="$VAR_LIB/serversherpa-kiosk-dev"
+# Every Custom server (a typed API address) shares one data folder; the owner
+# file names the API address its data belongs to (install.sh writes it).
+CUSTOM_DATA_DIR="$VAR_LIB/serversherpa-kiosk-custom"
+CUSTOM_OWNER_FILE="$KIOSK_DIR/custom-data-api"
 OS_RELEASE_FILE="${KIOSK_OS_RELEASE:-/etc/os-release}"
 SETUP_LOG="${KIOSK_SETUP_LOG:-/var/log/serversherpa-kiosk-setup.log}"
 TTY_IN="${KIOSK_TTY:-/dev/tty}"
 TTY_OUT="${KIOSK_TTY_OUT:-/dev/tty}"
 ENGINE="${KIOSK_SETUP_ENGINE:-}"
 KIOSK_SETUP_YES="${KIOSK_SETUP_YES:-0}"   # 1 = --yes: no dialogs at all
-OPT_ENV=''                                # --env ENV
+OPT_ENV=''                                # --env ENV (typed with --api-url)
+OPT_API_URL=''                            # --api-url URL (no surrounding spaces or trailing slashes)
+OPT_PORTAL_URL=''                         # --portal-url URL (no surrounding spaces or trailing slashes)
+OPT_CHANNEL=''                            # --channel NAME
 MIN_FREE_KIB=10485760   # 10 GB
+
+# The Custom server (environment tag typed): the addresses and app version
+# the person typed or passed.
+TYPED_API=''
+TYPED_PORTAL=''
+TYPED_CHANNEL=''
+# The Custom server addresses typed last in this run, kept even when the
+# person went back before all three answers were in.
+LAST_API=''
+LAST_PORTAL=''
 
 HAVE_CONFIG=0
 SAVED_API=''
@@ -64,6 +81,7 @@ env_api() {
     prod|rc) printf '%s' "$PROD_API" ;;
     dev|edge) printf '%s' "$DEV_API" ;;
     custom) printf '%s' "$SAVED_API" ;;
+    typed) printf '%s' "$TYPED_API" ;;
   esac
 }
 
@@ -72,6 +90,7 @@ env_portal() {
     prod|rc) printf '%s' "$PROD_PORTAL" ;;
     dev|edge) printf '%s' "$DEV_PORTAL" ;;
     custom) printf '%s' "$SAVED_PORTAL" ;;
+    typed) printf '%s' "$TYPED_PORTAL" ;;
   esac
 }
 
@@ -81,6 +100,7 @@ env_channel() {
     rc|dev) printf 'beta' ;;
     edge) printf 'edge' ;;
     custom) printf '%s' "$SAVED_CHANNEL" ;;
+    typed) printf '%s' "$TYPED_CHANNEL" ;;
   esac
 }
 
@@ -91,13 +111,17 @@ env_label() {
     dev) printf 'Dev' ;;
     edge) printf 'Edge' ;;
     custom) printf 'Custom (keep current settings)' ;;
+    typed) printf 'Custom server' ;;
     none) printf 'Not set up' ;;
   esac
 }
 
 # env_short_label ENV: the label for use inside a sentence ("Custom").
 env_short_label() {
-  if [ "$1" = custom ]; then printf 'Custom'; else env_label "$1"; fi
+  case "$1" in
+    custom|typed) printf 'Custom' ;;
+    *) env_label "$1" ;;
+  esac
 }
 
 # env_desc ENV: the picker's description of ENV.
@@ -108,6 +132,7 @@ env_desc() {
     dev) printf 'Dev servers, release candidates (beta)' ;;
     edge) printf 'Dev servers, every build of main (edge)' ;;
     custom) printf '%s, %s' "$SAVED_API" "$SAVED_CHANNEL" ;;
+    typed) printf 'Type a server address (a LAN or test server)' ;;
   esac
 }
 
@@ -116,6 +141,20 @@ trim_slashes() {
   local v="$1"
   while [ "${#v}" -gt 1 ] && [ "${v%/}" != "$v" ]; do v="${v%/}"; done
   printf '%s' "$v"
+}
+
+# trim_space VALUE: VALUE without leading or trailing whitespace.
+trim_space() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
+# start_channel: the app version a Custom server starts on: --channel, else
+# the saved one when it is stable, beta or edge, else stable.
+start_channel() {
+  local c="${OPT_CHANNEL:-$SAVED_CHANNEL}"
+  case "$c" in stable|beta|edge) printf '%s' "$c" ;; *) printf 'stable' ;; esac
 }
 
 # url_server_set URL: prod, dev or other.
@@ -133,8 +172,46 @@ env_server_set() {
     prod|rc) printf 'prod' ;;
     dev|edge) printf 'dev' ;;
     custom) url_server_set "$SAVED_API" ;;
+    typed) url_server_set "$TYPED_API" ;;
     *) printf 'other' ;;
   esac
+}
+
+# check_server_url URL: 0 and silent when URL is a usable server address;
+# else prints why not and returns 1. It must name a host right after the
+# scheme (a name, an IP, [IPv6] or user@host). Anything install.sh would refuse
+# (spaces, quotes, control characters) is refused here first, and so are # and
+# ? (a fragment or query would break the /system/status check).
+check_server_url() {
+  if [ -z "$1" ]; then
+    printf 'Type an address, like http://10.10.48.20:8000.'
+    return 1
+  fi
+  case "$1" in
+    http://[!/:@?#]*|https://[!/:@?#]*) ;;
+    *) printf 'The address must start with http:// or https:// and a server name or IP, like http://10.10.48.20:8000.'
+       return 1 ;;
+  esac
+  case "$1" in
+    *[[:space:][:cntrl:]\'\"\$\\\`#?]*)
+      printf '%s' "The address can't contain spaces, quotes, #, ?, \$ or \\ characters."
+      return 1 ;;
+  esac
+  return 0
+}
+
+# derive_portal API: the portal address for API, a leading api. host label
+# changed to portal. (install.sh's derive_portal_url rule); else nothing.
+derive_portal() {
+  local u scheme rest
+  u=$(trim_slashes "$1")
+  case "$u" in
+    https://api.*) scheme=https:// ; rest=${u#https://api.} ;;
+    http://api.*) scheme=http:// ; rest=${u#http://api.} ;;
+    *) return 0 ;;
+  esac
+  [ -n "$rest" ] || return 0
+  printf '%sportal.%s' "$scheme" "$rest"
 }
 
 # ── Saved configuration ───────────────────────────────────────────────
@@ -178,48 +255,154 @@ current_env() {
 }
 
 # ── Data folders ──────────────────────────────────────────────────────
-# saved_custom_data_dir: the saved data folder when it is neither standard
-# folder (set with install.sh flags; never moved), else nothing.
+# saved_custom_data_dir: the hand-set folder: the saved data folder when it is
+# none of the standard folders (prod, dev or custom; set with install.sh
+# flags; never moved), else nothing.
 saved_custom_data_dir() {
   local d
   d=$(trim_slashes "$SAVED_DATA_DIR")
   [ -n "$d" ] || return 0
-  [ "$d" = "$PROD_DATA_DIR" ] || [ "$d" = "$DEV_DATA_DIR" ] || printf '%s' "$d"
+  [ "$d" = "$PROD_DATA_DIR" ] || [ "$d" = "$DEV_DATA_DIR" ] || [ "$d" = "$CUSTOM_DATA_DIR" ] || printf '%s' "$d"
 }
 
-# data_dir_for ENV: the KIOSK_DATA_DIR to pass to install.sh for ENV.
+# data_dir_for ENV: the KIOSK_DATA_DIR to pass to install.sh for ENV. A
+# Custom server on Prod's or Dev's own address uses that server's folder; on
+# the address this laptop already uses (a LAN laptop set up by hand), the
+# laptop keeps its current folder; any other address uses the custom folder.
 data_dir_for() {
-  local custom
+  local custom set
   [ "$1" != custom ] || return 0
   custom=$(saved_custom_data_dir)
   if [ -n "$custom" ]; then printf '%s' "$custom"; return 0; fi
-  if [ "$(env_server_set "$1")" = dev ]; then printf '%s' "$DEV_DATA_DIR"
+  set=$(env_server_set "$1")
+  if [ "$set" = dev ]; then printf '%s' "$DEV_DATA_DIR"
+  elif [ "$1" = typed ] && [ "$set" = other ]; then
+    if [ "$HAVE_CONFIG" = 1 ] && [ "$(trim_slashes "$TYPED_API")" = "$(trim_slashes "$SAVED_API")" ]; then
+      current_data_dir
+    else
+      printf '%s' "$CUSTOM_DATA_DIR"
+    fi
   else printf '%s' "$PROD_DATA_DIR"
   fi
 }
 
-# server_set_note FROM TO: one line when the switch changes the server set.
-server_set_note() {
-  local from to
-  [ "$1" != none ] || return 0
-  [ -z "$(saved_custom_data_dir)" ] || return 0
-  from=$(env_server_set "$1"); to=$(env_server_set "$2")
-  [ "$from" != other ] && [ "$to" != other ] && [ "$from" != "$to" ] || return 0
-  if [ "$to" = dev ]; then
-    printf 'This laptop will use a separate dev kiosk. Its production kiosk data is kept for when you switch back.'
-  else
-    printf 'This laptop will use a separate production kiosk. Its dev kiosk data is kept for when you switch back.'
+# current_data_dir: the folder the laptop's kiosk data is in now. A dev laptop
+# on the prod folder counts as on the dev folder: install.sh's move-dev-data
+# step moves it there before anything else runs.
+current_data_dir() {
+  local d
+  d=$(trim_slashes "$SAVED_DATA_DIR")
+  if { [ -z "$d" ] || [ "$d" = "$PROD_DATA_DIR" ]; } && [ "$(url_server_set "$SAVED_API")" = dev ]; then
+    printf '%s' "$DEV_DATA_DIR"
+    return 0
   fi
+  printf '%s' "${d:-$PROD_DATA_DIR}"
+}
+
+# custom_owner [FILE]: the API address the custom folder's data belongs to
+# (the owner file's first line without carriage returns, surrounding spaces or
+# trailing slashes, as install.sh reads it), or nothing. FILE defaults to the
+# owner file (the snapshot's copy is read the same way).
+custom_owner() {
+  local owner='' file="${1:-$CUSTOM_OWNER_FILE}"
+  [ -f "$file" ] || return 0
+  { IFS= read -r owner <"$file"; } 2>/dev/null || true
+  owner="${owner//$'\r'/}"
+  owner="${owner#"${owner%%[![:space:]]*}"}"
+  owner="${owner%"${owner##*[![:space:]]}"}"
+  while [ "${owner%/}" != "$owner" ]; do owner="${owner%/}"; done
+  printf '%s' "$owner"
+}
+
+# dir_kiosk DIR / dir_data DIR: a data folder, named for the switch note.
+dir_kiosk() {
+  case "$1" in
+    "$PROD_DATA_DIR") printf 'a separate production kiosk' ;;
+    "$DEV_DATA_DIR") printf 'a separate dev kiosk' ;;
+    *) printf 'a separate kiosk for %s' "$(trim_slashes "$TYPED_API")" ;;
+  esac
+}
+dir_data() {
+  local name
+  case "$1" in
+    "$PROD_DATA_DIR") printf 'Its production kiosk data' ;;
+    "$DEV_DATA_DIR") printf 'Its dev kiosk data' ;;
+    *) name=$(custom_owner)
+       [ -n "$name" ] || name=$(trim_slashes "$SAVED_API")
+       if [ -n "$name" ]; then printf 'Its kiosk data for %s' "$name"; else printf 'Its current kiosk data'; fi ;;
+  esac
+}
+
+# lan_data DIR: when DIR is the prod or dev folder of a laptop on another
+# server (a LAN laptop set up by hand), that data named for the switch note;
+# else 1. No picker choice leads back to it once the laptop leaves: typing
+# that address again uses the custom folder, and Prod or Dev would take it
+# over.
+lan_data() {
+  local name
+  case "$1" in "$PROD_DATA_DIR"|"$DEV_DATA_DIR") ;; *) return 1 ;; esac
+  [ "$(url_server_set "$SAVED_API")" = other ] || return 1
+  name=$(trim_slashes "$SAVED_API")
+  if [ -n "$name" ]; then printf 'The kiosk data for %s' "$name"; else printf "This laptop's current kiosk data"; fi
+}
+
+# server_set_note FROM TO: what the switch does to the kiosk data, when it
+# moves the kiosk to another data folder or clears the custom folder for a
+# new Custom server address; else nothing. A hand-set folder never moves.
+# With no config (FROM none) nothing moves, but the custom folder can still
+# hold data kept for another address (after an uninstall).
+server_set_note() {
+  local from_dir to_dir owner='' typed lan new=0 cleared=0 move='' clear=''
+  [ -z "$(saved_custom_data_dir)" ] || return 0
+  if [ "$2" = custom ]; then to_dir=$(current_data_dir); else to_dir=$(data_dir_for "$2"); fi
+  typed=$(trim_slashes "$TYPED_API")
+  # A Custom server on the custom folder starts a new kiosk unless the folder
+  # is already this address's, and clears data kept there for another address.
+  # A folder that is gone (an uninstall can delete it) holds nothing to clear.
+  # Keeping the current settings (custom) never clears anything.
+  if [ "$2" = typed ] && [ "$to_dir" = "$CUSTOM_DATA_DIR" ]; then
+    [ ! -d "$CUSTOM_DATA_DIR" ] || owner=$(custom_owner)
+    [ "$owner" = "$typed" ] || new=1
+    [ -z "$owner" ] || [ "$owner" = "$typed" ] || cleared=1
+  fi
+  if [ "$1" != none ]; then
+    from_dir=$(current_data_dir)
+    if [ "$from_dir" != "$to_dir" ]; then
+      move="This laptop will use $(dir_kiosk "$to_dir")."
+      if lan=$(lan_data "$from_dir"); then
+        if [ "$cleared" = 1 ]; then
+          printf '%s %s is left behind, the kiosk data kept for %s is cleared (unsent scans included in both), and this laptop starts as a new kiosk on %s.' \
+            "$move" "$lan" "$owner" "$typed"
+        elif [ "$new" = 1 ]; then
+          printf '%s %s is left behind, unsent scans included, and this laptop starts as a new kiosk on %s.' "$move" "$lan" "$typed"
+        else
+          printf '%s %s is left behind, unsent scans included.' "$move" "$lan"
+        fi
+        return 0
+      fi
+      move="$move $(dir_data "$from_dir") is kept for when you switch back."
+    fi
+  fi
+  if [ "$cleared" = 1 ]; then
+    clear="The kiosk data kept for $owner is cleared, unsent scans included, and this laptop starts as a new kiosk on $typed."
+  fi
+  printf '%s%s%s' "$move" "${move:+${clear:+ }}" "$clear"
 }
 
 # set_engine_args ENV: the install.sh flags and data folder for ENV.
 set_engine_args() {
   if [ "$1" = custom ]; then
     ENGINE_ARGS=(); ENGINE_DATA_DIR=''
+    # Its own folder, as install.sh reads it from config.env.
+    [ "$(current_data_dir)" != "$CUSTOM_DATA_DIR" ] || ENGINE_ARGS=(--start-fresh)
     return 0
   fi
   ENGINE_ARGS=(--api-url "$(env_api "$1")" --portal-url "$(env_portal "$1")" --channel "$(env_channel "$1")")
   ENGINE_DATA_DIR=$(data_dir_for "$1")
+  # The custom folder is emptied for each new address: install.sh must never
+  # refill it with a phase-1 kiosk's data (--start-fresh skips only that copy,
+  # so it is harmless when the folder holds data).
+  [ "$ENGINE_DATA_DIR" != "$CUSTOM_DATA_DIR" ] || ENGINE_ARGS+=(--start-fresh)
 }
 
 # ── System helpers ────────────────────────────────────────────────────
@@ -568,6 +751,9 @@ ui_init() {
   if [ "${KIOSK_SETUP_PLAIN:-0}" != 1 ] && command -v whiptail >/dev/null 2>&1 && tty_ok; then
     UI=whiptail
   fi
+  # Open the answers here, in the main shell, so screens that read inside
+  # $(...) (the picker, the Custom server boxes) share one read position.
+  if [ "$UI" = plain ] && [ "$KIOSK_SETUP_YES" != 1 ]; then plain_open || true; fi
 }
 
 # wt ARGS...: run whiptail on the tty; prints its answer, returns its rc.
@@ -596,14 +782,18 @@ wt_size() {
   printf '%s %s' "$h" "$w"
 }
 
+# plain_open: open the answer tty on fd 7, once; 1 when it won't open.
+plain_open() {
+  [ "$PLAIN_FD_OPEN" != 1 ] || return 0
+  { : <"$TTY_IN"; } 2>/dev/null || return 1
+  exec 7<"$TTY_IN"
+  PLAIN_FD_OPEN=1
+}
+
 # plain_read VAR: one line from the tty into VAR; 1 on EOF or no tty.
 plain_read() {
   local line
-  if [ "$PLAIN_FD_OPEN" != 1 ]; then
-    { : <"$TTY_IN"; } 2>/dev/null || return 1
-    exec 7<"$TTY_IN"
-    PLAIN_FD_OPEN=1
-  fi
+  plain_open || return 1
   IFS= read -r line <&7 || [ -n "$line" ] || return 1
   printf -v "$1" '%s' "$line"
 }
@@ -686,6 +876,30 @@ ui_menu() {
   done
 }
 
+# ui_input TITLE TEXT DEFAULT: prints the answer, where an empty answer means
+# go back (TEXT gets the hint for this mode); 1 on Cancel, Esc, EOF or, in
+# plain mode, "back". In plain mode Enter keeps DEFAULT.
+ui_input() {
+  local ans def="$3" text size
+  if [ "$UI" = whiptail ]; then
+    text="$2 Leave it empty to go back."
+    # whiptail would read a default starting with - as an option.
+    case "$def" in -*) def='' ;; esac
+    size=$(wt_size "$text" 8)
+    # shellcheck disable=SC2086  # size is "HEIGHT WIDTH"
+    wt --backtitle "$BACKTITLE" --title "$1" --inputbox "$text" $size "$def" || return 1   # Cancel 1, Esc 255
+    return 0
+  fi
+  plain_title "$1"; tty_say "$2"
+  if [ -n "$def" ]; then tty_say "Press Enter to keep: $def, or type back to go back."
+  else tty_say 'Leave it empty to go back.'
+  fi
+  plain_ask '> '
+  plain_read ans || { tty_say ''; return 1; }
+  case "$(trim_space "$ans")" in back|Back|BACK) return 1 ;; esac
+  printf '%s' "${ans:-$def}"
+}
+
 # ui_msg TITLE TEXT
 ui_msg() {
   local ans size
@@ -761,6 +975,57 @@ checklist_screen() {
   done
 }
 
+# ask_address TEXT DEFAULT: one Custom server address box, asked again with
+# the reason until the answer is usable. Prints the address without
+# surrounding spaces or trailing slashes; 1 = back (an empty answer, Cancel,
+# Esc or "back").
+ask_address() {
+  local def="$2" ans why
+  while :; do
+    ans=$(ui_input "Custom server" "$1" "$def") || return 1
+    ans=$(trim_slashes "$(trim_space "$ans")")
+    [ -n "$ans" ] || return 1
+    if why=$(check_server_url "$ans"); then printf '%s' "$ans"; return 0; fi
+    ui_msg "Custom server" "$why"
+    # whiptail shows the bad answer again to edit; plain mode asks with no
+    # default, so Enter goes back instead of repeating the bad answer.
+    def=''; [ "$UI" != whiptail ] || def=$ans
+  done
+}
+
+# ask_typed: the Custom server boxes (API address, portal address, app
+# version); sets TYPED_API, TYPED_PORTAL and TYPED_CHANNEL once all three are
+# in. 1 = back to the picker. The addresses start, as a pair, from the last
+# ones typed in this run (LAST_API, LAST_PORTAL, kept when the person went
+# back), else the flags, else this laptop's custom settings.
+ask_typed() {
+  local api0='' portal0='' chan0 api portal chan def
+  if [ -n "$LAST_API" ]; then api0=$LAST_API; portal0=$LAST_PORTAL
+  elif [ -n "$TYPED_API" ]; then api0=$TYPED_API; portal0=$TYPED_PORTAL
+  elif [ -n "$OPT_API_URL" ]; then api0=$OPT_API_URL; portal0=$OPT_PORTAL_URL
+  elif [ "${CURRENT_ENV:-none}" = custom ]; then api0=$SAVED_API; portal0=$SAVED_PORTAL
+  fi
+  api0=$(trim_slashes "$api0"); portal0=$(trim_slashes "$portal0")
+  chan0=${TYPED_CHANNEL:-$(start_channel)}
+  api=$(ask_address "Type the API address of the server, like http://10.10.48.20:8000." "$api0") || return 1
+  # A changed API address (or one with no portal to go with it) suggests its
+  # own portal address: a custom laptop's own address its saved portal, else
+  # the api. to portal. rule.
+  if [ "$api" = "$api0" ] && [ -n "$portal0" ]; then def=$portal0
+  elif [ "${CURRENT_ENV:-none}" = custom ] && [ "$api" = "$(trim_slashes "$SAVED_API")" ] && [ -n "$SAVED_PORTAL" ]; then
+    def=$(trim_slashes "$SAVED_PORTAL")
+  else def=$(derive_portal "$api")
+  fi
+  LAST_API=$api; LAST_PORTAL=$def
+  portal=$(ask_address "Type the portal address of the server (where its web app opens)." "$def") || return 1
+  LAST_PORTAL=$portal
+  chan=$(ui_menu "Custom server" "Choose the app version for this laptop." "$chan0" \
+    stable "Stable  released versions" beta "Beta  release candidates" edge "Edge  every build of main" \
+    back "Go back to the environment list") || return 1
+  [ "$chan" != back ] || return 1
+  TYPED_API=$api; TYPED_PORTAL=$portal; TYPED_CHANNEL=$chan
+}
+
 # pick_env: set CHOSEN_ENV (CURRENT_ENV is set by the caller). 1 = quit.
 pick_env() {
   local cur="${CURRENT_ENV:-none}" def env desc note items
@@ -768,15 +1033,23 @@ pick_env() {
   def=$cur; [ "$def" != none ] || def=$(served_env); [ -n "$def" ] || def=prod
   # --env highlights that choice (custom only where it is offered).
   case "$OPT_ENV" in
-    prod|rc|dev|edge) def=$OPT_ENV ;;
+    prod|rc|dev|edge|typed) def=$OPT_ENV ;;
     custom) [ "$cur" != custom ] || def=custom ;;
   esac
   if [ "$KIOSK_SETUP_YES" = 1 ]; then
     env=${OPT_ENV:-$def}
     case "$env" in
       prod|rc|dev|edge) ;;
+      typed)
+        TYPED_API=$OPT_API_URL
+        TYPED_PORTAL=${OPT_PORTAL_URL:-$(derive_portal "$OPT_API_URL")}
+        if [ -z "$TYPED_PORTAL" ]; then
+          printf "Can't work out the portal address from %s; pass --portal-url.\n" "$OPT_API_URL" >&2
+          return 1
+        fi
+        TYPED_CHANNEL=$(start_channel) ;;
       custom) if [ "$cur" != custom ]; then
-                printf "This laptop has no custom settings to keep; choose prod, rc, dev or edge.\n" >&2
+                printf "This laptop has no custom settings to keep; pass --api-url for a Custom server, or choose prod, rc, dev or edge.\n" >&2
                 return 1
               fi ;;
       *) printf "Unknown environment '%s'; choose prod, rc, dev or edge.\n" "$env" >&2; return 1 ;;
@@ -788,7 +1061,9 @@ pick_env() {
   fi
   while :; do
     items=()
-    for env in prod rc dev edge custom; do
+    # Custom (keep current settings) only on a custom laptop; Custom server
+    # (typed) on every laptop.
+    for env in prod rc dev edge custom typed; do
       [ "$env" != custom ] || [ "$cur" = custom ] || continue
       desc=$(env_desc "$env")
       [ "$env" != "$cur" ] || desc="$desc (current)"
@@ -797,6 +1072,9 @@ pick_env() {
     env=$(ui_menu "$TITLE_ENV" \
       "Choose the servers and app version for this laptop. Press Enter to keep the highlighted choice." \
       "$def" "${items[@]}") || return 1
+    # Custom server asks for its addresses before the note (which names the
+    # typed API address); going back there shows this menu again.
+    if [ "$env" = typed ]; then ask_typed || continue; fi
     note=$(server_set_note "$cur" "$env")
     if [ -z "$note" ] || ui_yesno "Switch servers" "$note" "Continue" "Back"; then
       CHOSEN_ENV=$env
@@ -856,6 +1134,7 @@ STEP_PID=''            # the running step's background subshell
 ACTIVE_STEP=''         # index of the step running or failed, until it is done or quit
 SETUP_LOG_READY=0      # 1 once SETUP_LOG exists with mode 600
 TTY_GONE=0             # 1 after a hangup: the terminal is gone
+RESTORE_CLEARED=''     # the address restore_config cleared the custom folder for, if it did
 
 # setup_log_open: make SETUP_LOG root-only (mode 600) before the first line
 # goes in, whenever that is (a Ctrl+C at the checklist logs before main gets
@@ -889,9 +1168,10 @@ step_needed() {
   esac
 }
 
-# snapshot_config: copy config.env and docker-compose.yml aside once per run,
-# before the first download (a retry must not snapshot a half-written switch).
-# The marker is a file: steps run in a background subshell.
+# snapshot_config: copy config.env, docker-compose.yml and the Custom server
+# owner file aside once per run, before the first download (a retry must not
+# snapshot a half-written switch). The marker is a file: steps run in a
+# background subshell.
 snapshot_config() {
   local snap="$KIOSK_DIR/setup-snapshot"
   [ ! -e "$STEP_LOG_DIR/snapshot.taken" ] || return 0
@@ -902,19 +1182,57 @@ snapshot_config() {
     if [ -f "$KIOSK_DIR/docker-compose.yml" ]; then
       as_root cp -p "$KIOSK_DIR/docker-compose.yml" "$snap/docker-compose.yml" || return 1
     fi
+    if [ -f "$CUSTOM_OWNER_FILE" ]; then
+      as_root cp -p "$CUSTOM_OWNER_FILE" "$snap/custom-data-api" || return 1
+    fi
   fi
   touch "$STEP_LOG_DIR/snapshot.taken"
 }
 
 # restore_config: put the snapshot back and restart that kiosk as it was.
+# The owner file is never copied back: once this run cleared the custom
+# folder for a new address, the new server may have written files there. So
+# when the owner changed (or went: a clear that failed drops it), the owner
+# file goes and clear-custom-data runs again for the snapshot's address (it
+# empties the folder and writes that owner; RESTORE_CLEARED names it). With
+# no owner in the snapshot, the owner file goes. Either way, a clear that
+# fails or is cut short leaves data with no owner, which the next Custom
+# server run clears. So a failed re-clear stops the restore only when the
+# laptop's own kiosk is on the custom folder; any other kiosk still restarts.
 restore_config() {
-  local snap="$KIOSK_DIR/setup-snapshot"
+  local snap="$KIOSK_DIR/setup-snapshot" old
   ENGINE_ARGS=(); ENGINE_DATA_DIR=''
   as_root cp -p "$snap/config.env" "$KIOSK_DIR/config.env" || return 1
   if [ -f "$snap/docker-compose.yml" ]; then
     as_root cp -p "$snap/docker-compose.yml" "$KIOSK_DIR/docker-compose.yml" || return 1
   fi
+  if [ ! -f "$snap/custom-data-api" ]; then
+    as_root rm -f "$CUSTOM_OWNER_FILE" || return 1
+  else
+    # A copy that reads empty names no address to clear for: left alone.
+    old=$(custom_owner "$snap/custom-data-api")
+    if [ -n "$old" ] && [ "$(custom_owner)" != "$old" ]; then
+      as_root rm -f "$CUSTOM_OWNER_FILE" || return 1
+      ENGINE_ARGS=(--api-url "$old"); ENGINE_DATA_DIR=$CUSTOM_DATA_DIR
+      if run_engine clear-custom-data "$SETUP_STEP_LOG"; then
+        RESTORE_CLEARED=$old
+      else
+        [ "$(current_data_dir)" != "$CUSTOM_DATA_DIR" ] || return 1
+        printf "Couldn't clear the Custom server folder for %s. It has no owner now, so the next Custom server run clears it.\n" \
+          "$old" >>"$SETUP_STEP_LOG"
+      fi
+      ENGINE_ARGS=(); ENGINE_DATA_DIR=''
+    fi
+  fi
   run_engine restart "$SETUP_STEP_LOG"
+}
+
+# clear_custom_step LOG: install.sh's clear-custom-data, which empties the
+# custom folder when it holds another address's data, only when this run uses
+# that folder (a Custom server on a LAN or test address); else nothing.
+clear_custom_step() {
+  [ "$ENGINE_DATA_DIR" = "$CUSTOM_DATA_DIR" ] || return 0
+  engine_step clear-custom-data "$1"
 }
 
 # run_setup_step IDX LOG: the install.sh steps behind progress step IDX. The
@@ -922,7 +1240,8 @@ restore_config() {
 # steps run in a background subshell).
 run_setup_step() {
   case "${STEP_IDS[$1]}" in
-    download) engine_step move-dev-data "$2" && snapshot_config && engine_step download "$2" ;;
+    download) engine_step move-dev-data "$2" && snapshot_config && clear_custom_step "$2" \
+                && engine_step download "$2" ;;
     finish) engine_step login-items "$2" && engine_step launcher "$2" ;;
     *) engine_step "${STEP_IDS[$1]}" "$2" ;;
   esac
@@ -1028,6 +1347,10 @@ quit_after_failure() {
     : >"$SETUP_STEP_LOG"
     if restore_config; then
       msg="The setup put this laptop back on $label, and its kiosk is running again."
+      # The custom folder was cleared for the new address, so the old one's data is gone.
+      if [ -n "$RESTORE_CLEARED" ] && [ "$(current_data_dir)" = "$CUSTOM_DATA_DIR" ]; then
+        msg="$msg Its kiosk data was already cleared, so it starts as a new kiosk on $RESTORE_CLEARED."
+      fi
     else
       msg="The setup couldn't restart the $label kiosk. Run the setup again, or see the log."
     fi
@@ -1122,24 +1445,33 @@ OPT_HELP=0
 
 usage() {
   cat <<'EOF'
-Usage: setup.sh [--env prod|rc|dev|edge|custom] [--yes] [--help]
+Usage: setup.sh [--env prod|rc|dev|edge|custom] [--api-url URL]
+                [--portal-url URL] [--channel NAME] [--yes] [--help]
 
 Sets up this Ubuntu laptop as a ServerSherpa kiosk: shows what is installed
 and what is missing, lets you pick the environment, then installs with
 progress and Try again.
 
-  --env NAME   the environment: prod (default on a new laptop), rc, dev, edge,
-               or custom (keep this laptop's current settings)
-  --yes        no questions: stop on any problem (use with --env)
-  --help       show this help
+  --env NAME        the environment: prod (default on a new laptop), rc, dev,
+                    edge, or custom: a server you name (with --api-url), or
+                    else keep this laptop's current settings
+  --api-url URL     with --env custom: the API address of a server you name (a LAN or test server)
+  --portal-url URL  its portal address (default: the API address with api. changed to portal.)
+  --channel NAME    its app version: stable, beta or edge (default: the laptop's current one, or stable)
+  --yes             no questions: stop on any problem (use with --env)
+  --help            show this help
 
 Exit codes: 0 done, 1 quit or failure, 2 bad usage.
 EOF
 }
 
-# parse_args ARGS...: sets OPT_ENV, KIOSK_SETUP_YES and OPT_HELP; 2 = bad usage.
+# parse_args ARGS...: sets OPT_ENV, OPT_API_URL, OPT_PORTAL_URL, OPT_CHANNEL,
+# KIOSK_SETUP_YES and OPT_HELP; 2 = bad usage. --api-url makes OPT_ENV typed
+# (a Custom server); --env custom alone keeps this laptop's current settings.
+# The addresses lose surrounding spaces and trailing slashes; an empty value
+# (--api-url= or --api-url "") is a missing one.
 parse_args() {
-  local env
+  local env opt val reason api=0 portal=0 channel=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --env|--env=*)
@@ -1150,12 +1482,53 @@ parse_args() {
           prod|rc|dev|edge|custom) OPT_ENV=$env ;;
           *) printf "Unknown environment '%s' (use prod, rc, dev, edge or custom).\n" "$env" >&2; return 2 ;;
         esac ;;
+      --api-url|--api-url=*|--portal-url|--portal-url=*|--channel|--channel=*)
+        opt=${1%%=*}
+        if [ "$1" = "$opt" ]; then
+          if [ "$#" -lt 2 ]; then printf '%s needs a value.\n' "$opt" >&2; return 2; fi
+          val=$2; shift
+        else
+          val=${1#*=}
+        fi
+        [ "$opt" = --channel ] || val=$(trim_slashes "$(trim_space "$val")")
+        if [ -z "$val" ]; then printf '%s needs a value.\n' "$opt" >&2; return 2; fi
+        case "$opt" in
+          --api-url) OPT_API_URL=$val; api=1 ;;
+          --portal-url) OPT_PORTAL_URL=$val; portal=1 ;;
+          *) OPT_CHANNEL=$val; channel=1 ;;
+        esac ;;
       --yes|-y) KIOSK_SETUP_YES=1 ;;
       --help|-h) OPT_HELP=1 ;;
       *) printf "Unknown option '%s'. Try --help.\n" "$1" >&2; return 2 ;;
     esac
     shift
   done
+  if [ "$api" = 0 ]; then
+    if [ "$portal" = 1 ] || [ "$channel" = 1 ]; then
+      printf '%s\n' "--portal-url and --channel need --api-url." >&2
+      return 2
+    fi
+    return 0
+  fi
+  case "$OPT_ENV" in
+    ''|custom) ;;
+    *) printf '%s\n' "--api-url, --portal-url and --channel go with --env custom." >&2; return 2 ;;
+  esac
+  if ! reason=$(check_server_url "$OPT_API_URL"); then
+    printf -- '--api-url: %s\n' "$reason" >&2
+    return 2
+  fi
+  if [ "$portal" = 1 ] && ! reason=$(check_server_url "$OPT_PORTAL_URL"); then
+    printf -- '--portal-url: %s\n' "$reason" >&2
+    return 2
+  fi
+  if [ "$channel" = 1 ]; then
+    case "$OPT_CHANNEL" in
+      stable|beta|edge) ;;
+      *) printf "Unknown channel '%s' (use stable, beta or edge).\n" "$OPT_CHANNEL" >&2; return 2 ;;
+    esac
+  fi
+  OPT_ENV=typed
 }
 
 # tty_restore: put the terminal back to normal (a stopped whiptail can leave

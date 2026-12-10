@@ -106,6 +106,7 @@ DEV_API_URL='https://api.dev.serversherpa.com'
 # Each server set keeps its own data folder (KIOSK_VAR_LIB is a testing hook).
 PROD_DATA_DIR="${KIOSK_VAR_LIB:-/var/lib}/serversherpa-kiosk"
 DEV_DATA_DIR="${KIOSK_VAR_LIB:-/var/lib}/serversherpa-kiosk-dev"
+CUSTOM_DATA_DIR="${KIOSK_VAR_LIB:-/var/lib}/serversherpa-kiosk-custom"
 LEGACY_PROJECT='serversherpa-kiosk-laptop'
 LEGACY_FILTER="label=com.docker.compose.project=$LEGACY_PROJECT"
 KIOSK_CONTAINER='serversherpa-kiosk-edge-1'   # project "serversherpa-kiosk", service "edge"
@@ -2073,7 +2074,7 @@ stop_kiosk_for_uninstall() {
 }
 
 uninstall() {
-  local f
+  local f d
   check_rm_target "The install folder (KIOSK_DIR)" "$KIOSK_DIR"
   check_rm_target "The data folder (KIOSK_DATA_DIR)" "$KIOSK_DATA_DIR"
   if [ "$PURGE_DATA" = 1 ] && [ -d "$KIOSK_DATA_DIR" ]; then
@@ -2098,6 +2099,10 @@ uninstall() {
     if [ -d "$KIOSK_DATA_DIR" ]; then
       rm -rf "${KIOSK_DATA_DIR:?}"
       info "Deleted the data folder $KIOSK_DATA_DIR."
+      # The custom folder's owner file names whose data it held: gone with it.
+      d="$KIOSK_DATA_DIR"
+      while [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+      [ "$d" != "$CUSTOM_DATA_DIR" ] || rm -f "${KIOSK_DIR:?}/custom-data-api"
     fi
   else
     info "Kept the data folder $KIOSK_DATA_DIR. It holds the kiosk's identity (its serial and key) and any scans not yet uploaded; reinstalling picks it up again. To delete it too: --uninstall --purge-data."
@@ -2374,6 +2379,69 @@ move_dev_compose() {
   mv -f "$tmp" "$file" || die "Couldn't write $file."
 }
 
+# clear_custom_data (--step clear-custom-data): every typed (Custom) server
+# shares one data folder, $CUSTOM_DATA_DIR. When the laptop moves to a different
+# typed address, that folder is emptied first, unsent scans included (on
+# purpose: they belong to the old server). $KIOSK_DIR/custom-data-api names the
+# server the folder's data belongs to. KIOSK_DATA_DIR (the folder) and
+# OPT_API_URL (--api-url, the new address) come from the caller; no merge_config.
+#   - any folder but $CUSTOM_DATA_DIR, or a symbolic link, is refused;
+#   - the same address: nothing is touched;
+#   - otherwise, if the folder holds anything, stop the kiosk whenever its
+#     compose file exists and docker answers, whatever that file mounts (it may
+#     name the wrong folder, or a container may still run on this one), remove
+#     the owner file, empty the folder (the folder itself stays), then write
+#     the new owner.
+# A failed stop deletes nothing and leaves the owner file as it was; a delete
+# that fails or is cut short leaves no owner file, so an owner file always
+# means the folder's data belongs to that address. The owner
+# line is compared without a carriage return, surrounding spaces or trailing
+# slashes; an address with spaces in it is refused.
+clear_custom_data() {
+  local dir="$KIOSK_DATA_DIR" api="$OPT_API_URL" marker="$KIOSK_DIR/custom-data-api"
+  local file="$KIOSK_DIR/docker-compose.yml" owner='' tmp
+  while [ "${dir%/}" != "$dir" ]; do dir="${dir%/}"; done
+  while [ "${api%/}" != "$api" ]; do api="${api%/}"; done
+  [ "$dir" = "$CUSTOM_DATA_DIR" ] \
+    || die "The clear-custom-data step only clears $CUSTOM_DATA_DIR (got '$dir')."
+  [ -n "$api" ] || die "The clear-custom-data step needs --api-url."
+  check_url_scheme "The API URL" "$api"
+  check_config_value "API URL" "$api"
+  case "$api" in
+    *[[:space:]]*) die "The API URL can't contain spaces." ;;
+  esac
+  if [ -f "$marker" ]; then
+    IFS= read -r owner < "$marker" || true
+    owner="${owner//$'\r'/}"
+    owner="${owner#"${owner%%[![:space:]]*}"}"
+    owner="${owner%"${owner##*[![:space:]]}"}"
+    while [ "${owner%/}" != "$owner" ]; do owner="${owner%/}"; done
+  fi
+  if [ "$owner" = "$api" ]; then
+    info "The kiosk data in $dir is already for $api."
+    return 0
+  fi
+  if [ -L "$dir" ]; then
+    die "$dir is a symbolic link, so the installer won't clear it. Replace the link with a folder, then try again."
+  fi
+  if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+    if [ -f "$file" ] && docker_answers; then
+      compose stop >/dev/null 2>&1 \
+        || die "Couldn't stop the kiosk to clear its data. Check 'systemctl status docker', then try again."
+    fi
+    # The owner goes before the delete: a delete that fails or is cut short
+    # leaves data with no owner, which the next clear empties.
+    rm -f "$marker" || die "Couldn't remove $marker."
+    find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + \
+      || die "Couldn't clear $dir."
+    info "Cleared the kiosk data kept for ${owner:-another server} from $dir, unsent scans included."
+  fi
+  tmp=$(mktemp "$marker.XXXXXX") || die "Couldn't write $marker."
+  TMP_FILES+=("$tmp")
+  { printf '%s\n' "$api" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$marker"; } \
+    || die "Couldn't write $marker."
+}
+
 # ── Google Chrome (Ubuntu) ────────────────────────────────────────────
 chrome_installed() { command -v google-chrome-stable >/dev/null 2>&1; }
 
@@ -2442,8 +2510,8 @@ run_step() {
   KIOSK_NONINTERACTIVE=1
   case "$name" in
     check) setup_docker_cli; check_rows ;;   # no root, no log
-    tools|docker|docker-start|chrome|python3|printers|move-dev-data|download|start|login-items|launcher|restart) ;;
-    *) die "Unknown step '$name'. Steps: check tools docker docker-start chrome python3 printers move-dev-data download start login-items launcher restart." ;;
+    tools|docker|docker-start|chrome|python3|printers|move-dev-data|clear-custom-data|download|start|login-items|launcher|restart) ;;
+    *) die "Unknown step '$name'. Steps: check tools docker docker-start chrome python3 printers move-dev-data clear-custom-data download start login-items launcher restart." ;;
   esac
   [ "$name" != check ] || return 0
   ensure_root "$@"
@@ -2462,6 +2530,7 @@ run_step() {
       ;;
     printers) setup_label_printers ;;
     move-dev-data) setup_docker_cli; move_dev_data ;;
+    clear-custom-data) setup_docker_cli; clear_custom_data ;;
     download)
       merge_config
       setup_docker_cli

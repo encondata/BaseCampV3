@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from conftest import store_docker
@@ -9,7 +11,7 @@ STEP_FUNCS = ("ensure_root check_minimums start_log setup_docker_cli ensure_down
               "enable_docker_autostart wait_for_engine check_compose ensure_chrome ensure_python3 have_python3 "
               "setup_label_printers merge_config find_browser create_data_dir write_config render_compose "
               "migrate_legacy_data prepare_kiosk_image start_kiosk install_login_items install_setup_launcher "
-              "move_dev_data restart_kiosk check_rows")
+              "move_dev_data clear_custom_data restart_kiosk check_rows")
 STUBS = f'for f in {STEP_FUNCS}; do eval "$f() {{ echo $f; }}"; done; OS=Linux; KIOSK_DIR="$PWD/k"; '
 
 
@@ -21,6 +23,7 @@ STUBS = f'for f in {STEP_FUNCS}; do eval "$f() {{ echo $f; }}"; done; OS=Linux; 
     ("python3", ["ensure_python3", "have_python3"]),
     ("printers", ["setup_label_printers"]),
     ("move-dev-data", ["setup_docker_cli", "move_dev_data"]),
+    ("clear-custom-data", ["setup_docker_cli", "clear_custom_data"]),
     ("download", ["merge_config", "setup_docker_cli", "find_browser", "create_data_dir", "write_config",
                   "migrate_legacy_data", "prepare_kiosk_image", "render_compose"]),
     ("start", ["merge_config", "setup_docker_cli", "start_kiosk"]),
@@ -987,3 +990,135 @@ def test_extract_installer_unpacks_without_the_archives_owner(sh, tmp_path):
     calls = tmp_path / "tar.calls"
     sh(f'DOCKER=("{fake}"); tar() {{ echo "tar $*" >> "{calls}"; command tar "$@"; }}; extract_installer i "{dest}"')
     assert "--no-same-owner" in calls.read_text()
+
+
+# ---- clear_custom_data (--step clear-custom-data) ----
+
+def _custom(tmp_path, owner=None, api="http://10.0.0.9:8000/", mounts="custom", docker_rc_stop=0,
+            files=("identity.json", "edge.db", "sub/x"), make_folder=True):
+    inst = tmp_path / "inst"; inst.mkdir(exist_ok=True)
+    varlib = tmp_path / "varlib"; varlib.mkdir(exist_ok=True)
+    custom = varlib / "serversherpa-kiosk-custom"
+    prod = varlib / "serversherpa-kiosk"
+    if make_folder:
+        custom.mkdir()
+        for f in files:
+            (custom / f).parent.mkdir(parents=True, exist_ok=True)
+            (custom / f).write_text("data")
+    mounted = custom if mounts == "custom" else prod
+    (inst / "docker-compose.yml").write_text(f'volumes:\n  - "{mounted}:/data"\n')
+    if owner is not None:
+        (inst / "custom-data-api").write_text(owner)
+    calls = tmp_path / "docker.calls"
+    fake = tmp_path / "docker"
+    fake.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\ncase "$*" in *" stop"*) exit {docker_rc_stop};; esac\nexit 0\n')
+    fake.chmod(0o755)
+    def body(data_dir=custom, url=api):
+        return (f'KIOSK_DIR="{inst}"; DOCKER=("{fake}"); KIOSK_DATA_DIR="{data_dir}"; '
+                f'OPT_API_URL="$API"; clear_custom_data')
+    return inst, varlib, custom, prod, calls, body, {"KIOSK_VAR_LIB": str(varlib), "API": api}
+
+
+def test_clear_custom_data_empties_another_servers_folder(sh, tmp_path):
+    inst, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    r = sh(body(), env=env)
+    assert custom.is_dir() and os.listdir(custom) == []
+    marker = inst / "custom-data-api"
+    assert marker.read_text() == "http://10.0.0.9:8000\n" and (marker.stat().st_mode & 0o777) == 0o644
+    assert "compose" in calls.read_text() and " stop" in calls.read_text()
+    assert (f"Cleared the kiosk data kept for http://10.0.0.5:8000 from {custom}, unsent scans included."
+            in r.stdout)
+
+
+def test_clear_custom_data_keeps_the_same_servers_data(sh, tmp_path):
+    _, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000/\n")
+    env["API"] = "http://10.0.0.5:8000"
+    r = sh(body(), env=env)
+    assert (custom / "identity.json").exists() and not calls.exists()
+    assert f"The kiosk data in {custom} is already for http://10.0.0.5:8000." in r.stdout
+
+
+def test_clear_custom_data_without_an_owner_clears_and_claims(sh, tmp_path):
+    inst, _, custom, _, calls, body, env = _custom(tmp_path, owner=None, mounts="prod", files=("edge.db",))
+    r = sh(body(), env=env)
+    assert os.listdir(custom) == [] and (inst / "custom-data-api").read_text() == "http://10.0.0.9:8000\n"
+    assert " stop" in calls.read_text()
+    assert "another server" in r.stdout
+
+
+def test_clear_custom_data_on_a_new_laptop_writes_only_the_owner(sh, tmp_path):
+    inst, _, custom, _, _, body, env = _custom(tmp_path, make_folder=False)
+    r = sh(body(), env=env)
+    assert r.returncode == 0 and not custom.exists()
+    assert (inst / "custom-data-api").read_text() == "http://10.0.0.9:8000\n"
+
+
+def test_clear_custom_data_refuses_any_other_folder(sh, tmp_path):
+    inst, varlib, custom, prod, _, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    prod.mkdir(); (prod / "identity.json").write_text("prod")
+    r = sh(body(data_dir=prod), env=env, check=False)
+    assert r.returncode != 0
+    assert f"The clear-custom-data step only clears {custom}" in r.stderr
+    assert (prod / "identity.json").read_text() == "prod"
+
+
+def test_clear_custom_data_refuses_a_link(sh, tmp_path):
+    inst, varlib, custom, _, _, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n", make_folder=False)
+    target = tmp_path / "elsewhere"; target.mkdir(); (target / "identity.json").write_text("x")
+    custom.symlink_to(target)
+    r = sh(body(), env=env, check=False)
+    assert r.returncode != 0 and "is a symbolic link" in r.stderr
+    assert (target / "identity.json").read_text() == "x"
+
+
+def test_clear_custom_data_deletes_nothing_when_the_kiosk_wont_stop(sh, tmp_path):
+    inst, _, custom, _, _, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n", docker_rc_stop=1)
+    r = sh(body(), env=env, check=False)
+    assert r.returncode != 0 and (custom / "identity.json").exists()
+    assert (inst / "custom-data-api").read_text() == "http://10.0.0.5:8000\n"
+    assert "Couldn't stop the kiosk to clear its data." in r.stderr
+
+
+@pytest.mark.parametrize("url,msg", [
+    ("", "The clear-custom-data step needs --api-url."),
+    ("10.0.0.5", "must start with http:// or https://"),
+    ("http://x'y", "contains a newline, quote or $ character"),
+    ("http://10.0.0.5:8000 ", "The API URL can't contain spaces."),
+])
+def test_clear_custom_data_needs_a_clean_api_url(sh, tmp_path, url, msg):
+    _, _, custom, _, _, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    env["API"] = url
+    r = sh(body(), env=env, check=False)
+    assert r.returncode != 0 and (custom / "identity.json").exists()
+    assert msg in r.stderr
+
+
+def test_clear_custom_data_stops_the_kiosk_whatever_the_compose_file_mounts(sh, tmp_path):
+    inst, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    (inst / "docker-compose.yml").write_text(f'volumes:\n  - "{custom}/:/data"\n')
+    sh(body(), env=env)
+    assert " stop" in calls.read_text() and os.listdir(custom) == []
+
+
+def test_clear_custom_data_makes_no_docker_calls_for_an_empty_or_missing_folder(sh, tmp_path):
+    _, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n", files=())
+    sh(body(), env=env)
+    assert not calls.exists()
+
+
+@pytest.mark.parametrize("owner", ["http://10.0.0.5:8000\r\n", "  http://10.0.0.5:8000  \n"])
+def test_clear_custom_data_owner_comparison_ignores_cr_and_spaces(sh, tmp_path, owner):
+    _, _, custom, _, calls, body, env = _custom(tmp_path, owner=owner)
+    env["API"] = "http://10.0.0.5:8000"
+    r = sh(body(), env=env)
+    assert (custom / "identity.json").exists() and not calls.exists()
+    assert "is already for" in r.stdout
+
+
+def test_clear_custom_data_drops_the_owner_before_the_delete(sh, tmp_path):
+    # A delete that fails leaves data with no owner, which the next Custom server run clears.
+    inst, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    r = sh('find() { return 1; }; ' + body(), env=env, check=False)
+    assert r.returncode != 0 and f"Couldn't clear {custom}." in r.stderr
+    assert " stop" in calls.read_text() and (custom / "identity.json").exists()
+    assert not (inst / "custom-data-api").exists()
