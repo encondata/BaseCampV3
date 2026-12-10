@@ -7,6 +7,7 @@ import com.serversherpa.kiosk.core.model.HeartbeatResult
 import com.serversherpa.kiosk.core.model.KioskSetupSelection
 import com.serversherpa.kiosk.core.setup.SetupState
 import com.serversherpa.kiosk.data.FakeKioskApi
+import com.serversherpa.kiosk.data.api.KioskJson
 import com.serversherpa.kiosk.data.auth.LoginMethod
 import com.serversherpa.kiosk.core.environment.SavedEnvironment
 import com.serversherpa.kiosk.data.config.KioskConfig
@@ -352,5 +353,15 @@ class HeartbeatTest {
         assertNull(prefs.setupSelection.first())
         assertEquals(SetupState.INCOMPLETE, prefs.setupState.first())
         assertEquals(listOf("c1"), events)
+    }
+
+    @Test fun theReplyDecodesTheScanTypeFieldsAndAnOlderServersReplyStillDecodes() {
+        fun decode(json: String) = KioskJson.decodeFromString(HeartbeatResult.serializer(), json)
+        val full = decode("""{"device_id":"d1","name":"K","registration":"ok","clear_setup":"c1","scan_status":"loaded","scan_status_label":"Loaded"}""")
+        assertEquals("c1", full.clear_setup); assertEquals("loaded", full.scan_status); assertEquals("Loaded", full.scan_status_label)
+        val older = decode("""{"device_id":"d1","name":"K","registration":"ok"}""")
+        assertNull(older.clear_setup); assertNull(older.scan_status); assertNull(older.scan_status_label)
+        val nulls = decode("""{"device_id":"d1","name":"K","registration":"ok","scan_status":null,"scan_status_label":null}""")
+        assertNull(nulls.scan_status); assertNull(nulls.scan_status_label)
     }
 }

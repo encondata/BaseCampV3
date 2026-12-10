@@ -33,8 +33,8 @@ import kotlinx.coroutines.sync.withLock
  * [setupCleared], and acknowledged on an immediate re-beat and every beat
  * after until the reply stops asking for it. A reply with any registration
  * but "none" sets the kiosk's has-been-registered flag. The reply's scan type is written into
- * the saved setup when it differs, unless the setup changed while the beat was out. [stopAndDropReplies]
- * (an environment switch) makes every beat already sent drop its reply.
+ * the saved setup when it differs, unless the setup changed while the beat was out.
+ * [stopAndDropReplies] (an environment switch) makes every beat already sent drop its reply.
  */
 class Heartbeat(
     private val api: KioskApi,
@@ -132,13 +132,16 @@ class Heartbeat(
                 // once per clear: a server repeating the id can't drive a loop.
                 val applied = asked != null && prefs.applySetupClear(asked)
                 _registration.value = RegistrationState.fromWire(result.registration)
+                // Skipped after a clear (the setup is gone) so no extra edit can cancel the announcement.
                 // A failure here must never lose `applied`: the clear's announcement and re-beat still happen.
-                try {
-                    applyScanType(sentSelection, result.scan_status, result.scan_status_label)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    /* the next beat brings the server's value again */
+                if (!applied) {
+                    try {
+                        applyScanType(sentSelection, result.scan_status, result.scan_status_label)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        /* the next beat brings the server's value again */
+                    }
                 }
                 applied
             }
@@ -154,12 +157,13 @@ class Heartbeat(
     }
 
     private suspend fun applyScanType(sentSelection: KioskSetupSelection?, status: String?, rawLabel: String?) {
-        if (status.isNullOrBlank()) return
+        if (status.isNullOrBlank() || sentSelection == null) return
         val label = rawLabel?.takeIf { it.isNotBlank() } ?: status
+        if (sentSelection.scanStatus == status && sentSelection.scanLabel == label) return
         prefs.updateSetupSelection { now ->
             // A selection changed since the beat went out was saved server first, so this reply may predate it; the next beat brings the server's value.
-            if (now != sentSelection || (now.scanStatus == status && now.scanLabel == label)) now
-            else now.copy(scanStatus = status, scanLabel = label)
+            // A setup changed and changed back within one round trip passes this guard; the next beat corrects it.
+            if (now != sentSelection) now else now.copy(scanStatus = status, scanLabel = label)
         }
     }
 }
