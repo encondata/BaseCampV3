@@ -107,6 +107,8 @@
   text-decoration: none;
 }
 .devices-card .devices-card-more:hover { color: var(--text-dark); }
+/* A download link styled as a solid button: no underline */
+.devices-card a.btn-solid { text-decoration: none; }
 .devices-install { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-width: 280px; }
 .devices-install .page-hint, .devices-install .pf-error { margin: 0; text-align: right; }
 .devices-qr { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 160px; text-align: center; }

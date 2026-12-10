@@ -696,6 +696,25 @@ def test_setup_runner_passes_its_ref_to_setup(sh, tmp_path):
     assert r.returncode == 0 and r.stdout == "ref=release/1.2 args=--env dev\n"
 
 
+def test_setup_runner_passes_its_install_folder_to_setup(sh, tmp_path):
+    import os
+    import subprocess
+    from conftest import BASH
+    inst = tmp_path / "it's here"; inst.mkdir()
+    home = tmp_path / "uhome"; home.mkdir()
+    stubs = (f'KIOSK_DIR="{inst}"; desktop_user() {{ printf alice; }}; '
+             f'user_home() {{ printf "%s" "{home}"; }}; as_user() {{ shift; "$@"; }}; '
+             'xdg-user-dir() { return 1; }; id() { echo 501; }; ')
+    sh(stubs + 'install_setup_launcher')
+    runner = inst / "setup-kiosk.sh"
+    assert "KIOSK_DIR=\"$kiosk_dir\" KIOSK_INSTALLER_REF=" in runner.read_text()
+    (inst / "setup.sh").write_text('#!/usr/bin/env bash\nprintf "%s" "$KIOSK_DIR"\n')
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    env.pop("KIOSK_DIR", None)
+    r = subprocess.run([BASH, str(runner)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0 and r.stdout == str(inst)
+
+
 def test_setup_runner_passes_main_for_an_unsafe_ref(sh, tmp_path):
     inst, home, stubs = _launcher_env(tmp_path)
     sh(stubs + 'install_setup_launcher', env={"KIOSK_INSTALLER_REF": "a;rm"})

@@ -2254,9 +2254,10 @@ render_setup_runner() {
 #!/usr/bin/env bash
 # Set up kiosk (desktop launcher): runs setup.sh from the install folder.
 setup=$(sq "$KIOSK_DIR/setup.sh")
+kiosk_dir=$(sq "$KIOSK_DIR")
 rc=0
 if [ -f "\$setup" ]; then
-  KIOSK_INSTALLER_REF='$ref' bash "\$setup" "\$@" || rc=\$?
+  KIOSK_DIR="\$kiosk_dir" KIOSK_INSTALLER_REF='$ref' bash "\$setup" "\$@" || rc=\$?
 else
   echo "The kiosk setup isn't on this laptop (\$setup is missing). Download kiosk-setup.sh from the Devices page, then run: bash ~/Downloads/kiosk-setup.sh"
   rc=1
