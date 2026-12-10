@@ -496,17 +496,18 @@ On Ubuntu the setup keeps production and dev data apart:
 - dev data (the Dev and Edge environments): `/var/lib/serversherpa-kiosk-dev`;
 - custom server data (Custom server): `/var/lib/serversherpa-kiosk-custom`.
 
-All typed servers share it: when a laptop moves to a different custom
-address, the setup empties it first (the kiosk's identity, sign-ins and any
-unsent scans are dropped) and the laptop starts as a new kiosk on that
-server. Going back to the same address keeps it.
-`/opt/serversherpa-kiosk/custom-data-api` records which address the folder
-belongs to.
+Typed servers share it (Prod's or Dev's own address uses that server's
+folder, and a laptop that types the address it already uses keeps its
+folder). When a laptop moves to a different custom address, the setup empties
+the custom folder first (the kiosk's identity, sign-ins and any unsent scans
+are dropped) and the laptop starts as a new kiosk on that server. Going back
+to the same address keeps it. `/opt/serversherpa-kiosk/custom-data-api`
+records which address the folder belongs to.
 
-Switching between server sets keeps both folders. A laptop that was already
-on the dev servers has its data moved, once, from the production folder to
-the dev folder; production data is never moved. A custom `KIOSK_DATA_DIR` is
-never moved.
+Switching between server sets keeps the production and dev folders. A laptop
+that was already on the dev servers has its data moved, once, from the
+production folder to the dev folder; production data is never moved. A custom
+`KIOSK_DATA_DIR` is never moved.
 
 Back this folder up. Deleting it creates a brand-new kiosk, and any scans that
 had not uploaded are lost. Stop the kiosk first so the copy of `edge.db` is

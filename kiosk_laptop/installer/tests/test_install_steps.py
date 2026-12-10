@@ -1113,3 +1113,12 @@ def test_clear_custom_data_owner_comparison_ignores_cr_and_spaces(sh, tmp_path, 
     r = sh(body(), env=env)
     assert (custom / "identity.json").exists() and not calls.exists()
     assert "is already for" in r.stdout
+
+
+def test_clear_custom_data_drops_the_owner_before_the_delete(sh, tmp_path):
+    # A delete that fails leaves data with no owner, which the next Custom server run clears.
+    inst, _, custom, _, calls, body, env = _custom(tmp_path, owner="http://10.0.0.5:8000\n")
+    r = sh('find() { return 1; }; ' + body(), env=env, check=False)
+    assert r.returncode != 0 and f"Couldn't clear {custom}." in r.stderr
+    assert " stop" in calls.read_text() and (custom / "identity.json").exists()
+    assert not (inst / "custom-data-api").exists()

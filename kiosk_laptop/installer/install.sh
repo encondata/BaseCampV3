@@ -2385,9 +2385,12 @@ move_dev_compose() {
 #   - the same address: nothing is touched;
 #   - otherwise, if the folder holds anything, stop the kiosk whenever its
 #     compose file exists and docker answers, whatever that file mounts (it may
-#     name the wrong folder, or a container may still run on this one), empty
-#     the folder (the folder itself stays), then write the new owner.
-# A failed stop deletes nothing and leaves the owner file as it was. The owner
+#     name the wrong folder, or a container may still run on this one), remove
+#     the owner file, empty the folder (the folder itself stays), then write
+#     the new owner.
+# A failed stop deletes nothing and leaves the owner file as it was; a delete
+# that fails or is cut short leaves no owner file, so an owner file always
+# means the folder's data belongs to that address. The owner
 # line is compared without a carriage return, surrounding spaces or trailing
 # slashes; an address with spaces in it is refused.
 clear_custom_data() {
@@ -2422,6 +2425,9 @@ clear_custom_data() {
       compose stop >/dev/null 2>&1 \
         || die "Couldn't stop the kiosk to clear its data. Check 'systemctl status docker', then try again."
     fi
+    # The owner goes before the delete: a delete that fails or is cut short
+    # leaves data with no owner, which the next clear empties.
+    rm -f "$marker" || die "Couldn't remove $marker."
     find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + \
       || die "Couldn't clear $dir."
     info "Cleared the kiosk data kept for ${owner:-another server} from $dir, unsent scans included."

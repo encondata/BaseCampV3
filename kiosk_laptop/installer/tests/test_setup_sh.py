@@ -1013,7 +1013,7 @@ def test_custom_server_table(setup):
 
 MUST_START = ("The address must start with http:// or https:// and a server name or IP, "
               "like http://10.10.48.20:8000.")
-NO_SPECIALS = "The address can't contain spaces, quotes, $ or \\ characters."
+NO_SPECIALS = "The address can't contain spaces, quotes, #, ?, $ or \\ characters."
 
 
 @pytest.mark.parametrize("url,reason", [
@@ -1023,6 +1023,10 @@ NO_SPECIALS = "The address can't contain spaces, quotes, $ or \\ characters."
     ("http://a b", NO_SPECIALS), ("http://x'y", NO_SPECIALS), ('http://x"y', NO_SPECIALS),
     ("http://x$y", NO_SPECIALS), ("http://x\\y", NO_SPECIALS), ("http://x\ty", NO_SPECIALS),
     ("http://x`y", NO_SPECIALS),
+    # No host, and fragments or queries (final review).
+    ("http://:8000", MUST_START), ("http://@x", MUST_START), ("http://?", MUST_START), ("https://#x", MUST_START),
+    ("http://x#y", NO_SPECIALS), ("http://x/docs?y", NO_SPECIALS),
+    ("http://[::1]:8000", ""), ("http://u@h", ""), ("https://h:8443/api/v1", ""),
 ])
 def test_check_server_url(setup, url, reason):
     # The address goes through the environment: never into the bash text.
@@ -1079,7 +1083,7 @@ def test_set_engine_args_for_a_custom_server(setup, tmp_path):
     out = setup(TYPED + 'load_saved_config; set_engine_args typed; '
                 'printf "%s\\n" "${ENGINE_ARGS[@]}" "$ENGINE_DATA_DIR"').stdout
     assert out.splitlines() == ["--api-url", "http://10.0.0.5:8000", "--portal-url", "http://10.0.0.5:5173",
-                                "--channel", "edge", f"{tmp_path}/{CUSTOM_DIR}"]
+                                "--channel", "edge", "--start-fresh", f"{tmp_path}/{CUSTOM_DIR}"]
 
 
 PROD_KEPT = "Its production kiosk data is kept for when you switch back."
@@ -1097,13 +1101,15 @@ CLEARED = (f"The kiosk data kept for {OLD} is cleared, unsent scans included, an
     ("old", OLD, "custom", "", ""),                                # keep current settings: nothing moves or clears
     ("prod", None, "typed", "https://api.serversherpa.com", ""),
     ("hand", OLD, "typed", NEW, ""),
+    ("none", OLD, "typed", NEW, CLEARED),                         # after an uninstall: no move, but a clear
+    ("none", None, "typed", NEW, ""),
 ])
 def test_server_set_note_for_custom_servers(setup, tmp_path, config, owner, to, typed, note):
     if config == "prod":
         write_config(tmp_path, *PROD, "stable")
     elif config == "old":
         write_config(tmp_path, OLD, "http://10.0.0.5:5173", "stable", f"{tmp_path}/{CUSTOM_DIR}")
-    else:
+    elif config == "hand":
         write_config(tmp_path, *PROD, "stable", "/srv/kiosk")
     if owner:
         (tmp_path / "opt" / "custom-data-api").write_text(owner + "\n")
@@ -1125,6 +1131,8 @@ def parse_body(*argv):
      "typed|http://10.0.0.5:8000|http://10.0.0.5:5173|"),
     (["--api-url", "http://10.0.0.5:8000", "--env", "custom"], "typed|http://10.0.0.5:8000||"),
     (["--env", "custom"], "custom|||"),
+    (["--api-url", " http://10.0.0.5:8000/ ", "--portal-url= http://10.0.0.5:5173/ "],
+     "typed|http://10.0.0.5:8000|http://10.0.0.5:5173|"),
 ])
 def test_parse_args_custom_server_flags(setup, argv, want):
     body, env = parse_body(*argv)
@@ -1142,6 +1150,10 @@ def test_parse_args_custom_server_flags(setup, argv, want):
     (["--api-url"], "--api-url needs a value."),
     (["--api-url", "http://x", "--portal-url"], "--portal-url needs a value."),
     (["--api-url", "http://x", "--channel"], "--channel needs a value."),
+    (["--api-url="], "--api-url needs a value."), (["--api-url", "  "], "--api-url needs a value."),
+    (["--api-url", "http://x", "--portal-url="], "--portal-url needs a value."),
+    (["--api-url", "http://x", "--portal-url", ""], "--portal-url needs a value."),
+    (["--api-url", "http://x", "--channel="], "--channel needs a value."),
 ])
 def test_parse_args_custom_server_errors(setup, argv, err):
     body, env = parse_body(*argv)
@@ -1422,12 +1434,17 @@ def test_an_unknown_saved_channel_starts_custom_server_on_stable(setup, tmp_path
 # ── Custom server: the clear step, snapshot and restore ───────────────
 
 NEW_PORTAL = "http://10.0.0.9:5173"
+AGAIN_NEW_KIOSK = ("The setup put this laptop back on Custom, and its kiosk is running again. Its kiosk data was "
+                   f"already cleared, so it starts as a new kiosk on {OLD}.")
 CUSTOM_ARGS = f"--api-url {OLD} --portal-url {OLD_PORTAL} --channel stable"
 CUSTOM_TAIL = ["move-dev-data", "clear-custom-data", "download", "start", "login-items", "launcher"]
 
 # A wrapper over the fake install.sh: its clear-custom-data step writes the
 # --api-url it was given into the owner file, as the real step does, then the
-# fake logs it. When owner.fail names that address, the step fails instead.
+# fake logs it. Two ways it fails, as the real step can: an address named in
+# owner.fail fails like a stop that failed (the owner is left as it was); a
+# clear-custom-data line in engine.fail fails like a delete that failed (the
+# owner was dropped first).
 OWNER_ENGINE = r'''#!/usr/bin/env bash
 d="$(dirname "$0")"; step=''; api=''; prev=''
 for a in "$@"; do
@@ -1436,7 +1453,8 @@ for a in "$@"; do
   prev=$a
 done
 if [ "$step" = clear-custom-data ]; then
-  if [ "$(cat "$d/owner.fail" 2>/dev/null)" = "$api" ]; then echo clear-custom-data >> "$d/engine.fail"
+  if grep -qxF -- "$api" "$d/owner.fail" 2>/dev/null; then echo clear-custom-data >> "$d/engine.fail"
+  elif grep -qx clear-custom-data "$d/engine.fail" 2>/dev/null; then rm -f "$KIOSK_DIR/custom-data-api"
   else printf '%s\n' "$api" > "$KIOSK_DIR/custom-data-api"
   fi
 fi
@@ -1506,7 +1524,7 @@ def test_quit_after_a_failed_custom_switch_restores_the_owner(setup, tmp_path):
     assert back.split("|")[1:3] == [f"--step clear-custom-data --yes --api-url {OLD}", f"{tmp_path}/{CUSTOM_DIR}"]
     restart, = engine_lines(tmp_path, "restart")
     assert "--api-url" not in restart and restart.split("|")[2] == ""
-    assert "The setup put this laptop back on Custom" in wt_calls(tmp_path)[-1]
+    assert AGAIN_NEW_KIOSK in wt_calls(tmp_path)[-1]
 
 
 def test_restore_removes_an_owner_the_snapshot_did_not_have(setup, tmp_path):
@@ -1545,6 +1563,7 @@ def test_restore_says_so_when_the_old_owner_is_not_put_back(setup, tmp_path):
     steps = engine_steps(tmp_path)
     assert steps.count("clear-custom-data") == 2 and "restart" not in steps
     assert "The setup couldn't restart the Custom kiosk. Run the setup again, or see the log." in r.stdout
+    assert not (tmp_path / "opt" / "custom-data-api").exists()   # dropped before the clear that failed
 
 
 def test_snapshot_keeps_the_owner_file(setup, tmp_path):
@@ -1569,3 +1588,145 @@ def test_restore_leaves_the_owner_when_the_snapshot_copy_names_no_address(setup,
     steps = engine_steps(tmp_path)
     assert steps.count("clear-custom-data") == 1 and steps[-1] == "restart"
     assert owner.read_text() == NEW + "\n"
+
+
+# ── Final review fixes ────────────────────────────────────────────────
+
+LAN = "http://10.10.48.20:8000"
+LAN_PORTAL = "http://10.10.48.20:5173"
+LAN_KEPT = f"Its kiosk data for {LAN} is kept for when you switch back."
+
+
+@pytest.mark.parametrize("saved_dir,want", [
+    ("", "varlib/serversherpa-kiosk"), ("varlib/serversherpa-kiosk", "varlib/serversherpa-kiosk"),
+    ("varlib/serversherpa-kiosk-dev/", "varlib/serversherpa-kiosk-dev"), (CUSTOM_DIR, CUSTOM_DIR),
+])
+def test_custom_server_on_the_laptops_own_address_keeps_its_folder(setup, tmp_path, saved_dir, want):
+    # A LAN laptop set up by hand, pressing through Custom server with its own address.
+    write_config(tmp_path, LAN, LAN_PORTAL, "stable", f"{tmp_path}/{saved_dir}" if saved_dir else "")
+    r = setup('load_saved_config; TYPED_API="$U"; data_dir_for typed; echo "|$(server_set_note custom typed)|"',
+              env={"U": LAN + "/"})
+    assert r.stdout == f"{tmp_path}/{want}||\n"   # no move, no note
+
+
+def test_custom_server_run_on_the_laptops_own_address_keeps_its_folder(setup, tmp_path):
+    write_config(tmp_path, LAN, LAN_PORTAL, "stable")
+    r = setup(FLOW + f'main --env custom --api-url {LAN}/ --portal-url {LAN_PORTAL} --yes', check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "clear-custom-data" not in engine_steps(tmp_path)
+    download, = engine_lines(tmp_path, "download")
+    assert download.split("|")[2] == f"{tmp_path}/varlib/serversherpa-kiosk"
+    assert "separate kiosk" not in r.stdout and "is kept" not in r.stdout
+
+
+@pytest.mark.parametrize("config,argv,fresh", [
+    (None, f"--env custom --api-url {OLD} --portal-url {OLD_PORTAL}", True),
+    ("lan", f"--env custom --api-url {NEW} --portal-url {NEW_PORTAL}", True),
+    (None, "--env prod", False), (None, "--env dev", False),
+    (None, "--env custom --api-url https://api.serversherpa.com --portal-url https://portal.serversherpa.com", False),
+    ("old", "--env custom", False),                                   # keep current settings
+    ("lan", f"--env custom --api-url {LAN} --portal-url {LAN_PORTAL}", False),   # its own address, its own folder
+])
+def test_only_the_custom_folder_starts_fresh(setup, tmp_path, config, argv, fresh):
+    # A phase-1 kiosk's data is never copied into the custom folder.
+    if config == "lan":
+        write_config(tmp_path, LAN, LAN_PORTAL, "stable")
+    elif config == "old":
+        write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    r = setup(FLOW + f'main {argv} --yes', check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    download, = engine_lines(tmp_path, "download")
+    assert ("--start-fresh" in download.split("|")[1]) == fresh
+    assert (download.split("|")[2] == f"{tmp_path}/{CUSTOM_DIR}") == fresh
+
+
+@pytest.mark.parametrize("saved_dir,to,note", [
+    ("", "typed", f"This laptop will use a separate kiosk for {NEW}. {LAN_KEPT}"),
+    ("", "dev", f"This laptop will use a separate dev kiosk. {LAN_KEPT}"),
+    ("varlib/serversherpa-kiosk-dev", "prod", f"This laptop will use a separate production kiosk. {LAN_KEPT}"),
+])
+def test_switch_note_names_a_lan_servers_data_by_its_address(setup, tmp_path, saved_dir, to, note):
+    write_config(tmp_path, LAN, LAN_PORTAL, "stable", f"{tmp_path}/{saved_dir}" if saved_dir else "")
+    r = setup(f'load_saved_config; TYPED_API="$U"; server_set_note "$(current_env)" {to}', env={"U": NEW})
+    assert r.stdout == note
+
+
+@pytest.mark.parametrize("saved_dir,to,note", [
+    (CUSTOM_DIR, "prod", "This laptop will use a separate production kiosk. "
+                         "Its current kiosk data is kept for when you switch back."),
+    ("", "typed", f"This laptop will use a separate kiosk for {NEW}. "
+                  "Its current kiosk data is kept for when you switch back."),
+])
+def test_switch_note_without_an_address_to_name(setup, tmp_path, saved_dir, to, note):
+    # A damaged config.env with no API address, and no owner file.
+    write_config(tmp_path, "", "", "stable", f"{tmp_path}/{saved_dir}" if saved_dir else "")
+    r = setup(f'load_saved_config; TYPED_API="$U"; server_set_note "$(current_env)" {to}', env={"U": NEW})
+    assert r.stdout == note
+
+
+def test_yes_mode_after_an_uninstall_says_the_kept_data_is_cleared(setup, tmp_path):
+    (tmp_path / "opt" / "custom-data-api").write_text(OLD + "\n")
+    r = setup(f'OPT_ENV=typed; OPT_API_URL={NEW}; OPT_PORTAL_URL={NEW_PORTAL}; ' + YES_PICK)
+    assert r.stdout.splitlines()[:2] == [CLEARED, "rc=0"]
+
+
+def test_keep_current_settings_on_a_laptop_without_them_points_to_api_url(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    r = setup('OPT_ENV=custom; ' + YES_PICK)
+    assert "rc=1" in r.stdout
+    assert r.stderr == ("This laptop has no custom settings to keep; pass --api-url for a Custom server, "
+                        "or choose prod, rc, dev or edge.\n")
+
+
+def test_restore_message_after_a_reclear_on_another_folder_is_the_usual_one(setup, tmp_path):
+    # Prod laptop whose custom folder belonged to OLD: the re-clear touches no data of the Prod kiosk.
+    write_config(tmp_path, *PROD, "stable")
+    owner = tmp_path / "opt" / "custom-data-api"; owner.write_text(OLD + "\n")
+    (tmp_path / "engine.fail").write_text("start\n")
+    r = setup(FLOW + f'main --env custom --api-url {NEW} --portal-url {NEW_PORTAL} --yes',
+              env=owner_engine(tmp_path), check=False)
+    assert r.returncode == 1
+    assert engine_steps(tmp_path)[-2:] == ["clear-custom-data", "restart"] and owner.read_text() == OLD + "\n"
+    assert "The setup put this laptop back on Prod, and its kiosk is running again." in r.stdout
+    assert "already cleared" not in r.stdout
+
+
+def test_a_failed_forward_clear_is_redone_for_the_old_address(setup, tmp_path):
+    # The delete failed after the owner was dropped: the restore sees no owner and clears for OLD.
+    write_config(tmp_path, OLD, OLD_PORTAL, "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    owner = tmp_path / "opt" / "custom-data-api"; owner.write_text(OLD + "\n")
+    (tmp_path / "engine.fail").write_text("clear-custom-data\n")
+    r = setup(FLOW + f'main --env custom --api-url {NEW} --portal-url {NEW_PORTAL} --yes',
+              env=owner_engine(tmp_path), check=False)
+    assert r.returncode == 1
+    assert engine_steps(tmp_path)[-3:] == ["clear-custom-data", "clear-custom-data", "restart"]
+    assert "download" not in engine_steps(tmp_path)
+    back = engine_lines(tmp_path, "clear-custom-data")[-1]
+    assert back.split("|")[1:3] == [f"--step clear-custom-data --yes --api-url {OLD}", f"{tmp_path}/{CUSTOM_DIR}"]
+    assert owner.read_text() == OLD + "\n"
+    assert AGAIN_NEW_KIOSK in r.stdout
+
+
+def test_a_failed_forward_clear_on_a_new_laptop_leaves_no_owner(setup, tmp_path):
+    (tmp_path / "opt" / "custom-data-api").write_text(OLD + "\n")
+    (tmp_path / "engine.fail").write_text("clear-custom-data\n")
+    r = setup(FLOW + f'main --env custom --api-url {NEW} --portal-url {NEW_PORTAL} --yes',
+              env=owner_engine(tmp_path), check=False)
+    assert r.returncode == 1 and "restart" not in engine_steps(tmp_path)
+    assert not (tmp_path / "opt" / "custom-data-api").exists()
+
+
+def test_going_back_keeps_the_typed_addresses_as_the_next_defaults(setup, tmp_path):
+    r = setup(PICK, answers=["0 typed", f"0 {LAB}", "1",                                  # back from the portal box
+                             "0 typed", f"0 {LAB}", "0 http://portal.x", "0 back",         # back from the version menu
+                             "0 typed", f"0 {LAB}", "0 http://portal.x", "0 edge"])
+    assert f"rc=0 chosen=typed TYPED_CHANNEL=edge TYPED_API={LAB}" in r.stdout
+    assert [b[-1] for b in calls_of(tmp_path, "--inputbox")] == ["", LAB_PORTAL, LAB, LAB_PORTAL,
+                                                                 LAB, "http://portal.x"]
+
+
+def test_plain_going_back_from_an_empty_portal_box_keeps_the_api_address(setup, tmp_path):
+    # A bare IP has no portal to suggest: Enter there goes back, and the API address is kept.
+    r = setup(PICK, env=PLAIN, tty=f"5\n{OLD}\n\n5\n\n{OLD_PORTAL}\n\n")
+    assert f"rc=0 chosen=typed TYPED_CHANNEL=stable TYPED_API={OLD}" in r.stdout
+    assert f"Press Enter to keep: {OLD}, or type back to go back." in (tmp_path / "tty.out").read_text()
