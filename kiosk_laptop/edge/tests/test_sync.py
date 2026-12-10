@@ -437,3 +437,22 @@ async def test_label_station_syncs_as_station_without_a_person(app, cloud):
         body = store.one("SELECT body FROM cache WHERE key = ?", (_person_key(name),))["body"]
         assert json.loads(body) == {"station": name}
     assert store.one("SELECT body FROM cache WHERE key = ?", (client_key,))["body"] == "kept"
+
+
+SETUP_KEY = "/kiosk/setup-options?surface=kiosk_web"
+
+
+async def test_sync_requests_kiosk_web_surface(app, cloud):
+    app.state.upstream.save_session("p-1", refresh_token="r1", access_token="a1", expires_in=900)
+    app.state.syncer.set_target("m-1", "p-1")
+    assert SETUP_KEY in sync_paths("m-1") and "/kiosk/setup-options" not in sync_paths("m-1")
+    old = json.dumps({"developer_only_included": False})
+    app.state.store.run("INSERT INTO cache VALUES (?, 200, ?, 'then')", (SETUP_KEY, old))
+    for path in sync_paths("m-1"):
+        body = {"developer_only_included": True} if path == SETUP_KEY else {"path": path}
+        cloud.get(path).respond(200, json=body)
+    cloud.get(url__regex=r"/kiosk/edge/move-passwords.*").respond(200, json={"moves": []})
+    meta = await app.state.syncer.run()
+    assert meta["last_error"] is None
+    assert app.state.store.one("SELECT body FROM cache WHERE key=?", (SETUP_KEY,))["body"] == old
+    assert app.state.store.one("SELECT 1 FROM cache WHERE key=?", (sync_paths("m-1")[0],))

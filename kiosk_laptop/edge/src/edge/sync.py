@@ -41,16 +41,20 @@ from urllib.parse import quote
 from edge.db import Store, now_iso
 from edge.rfid import processing, station_key
 from edge.rfid.tagreads import note_cache_write
+from edge.routes.proxy import shareable
 from edge.upstream import CloudOffline, ServerChanged, Upstream
 
 log = logging.getLogger("edge.sync")
+
+
+SETUP_OPTIONS = "/kiosk/setup-options?surface=kiosk_web"
 
 
 def sync_paths(initiative_id: str) -> list[str]:
     q = f"initiative_id={quote(initiative_id, safe='')}"
     return [f"/kiosk/sync/assets?{q}", "/kiosk/sync/people", f"/kiosk/sync/containers?{q}",
             f"/kiosk/sync/client-assets?{q}", f"/kiosk/sync/trucks?{q}",
-            f"/kiosk/sync/label-templates?{q}", "/kiosk/labels/vocab", "/kiosk/setup-options"]
+            f"/kiosk/sync/label-templates?{q}", "/kiosk/labels/vocab", SETUP_OPTIONS]
 
 
 STATION_SYNC = ("assets", "containers", "people", "client-assets", "label-templates")
@@ -180,6 +184,8 @@ class Syncer:
             error = _join(error, f"move_passwords_http_{moves.status_code}")
         with self.store.tx() as c:
             for path, body in pulled:
+                if not shareable(path, body):
+                    continue
                 c.execute("INSERT INTO cache (key, status, body, stored_at) VALUES (?, 200, ?, ?) "
                           "ON CONFLICT(key) DO UPDATE SET status = 200, body = excluded.body, "
                           "stored_at = excluded.stored_at", (path, body, now_iso()))
@@ -224,6 +230,8 @@ class Syncer:
             return self._error("offline")
         with self.store.tx() as c:
             for key, body in pulled:
+                if not shareable(key, body):
+                    continue
                 c.execute("INSERT INTO cache (key, status, body, stored_at) VALUES (?, 200, ?, ?) "
                           "ON CONFLICT(key) DO UPDATE SET status = 200, body = excluded.body, "
                           "stored_at = excluded.stored_at", (key, body, now_iso()))

@@ -55,14 +55,14 @@ async def test_move_locked_session_cannot_read_another_moves_cache(app, client):
 async def test_offline_setup_options_filtered_for_move_session(app, client):
     body = {"initiatives": [{"id": "m-1"}, {"id": "m-2"}], "scan_types": [],
             "sites": [{"id": "s-1", "name": "Dock 4"}, {"id": "s-2", "name": "Yard"}]}
-    app.state.store.run("INSERT INTO cache VALUES ('/kiosk/setup-options', 200, ?, 'now')",
+    app.state.store.run("INSERT INTO cache VALUES ('/kiosk/setup-options?surface=kiosk_web', 200, ?, 'now')",
                         (json.dumps(body),))
     hdrs = make_session(app, kiosk_move={"initiative_id": "m-1", "name": "Move"})
-    r = await client.get("/kiosk/setup-options", headers=hdrs)
+    r = await client.get("/kiosk/setup-options?surface=kiosk_web", headers=hdrs)
     assert [i["id"] for i in r.json()["initiatives"]] == ["m-1"]
     # as online: a move-password session gets no site list (it can't set up with no move)
     assert r.json()["sites"] == []
-    r = await client.get("/kiosk/setup-options", headers=make_session(app))
+    r = await client.get("/kiosk/setup-options?surface=kiosk_web", headers=make_session(app))
     assert [s["id"] for s in r.json()["sites"]] == ["s-1", "s-2"]
 
 
@@ -289,3 +289,28 @@ async def test_synced_label_templates_are_served_offline(app, client, cloud):
     r = await client.get(key, headers=hdrs)
     assert r.status_code == 200 and r.json() == {"templates": [{"id": "t-1"}]}
     assert r.headers["x-edge-cache"] == "hit"
+
+
+SETUP_KEY = "/kiosk/setup-options?surface=kiosk_web"
+
+
+async def test_developer_setup_options_not_cached(app, client, cloud):
+    _online_as(app)
+    old = json.dumps({"developer_only_included": False, "scan_types": ["a"]})
+    app.state.store.run("INSERT INTO cache VALUES (?, 200, ?, 'then')", (SETUP_KEY, old))
+    dev = {"developer_only_included": True, "scan_types": ["a", "dev-only"]}
+    cloud.get("/kiosk/setup-options").respond(200, json=dev)
+    r = await client.get(SETUP_KEY, headers=make_session(app))
+    assert r.status_code == 200 and r.json() == dev
+    row = app.state.store.one("SELECT body FROM cache WHERE key=?", (SETUP_KEY,))
+    assert row["body"] == old
+
+
+async def test_non_developer_setup_options_cached(app, client, cloud):
+    _online_as(app)
+    body = {"developer_only_included": False, "scan_types": ["a"]}
+    cloud.get("/kiosk/setup-options").respond(200, json=body)
+    r = await client.get(SETUP_KEY, headers=make_session(app))
+    assert r.status_code == 200
+    row = app.state.store.one("SELECT body FROM cache WHERE key=?", (SETUP_KEY,))
+    assert json.loads(row["body"]) == body
