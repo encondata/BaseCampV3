@@ -46,6 +46,7 @@ def test_current_env_reads_the_saved_config(setup, tmp_path):
 @pytest.mark.parametrize("env,saved,want", [
     ("prod", "", "varlib/serversherpa-kiosk"), ("rc", "varlib/serversherpa-kiosk-dev", "varlib/serversherpa-kiosk"),
     ("dev", "varlib/serversherpa-kiosk", "varlib/serversherpa-kiosk-dev"), ("edge", "", "varlib/serversherpa-kiosk-dev"),
+    ("prod", "varlib/serversherpa-kiosk-custom", "varlib/serversherpa-kiosk"),
 ])
 def test_data_dir_for_follows_the_server_set(setup, tmp_path, env, saved, want):
     write_config(tmp_path, *PROD, "stable", f"{tmp_path}/{saved}" if saved else "")
@@ -498,7 +499,9 @@ def test_yes_mode_stops_on_a_problem(setup, tmp_path):
 def test_bad_arguments(setup):
     r = setup('main --env nightly', check=False)
     assert r.returncode == 2 and "prod, rc, dev, edge or custom" in r.stderr
-    assert "--env" in setup('main --help').stdout
+    help_ = setup('main --help').stdout
+    for s in ("--env", "--api-url URL", "--portal-url URL", "--channel NAME"):
+        assert s in help_
 
 
 def test_restart_now_reboots(setup, tmp_path):
@@ -991,3 +994,185 @@ def test_yes_mode_on_a_new_laptop_takes_the_served_env(setup, tmp_path):
     r = setup("KIOSK_SERVED_ENV='dev'; KIOSK_SETUP_YES=1; load_saved_config; CURRENT_ENV=$(current_env); "
               'pick_env; echo "chosen=$CHOSEN_ENV"')
     assert "chosen=dev" in r.stdout
+
+
+# ── Custom server: a typed API address ────────────────────────────────
+
+OLD = "http://10.0.0.5:8000"
+NEW = "http://10.0.0.9:8000"
+CUSTOM_DIR = "varlib/serversherpa-kiosk-custom"
+TYPED = 'TYPED_API=http://10.0.0.5:8000; TYPED_PORTAL=http://10.0.0.5:5173; TYPED_CHANNEL=edge; '
+
+
+def test_custom_server_table(setup):
+    out = setup(TYPED + 'for f in env_api env_portal env_channel env_label env_short_label env_desc; do '
+                '"$f" typed; echo; done').stdout
+    assert out.splitlines() == ["http://10.0.0.5:8000", "http://10.0.0.5:5173", "edge", "Custom server", "Custom",
+                                "Type a server address (a LAN or test server)"]
+
+
+MUST_START = ("The address must start with http:// or https:// and a server name or IP, "
+              "like http://10.10.48.20:8000.")
+NO_SPECIALS = "The address can't contain spaces, quotes, $ or \\ characters."
+
+
+@pytest.mark.parametrize("url,reason", [
+    ("http://10.10.48.20:8000", ""), ("https://api.example.com", ""), ("http://kiosk-lab:8000/api", ""),
+    ("", "Type an address, like http://10.10.48.20:8000."),
+    ("10.10.48.20:8000", MUST_START), ("ftp://x", MUST_START), ("http://", MUST_START), ("http:///x", MUST_START),
+    ("http://a b", NO_SPECIALS), ("http://x'y", NO_SPECIALS), ('http://x"y', NO_SPECIALS),
+    ("http://x$y", NO_SPECIALS), ("http://x\\y", NO_SPECIALS), ("http://x\ty", NO_SPECIALS),
+    ("http://x`y", NO_SPECIALS),
+])
+def test_check_server_url(setup, url, reason):
+    # The address goes through the environment: never into the bash text.
+    r = setup('check_server_url "$U"; echo " rc=$?"', env={"U": url})
+    assert r.stdout == f"{reason} rc={1 if reason else 0}\n"
+
+
+@pytest.mark.parametrize("api,portal", [
+    ("https://api.example.com", "https://portal.example.com"), ("http://api.lab:8000", "http://portal.lab:8000"),
+    ("https://api.example.com//", "https://portal.example.com"),
+    ("http://10.10.48.20:8000", ""), ("https://apiary.example.com", ""),
+])
+def test_derive_portal(setup, api, portal):
+    assert setup('derive_portal "$U"', env={"U": api}).stdout == portal
+
+
+@pytest.mark.parametrize("hand_set", [False, True])
+@pytest.mark.parametrize("api,want", [
+    ("http://10.0.0.5:8000", CUSTOM_DIR),
+    ("https://api.serversherpa.com/", "varlib/serversherpa-kiosk"),
+    ("https://api.dev.serversherpa.com", "varlib/serversherpa-kiosk-dev"),
+])
+def test_data_dir_for_custom_server(setup, tmp_path, api, want, hand_set):
+    write_config(tmp_path, *PROD, "stable", "/srv/kiosk" if hand_set else "")
+    out = setup('load_saved_config; TYPED_API="$U"; data_dir_for typed', env={"U": api}).stdout
+    assert out == ("/srv/kiosk" if hand_set else f"{tmp_path}/{want}")
+
+
+@pytest.mark.parametrize("api,saved,want", [
+    (None, "", "varlib/serversherpa-kiosk"),                       # no config yet
+    (PROD[0], "", "varlib/serversherpa-kiosk"),
+    (DEV[0], "", "varlib/serversherpa-kiosk-dev"),                 # move-dev-data moves it first
+    (DEV[0] + "/", "varlib/serversherpa-kiosk/", "varlib/serversherpa-kiosk-dev"),
+    (DEV[0], "varlib/serversherpa-kiosk-dev", "varlib/serversherpa-kiosk-dev"),
+    (OLD, CUSTOM_DIR + "/", CUSTOM_DIR),
+    (OLD, "", "varlib/serversherpa-kiosk"),
+    (DEV[0], "/srv/kiosk/", "/srv/kiosk"),
+])
+def test_current_data_dir(setup, tmp_path, api, saved, want):
+    if api is not None:
+        write_config(tmp_path, api, "", "stable", f"{tmp_path}/{saved}" if saved.startswith("varlib") else saved)
+    out = setup('load_saved_config; current_data_dir').stdout
+    assert out == (want if want.startswith("/") else f"{tmp_path}/{want}")
+
+
+def test_custom_owner_reads_the_first_line_like_install_sh(setup, tmp_path):
+    assert setup('custom_owner').stdout == ""
+    (tmp_path / "opt" / "custom-data-api").write_text(" \thttp://10.0.0.5:8000// \r\nhttp://second\n")
+    assert setup('custom_owner').stdout == "http://10.0.0.5:8000"
+
+
+def test_set_engine_args_for_a_custom_server(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    out = setup(TYPED + 'load_saved_config; set_engine_args typed; '
+                'printf "%s\\n" "${ENGINE_ARGS[@]}" "$ENGINE_DATA_DIR"').stdout
+    assert out.splitlines() == ["--api-url", "http://10.0.0.5:8000", "--portal-url", "http://10.0.0.5:5173",
+                                "--channel", "edge", f"{tmp_path}/{CUSTOM_DIR}"]
+
+
+PROD_KEPT = "Its production kiosk data is kept for when you switch back."
+CLEARED = (f"The kiosk data kept for {OLD} is cleared, unsent scans included, and this laptop starts as a "
+           f"new kiosk on {NEW}.")
+
+
+@pytest.mark.parametrize("config,owner,to,typed,note", [
+    ("prod", None, "typed", NEW, f"This laptop will use a separate kiosk for {NEW}. {PROD_KEPT}"),
+    ("prod", OLD, "typed", NEW, f"This laptop will use a separate kiosk for {NEW}. {PROD_KEPT} {CLEARED}"),
+    ("old", OLD, "typed", NEW, CLEARED),
+    ("old", OLD, "typed", OLD + "/", ""),
+    ("old", OLD, "prod", "", f"This laptop will use a separate production kiosk. Its kiosk data for {OLD} is kept "
+                             "for when you switch back."),
+    ("old", OLD, "custom", "", ""),                                # keep current settings: nothing moves or clears
+    ("prod", None, "typed", "https://api.serversherpa.com", ""),
+    ("hand", OLD, "typed", NEW, ""),
+])
+def test_server_set_note_for_custom_servers(setup, tmp_path, config, owner, to, typed, note):
+    if config == "prod":
+        write_config(tmp_path, *PROD, "stable")
+    elif config == "old":
+        write_config(tmp_path, OLD, "http://10.0.0.5:5173", "stable", f"{tmp_path}/{CUSTOM_DIR}")
+    else:
+        write_config(tmp_path, *PROD, "stable", "/srv/kiosk")
+    if owner:
+        (tmp_path / "opt" / "custom-data-api").write_text(owner + "\n")
+    r = setup(f'load_saved_config; TYPED_API="$U"; server_set_note "$(current_env)" {to}', env={"U": typed})
+    assert r.stdout == note
+
+
+def parse_body(*argv):
+    """parse_args with ARGV, each passed through the environment: (body, env)."""
+    return ('set -- ' + ' '.join(f'"$A{i}"' for i in range(len(argv))) + '; parse_args "$@"',
+            {f"A{i}": a for i, a in enumerate(argv)})
+
+
+@pytest.mark.parametrize("argv,want", [
+    (["--env", "custom", "--api-url", "http://10.0.0.5:8000/", "--channel", "edge"], "typed|http://10.0.0.5:8000||edge"),
+    (["--env=custom", "--api-url=http://10.0.0.5:8000", "--portal-url=http://10.0.0.5:5173/", "--channel=beta"],
+     "typed|http://10.0.0.5:8000|http://10.0.0.5:5173|beta"),
+    (["--api-url", "http://10.0.0.5:8000", "--portal-url", "http://10.0.0.5:5173"],
+     "typed|http://10.0.0.5:8000|http://10.0.0.5:5173|"),
+    (["--api-url", "http://10.0.0.5:8000", "--env", "custom"], "typed|http://10.0.0.5:8000||"),
+    (["--env", "custom"], "custom|||"),
+])
+def test_parse_args_custom_server_flags(setup, argv, want):
+    body, env = parse_body(*argv)
+    r = setup(body + '; echo "$OPT_ENV|$OPT_API_URL|$OPT_PORTAL_URL|$OPT_CHANNEL"', env=env)
+    assert r.stdout == want + "\n"
+
+
+@pytest.mark.parametrize("argv,err", [
+    (["--env", "prod", "--api-url", "http://x"], "--api-url, --portal-url and --channel go with --env custom."),
+    (["--portal-url", "http://x"], "--portal-url and --channel need --api-url."),
+    (["--channel", "beta"], "--portal-url and --channel need --api-url."),
+    (["--api-url", "10.0.0.5"], f"--api-url: {MUST_START}"),
+    (["--api-url", "http://x", "--portal-url", "http://a b"], f"--portal-url: {NO_SPECIALS}"),
+    (["--api-url", "http://x", "--channel", "nightly"], "Unknown channel 'nightly' (use stable, beta or edge)."),
+    (["--api-url"], "--api-url needs a value."),
+    (["--api-url", "http://x", "--portal-url"], "--portal-url needs a value."),
+    (["--api-url", "http://x", "--channel"], "--channel needs a value."),
+])
+def test_parse_args_custom_server_errors(setup, argv, err):
+    body, env = parse_body(*argv)
+    r = setup(body, env=env, check=False)
+    assert r.returncode == 2 and r.stderr == err + "\n"
+
+
+YES_PICK = ('KIOSK_SETUP_YES=1; load_saved_config; CURRENT_ENV=$(current_env); pick_env; echo "rc=$?"; '
+            'echo "CHOSEN_ENV=$CHOSEN_ENV TYPED_API=$TYPED_API TYPED_PORTAL=$TYPED_PORTAL TYPED_CHANNEL=$TYPED_CHANNEL"')
+
+
+def test_yes_mode_custom_server(setup, tmp_path):
+    write_config(tmp_path, *PROD, "stable")
+    r = setup(f'OPT_ENV=typed; OPT_API_URL={OLD}; OPT_PORTAL_URL=http://10.0.0.5:5173; ' + YES_PICK)
+    assert r.stdout.splitlines() == [
+        f"This laptop will use a separate kiosk for {OLD}. {PROD_KEPT}", "rc=0",
+        f"CHOSEN_ENV=typed TYPED_API={OLD} TYPED_PORTAL=http://10.0.0.5:5173 TYPED_CHANNEL=stable"]
+    r = setup('OPT_ENV=typed; OPT_API_URL=https://api.lab.example.com; OPT_CHANNEL=edge; ' + YES_PICK)
+    assert r.stdout.splitlines()[-1] == ("CHOSEN_ENV=typed TYPED_API=https://api.lab.example.com "
+                                         "TYPED_PORTAL=https://portal.lab.example.com TYPED_CHANNEL=edge")
+    write_config(tmp_path, *PROD, "beta")
+    r = setup('OPT_ENV=typed; OPT_API_URL=https://api.lab.example.com; ' + YES_PICK)
+    assert r.stdout.splitlines()[-1].endswith(" TYPED_CHANNEL=beta")
+    r = setup(f'OPT_ENV=typed; OPT_API_URL={OLD}; ' + YES_PICK)
+    assert "rc=1" in r.stdout and "CHOSEN_ENV= " in r.stdout
+    assert r.stderr == f"Can't work out the portal address from {OLD}; pass --portal-url.\n"
+
+
+def test_yes_mode_installs_a_custom_server(setup, tmp_path):
+    r = setup(FLOW + f'main --env custom --api-url {OLD}/ --portal-url http://10.0.0.5:5173 --yes', check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    download = next(l for l in (tmp_path / "engine.log").read_text().splitlines() if l.startswith("download|"))
+    assert f"--api-url {OLD} --portal-url http://10.0.0.5:5173 --channel stable" in download
+    assert download.split("|")[2] == f"{tmp_path}/{CUSTOM_DIR}"
