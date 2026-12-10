@@ -353,3 +353,72 @@ async def test_preview_rows_do_not_ship_the_internal_changes_map(
     again = await client.post(f"{base(resp.json()['job_id'])}/preview",
                               headers=admin_hdrs, json={})
     assert all("changes" not in r for r in again.json()["rows"])
+
+
+# ── statuses follow the Portal setting ──────────────────────────────
+
+async def _set_portal(db, key, value):
+    from serversherpa.db.models import StatusValue
+    row = await db.scalar(select(StatusValue).where(
+        StatusValue.record_type == "asset", StatusValue.key == key))
+    row.availability = {"portal": value, "kiosk_web": "yes", "kiosk_app": "yes"}
+    await db.commit()
+
+
+async def _two_keys(db):
+    from serversherpa.db.models import StatusValue
+    keys = list(await db.scalars(select(StatusValue.key).where(
+        StatusValue.record_type == "asset").order_by(StatusValue.sort_order).limit(2)))
+    assert len(keys) == 2
+    return keys
+
+
+async def _preview_row(client, headers, content):
+    resp = await upload(client, headers, content)
+    assert resp.status_code == 201, resp.text
+    return resp.json()["preview"]["rows"][0]
+
+
+async def test_unchanged_hidden_status_is_not_flagged(client, db, seeded_user, admin_hdrs):
+    hidden, _ = await _two_keys(db)
+    await _set_portal(db, hidden, "no")
+    await mk_asset(db, 100, "SN-A", status=hidden)
+    resp = await upload(client, admin_hdrs, CSV + f"100,,,,,,,,,,,{hidden},\n")
+    preview = resp.json()["preview"]
+    assert preview["rows"] == [] and preview["counts"]["unchanged"] == 1
+    assert preview["can_commit"]
+
+
+async def test_changing_to_portal_no_status_is_flagged(client, db, seeded_user, admin_hdrs):
+    hidden, current = await _two_keys(db)
+    await _set_portal(db, hidden, "no")
+    await mk_asset(db, 100, "SN-A", status=current)
+    row = await _preview_row(client, admin_hdrs, CSV + f"100,,,,,,,,,,,{hidden},\n")
+    assert row["action"] == "attention"
+    assert [(i["field"], i["kind"]) for i in row["issues"]] == [("status", "unknown")]
+
+
+async def test_dev_status_needs_developer_applier(client, db, seeded_user, admin_hdrs):
+    devkey, current = await _two_keys(db)
+    await _set_portal(db, devkey, "dev")
+    await mk_asset(db, 100, "SN-A", status=current)
+    body = CSV + f"100,,,,,,,,,,,{devkey},\n"
+    row = await _preview_row(client, admin_hdrs, body)
+    assert row["action"] == "attention"
+
+    person = await db.scalar(select(Person).where(Person.email == "ada@test.example.com"))
+    db.add(PersonRole(person_id=person.id, role="developer"))
+    await db.commit()
+    row = await _preview_row(client, admin_hdrs, body)
+    assert row["action"] == "update" and row["diff"]["status"]["new"]
+
+
+async def test_template_reference_lists_follow_portal(client, db, seeded_user, admin_hdrs):
+    hidden, shown = await _two_keys(db)
+    await _set_portal(db, hidden, "no")
+    resp = await client.get("/assets/bulk-update/template?format=xlsx", headers=admin_hdrs)
+    wb = openpyxl.load_workbook(io.BytesIO(resp.content))
+    cells = [str(c.value) for ws in [wb["Reference"]] for r in ws.iter_rows() for c in r
+             if c.value]
+    assert any(c.startswith(f"{shown} ") for c in cells)
+    assert not any(c.startswith(f"{hidden} ") for c in cells)
