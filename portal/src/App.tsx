@@ -308,6 +308,9 @@ export default function App() {
                 <Route path="/admin/status-rules" element={
                   <ProtectedRoute resource="status_rules"><StatusRules /></ProtectedRoute>
                 } />
+                <Route path="/admin/variables" element={
+                  <ProtectedRoute resource="devtools"><Variables /></ProtectedRoute>
+                } />
                 <Route path="/dev" element={<ProtectedRoute resource="devtools"><Dev /></ProtectedRoute>} />
                 <Route path="/dev/system-config" element={
                   <ProtectedRoute resource="devtools"><SystemConfig /></ProtectedRoute>
@@ -315,9 +318,7 @@ export default function App() {
                 <Route path="/dev/database" element={
                   <ProtectedRoute resource="devtools"><DevDatabase /></ProtectedRoute>
                 } />
-                <Route path="/dev/database/variables" element={
-                  <ProtectedRoute resource="devtools"><Variables /></ProtectedRoute>
-                } />
+                <Route path="/dev/database/variables" element={<LegacyRedirect to="/admin/variables" />} />
                 <Route path="/dev/matching-rules" element={
                   <ProtectedRoute resource="devtools"><MatchingRules /></ProtectedRoute>
                 } />

@@ -5,8 +5,9 @@
  * it is plain data (plus inline SVG icons) with no hooks, no context, and
  * no API client behind it, which keeps it loadable in a bare node test
  * environment. godmode.test.ts asserts against NAV_SECTIONS directly —
- * notably that the Variables item keeps `godOnly: true`, the only thing
- * hiding it from a developer who has not unlocked god mode.
+ * notably that Matching rules keeps `godOnly: true`, the only thing hiding
+ * it from a developer who has not unlocked god mode, and that Variables
+ * (under Admin) needs only the developer-only `devtools` permission.
  */
 
 import { type ReactNode } from 'react';
@@ -675,6 +676,17 @@ export const NAV_SECTIONS: NavSection[] = [
           </svg>
         ),
       },
+      {
+        to: '/admin/variables',
+        label: 'Variables',
+        resource: 'devtools',
+        icon: (
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+               strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 6h16M4 12h16M4 18h10" />
+          </svg>
+        ),
+      },
     ],
   },
   {
@@ -798,18 +810,6 @@ export const NAV_SECTIONS: NavSection[] = [
             <ellipse cx="12" cy="6" rx="8" ry="3" />
             <path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6" />
             <path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" />
-          </svg>
-        ),
-      },
-      {
-        to: '/dev/database/variables',
-        label: 'Variables',
-        resource: 'devtools',
-        godOnly: true,
-        icon: (
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-               strokeLinecap="round" strokeLinejoin="round">
-            <path d="M4 6h16M4 12h16M4 18h10" />
           </svg>
         ),
       },

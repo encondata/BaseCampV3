@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /**
  * The nav-filtering wiring. lib/godmode.test.ts already covers
- * isNavItemVisible in isolation and pins `godOnly: true` on the Variables
- * item; what is asserted here is that AppShell actually routes every nav item
- * through that gate, which no unit test can see. Also covers the
+ * isNavItemVisible in isolation and pins `godOnly: true` on the Matching
+ * rules item; what is asserted here is that AppShell actually routes every
+ * nav item through that gate, which no unit test can see. Also covers the
  * collapsible-nav shell: rail/hidden modes, the flyout, the hidden-mode
  * overlay, the collapse toggle, and the Ctrl/⌘+\ shortcut.
  */
@@ -117,7 +117,7 @@ it('hides a godOnly item from a permitted user who has not unlocked god mode', (
 
   renderShell();
 
-  expect(screen.queryByText('Variables')).toBeNull();
+  expect(screen.queryByText('Matching rules')).toBeNull();
 });
 
 it('reveals a godOnly item once god mode is unlocked', () => {
@@ -126,7 +126,7 @@ it('reveals a godOnly item once god mode is unlocked', () => {
 
   renderShell();
 
-  expect(screen.getByText('Variables')).toBeDefined();
+  expect(screen.getByText('Matching rules')).toBeDefined();
 });
 
 it('hides an item the user cannot view even in god mode', () => {
@@ -135,6 +135,19 @@ it('hides an item the user cannot view even in god mode', () => {
 
   renderShell();
 
+  expect(screen.queryByText('Matching rules')).toBeNull();
+});
+
+it('shows Variables to a devtools holder without god mode, and to no one else', () => {
+  auth.can = () => true;
+  auth.godMode = false;
+  renderShell();
+  expect(screen.getByText('Variables')).toBeDefined();
+  cleanup();
+
+  auth.can = (resource) => resource !== 'devtools';
+  auth.godMode = true;
+  renderShell();
   expect(screen.queryByText('Variables')).toBeNull();
 });
 

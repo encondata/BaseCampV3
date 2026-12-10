@@ -52,19 +52,26 @@ describe('minRank gating', () => {
 });
 
 describe('NAV_SECTIONS', () => {
-  // Asserts against the REAL nav table, not a stand-in. `godOnly: true` on the
-  // Variables item is the only thing keeping it out of the sidebar for a
-  // developer who has not unlocked god mode — drop the flag and this fails.
-  it('hides Variables without god mode even when devtools is held', () => {
-    const item = NAV_SECTIONS
-      .flatMap((s) => s.items)
-      .find((i) => i.to === '/dev/database/variables');
+  // Asserts against the REAL nav table, not a stand-in. Variables lives under
+  // Admin (moved out of Developer 2026-12-10) and needs only the
+  // developer-only `devtools` permission — no god mode.
+  it('shows Variables under Admin to a devtools holder without god mode', () => {
+    const admin = NAV_SECTIONS.find((s) => s.label === 'Admin');
+    const item = admin?.items.find((i) => i.to === '/admin/variables');
 
-    expect(item, 'no nav item for /dev/database/variables').toBeDefined();
-    expect(isNavItemVisible(item!, canAll, false, 0, true)).toBe(false);
-    expect(isNavItemVisible(item!, canAll, true, 0, true)).toBe(true);
+    expect(item, 'no Admin nav item for /admin/variables').toBeDefined();
+    expect(item!.resource).toBe('devtools');
+    expect(item!.godOnly).toBeFalsy();
+    expect(isNavItemVisible(item!, canAll, false, 0, true)).toBe(true);
+    expect(isNavItemVisible(item!, canAllBut('devtools'), true, 0, true)).toBe(false);
+
+    const developer = NAV_SECTIONS.find((s) => s.label === 'Developer');
+    expect(developer?.items.map((i) => i.label)).not.toContain('Variables');
   });
 
+  // `godOnly: true` on Matching rules is the only thing keeping it out of the
+  // sidebar for a developer who has not unlocked god mode — drop the flag and
+  // this fails.
   it('hides Matching rules without god mode even when devtools is held', () => {
     const item = NAV_SECTIONS
       .flatMap((s) => s.items)

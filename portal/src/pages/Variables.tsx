@@ -87,7 +87,7 @@ export default function Variables() {
     <div className="portal-page">
       <div className="dir-head">
         <div>
-          <div className="eyebrow">System</div>
+          <div className="eyebrow">Admin</div>
           <h1 className="page-title">Variables</h1>
           <p className="page-hint">
             Controlled vocabularies shared across the portal — statuses, site types, worker

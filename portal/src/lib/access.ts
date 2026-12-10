@@ -48,10 +48,10 @@ export const ROUTE_RESOURCE: Record<string, string> = {
   '/access': 'access',
   '/assets/models': 'asset_models',
   '/admin/status-rules': 'status_rules',
+  '/admin/variables': 'devtools',
   '/audit': 'audit',
   '/dev': 'devtools',
   '/dev/database': 'devtools',
-  '/dev/database/variables': 'devtools',
   '/dev/matching-rules': 'devtools',
 };
 

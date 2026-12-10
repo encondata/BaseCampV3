@@ -43,12 +43,12 @@ const CRUMBS: Record<string, string[]> = {
   '/hardware/routers': ['Scanning Hardware', 'Routers'],
   '/assets/models': ['Assets', 'Makes / Models'],
   '/admin/status-rules': ['Admin', 'Status rules'],
+  '/admin/variables': ['Admin', 'Variables'],
   '/settings': ['System', 'Settings'],
   '/system/notifications': ['System', 'Notifications'],
   '/me': ['Account', 'My profile'],
   '/notifications': ['Account', 'Notifications'],
   '/dev': ['Portal', 'Developer tools'],
-  '/dev/database/variables': ['Portal', 'Developer tools', 'Database', 'Variables'],
   '/dev/matching-rules': ['Portal', 'Developer tools', 'Matching rules'],
 };
 
