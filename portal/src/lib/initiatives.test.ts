@@ -229,7 +229,7 @@ function statusValue(key: string, progress_weight: number | null): StatusValue {
   return {
     record_type: 'asset', key, label: key, description: '',
     color: '#000000', sort_order: 0, is_active: true, usage_count: null,
-    progress_weight,
+    progress_weight, availability: null,
   };
 }
 

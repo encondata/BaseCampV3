@@ -70,13 +70,13 @@ const INITIATIVES: InitiativeItem[] = [
 
 const STATUSES: StatusValue[] = [
   { record_type: 'asset', key: 'idle', label: 'Idle', description: '', color: '#178a4c',
-    sort_order: 1, is_active: true, usage_count: null, progress_weight: null },
+    sort_order: 1, is_active: true, usage_count: null, availability: null, progress_weight: null },
   { record_type: 'asset', key: 'scanning', label: 'Scanning', description: '', color: '#a36207',
-    sort_order: 2, is_active: true, usage_count: null, progress_weight: null },
+    sort_order: 2, is_active: true, usage_count: null, availability: null, progress_weight: null },
   { record_type: 'asset', key: 'retired', label: 'Retired', description: '', color: '#c03540',
-    sort_order: 3, is_active: false, usage_count: null, progress_weight: null },
+    sort_order: 3, is_active: false, usage_count: null, availability: null, progress_weight: null },
   { record_type: 'site', key: 'active', label: 'Active', description: '', color: '#178a4c',
-    sort_order: 1, is_active: true, usage_count: null, progress_weight: null },
+    sort_order: 1, is_active: true, usage_count: null, availability: null, progress_weight: null },
 ];
 
 const SITES: SiteItem[] = [

@@ -20,7 +20,12 @@ import {
   type StatusRecordType,
 } from '../../lib/api';
 import {
+  AVAILABILITY_LABEL,
+  AVAILABILITY_VALUES,
+  DEFAULT_AVAILABILITY,
   PRESET_COLORS,
+  SURFACES,
+  SURFACE_LABEL,
   needsStatusCreate,
   parseProgressWeight,
   parseSortOrder,
@@ -47,6 +52,9 @@ const STATUS_ERRORS: Record<string, string> = {
   status_value_not_found: 'That status value no longer exists.',
   unknown_record_type: 'That record type is not recognized.',
   invalid_progress_weight: 'Progress weight must be between 0 and 100, or left blank.',
+  invalid_availability: 'Each setting must be Yes, No or Developers only.',
+  use_availability: "Set this status's availability with Portal, Kiosk web and Kiosk app.",
+  availability_not_supported: 'Only asset statuses have these settings.',
   forbidden: 'You do not have permission to change the vocabulary.',
 };
 
@@ -66,7 +74,7 @@ export function ColorSwatch({ color, title }: { color: string; title?: string })
 const emptyForm: StatusForm = {
   record_type: '', key: '', label: '', description: '',
   color: PRESET_COLORS[0].value, sort_order: '0', is_active: true,
-  progress_weight: '',
+  availability: DEFAULT_AVAILABILITY, progress_weight: '',
 };
 
 export default function StatusEditModal({ value, canChange, onClose, onSaved }: Props) {
@@ -138,6 +146,7 @@ export default function StatusEditModal({ value, canChange, onClose, onSaved }: 
     }
   };
 
+  const isAsset = (original?.record_type ?? form.record_type) === 'asset';
   const title = original ? `Edit — ${form.label || original.key}` : 'New status value';
 
   return (
@@ -236,7 +245,33 @@ export default function StatusEditModal({ value, canChange, onClose, onSaved }: 
                 </div>
               )}
 
-              {original && (
+              {isAsset && (
+                <>
+                  <div className="full">
+                    <label>Available in</label>
+                  </div>
+                  {SURFACES.map((surface) => (
+                    <div key={surface}>
+                      <label>{SURFACE_LABEL[surface]}</label>
+                      <div className="segmented" role="group"
+                           aria-label={`${SURFACE_LABEL[surface]} availability`}>
+                        {AVAILABILITY_VALUES.map((v) => (
+                          <button key={v} type="button" disabled={locked}
+                                  aria-pressed={form.availability[surface] === v}
+                                  className={form.availability[surface] === v ? 'on' : ''}
+                                  onClick={() => setForm((f) => ({
+                                    ...f, availability: { ...f.availability, [surface]: v },
+                                  }))}>
+                            {AVAILABILITY_LABEL[v]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+
+              {original && original.record_type !== 'asset' && (
                 <div className="full">
                   <label>
                     <input type="checkbox" checked={form.is_active} disabled={locked}
@@ -244,12 +279,15 @@ export default function StatusEditModal({ value, canChange, onClose, onSaved }: 
                              setForm((f) => ({ ...f, is_active: e.target.checked }))} />
                     Available in pickers
                   </label>
-                  {!!original.usage_count && (
-                    <p className="set-note" style={{ padding: 0, margin: '8px 0 0' }}>
-                      {original.usage_count} record{original.usage_count === 1 ? '' : 's'} use
-                      this value. They keep their label and colour.
-                    </p>
-                  )}
+                </div>
+              )}
+
+              {original && !!original.usage_count && (
+                <div className="full">
+                  <p className="set-note" style={{ padding: 0, margin: '8px 0 0' }}>
+                    {original.usage_count} record{original.usage_count === 1 ? '' : 's'} use
+                    this value. They keep their label and color.
+                  </p>
                 </div>
               )}
             </div>

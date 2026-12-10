@@ -15,6 +15,7 @@ import { useAuth } from '../auth/AuthContext';
 import AssetCategoryEditModal from '../components/variables/AssetCategoryEditModal';
 import LabelsTab from '../components/variables/LabelsTab';
 import SiteTypeEditModal from '../components/variables/SiteTypeEditModal';
+import AvailabilityCell from '../components/variables/AvailabilityCell';
 import StatusEditModal, { ColorSwatch } from '../components/variables/StatusEditModal';
 import WorkerLevelEditModal from '../components/variables/WorkerLevelEditModal';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../lib/listTools';
 import {
   CATEGORY_COLUMNS, recordTypeOptions, SITE_TYPE_COLUMNS, STATUS_COLUMNS,
+  STATUS_CSV_COLUMNS,
   statusSearchText, WORKER_LEVEL_COLUMNS,
 } from '../lib/variables';
 import '../styles/access.css';   /* .subs-tabs / .access-tab-panel — page-local tab strip */
@@ -118,17 +120,6 @@ export default function Variables() {
 }
 
 /* ══════════════════════════════ Statuses ═══════════════════════════════ */
-
-const STATUS_CSV_COLUMNS: [string, (v: StatusValue) => string][] = [
-  ['Record type', (v) => v.record_type],
-  ['Key', (v) => v.key],
-  ['Label', (v) => v.label],
-  ['Description', (v) => v.description],
-  ['Color', (v) => v.color],
-  ['Sort order', (v) => String(v.sort_order)],
-  ['Active', (v) => String(v.is_active)],
-  ['In use', (v) => String(v.usage_count ?? 0)],
-];
 
 const statusRowKey = (v: StatusValue) => `${v.record_type}:${v.key}`;
 
@@ -214,6 +205,7 @@ function StatusesTab() {
       case 'sort_order':
         return <span className="mono cell-line">{v.sort_order}</span>;
       case 'is_active':
+        if (v.availability) return <AvailabilityCell availability={v.availability} />;
         return (
           <span className={`chip ${v.is_active ? 'c-green' : 'tag'}`}>
             {v.is_active ? 'Active' : 'Inactive'}

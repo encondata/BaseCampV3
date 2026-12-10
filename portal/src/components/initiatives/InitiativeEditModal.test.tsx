@@ -69,7 +69,7 @@ function initiative(over: Partial<InitiativeItem> = {}): InitiativeItem {
 
 const vocab = (key: string, label: string, color: string): StatusValue => ({
   record_type: 'initiative', key, label, description: '', color,
-  sort_order: 1, is_active: true, usage_count: null, progress_weight: null,
+  sort_order: 1, is_active: true, usage_count: null, availability: null, progress_weight: null,
 });
 
 const STATUSES = [vocab('planned', 'Planned', '#178a4c')];

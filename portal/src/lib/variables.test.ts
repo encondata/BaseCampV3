@@ -1,24 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
   needsSiteTypeCreate, needsStatusCreate, needsWorkerLevelCreate, parseProgressWeight,
-  parseSortOrder,
+  parseSortOrder, STATUS_CSV_COLUMNS,
   recordTypeOptions, siteTypeCreatePayload, siteTypeFormFromValue,
   siteTypeUpdatePayload, statusCreatePayload, statusFormFromValue,
   statusSearchText, statusUpdatePayload, workerLevelCreatePayload,
   workerLevelFormFromValue, workerLevelUpdatePayload,
 } from './variables';
 import type { SiteLookup, StatusValue, WorkerLevel } from './api';
+import type { StatusForm } from './variables';
 
 const value: StatusValue = {
   record_type: 'site', key: 'planned', label: 'Planned',
   description: 'Not yet in service.', color: '#0f7c86',
   sort_order: 2, is_active: true, usage_count: 3, progress_weight: null,
+  availability: null,
 };
 
 const assetStatus: StatusValue = {
   record_type: 'asset', key: 'racked', label: 'Racked',
   description: '', color: '#273FF5',
   sort_order: 3, is_active: true, usage_count: 12, progress_weight: 15,
+  availability: { portal: 'yes', kiosk_web: 'dev', kiosk_app: 'no' },
 };
 
 const siteType: SiteLookup = {
@@ -123,9 +126,10 @@ describe('statusUpdatePayload', () => {
 
 describe('statusCreatePayload', () => {
   it('carries every required field', () => {
-    const form = {
+    const form: StatusForm = {
       record_type: 'site', key: 'mothballed', label: 'Mothballed',
       description: '', color: '#6d4fc4', sort_order: '5', is_active: true,
+      availability: { portal: 'yes', kiosk_web: 'yes', kiosk_app: 'yes' },
       progress_weight: '',
     };
     expect(statusCreatePayload(form)).toEqual({
@@ -503,5 +507,42 @@ describe('previewOrder', () => {
 
   it('is null for an unknown anchor — nothing rather than a false order', () => {
     expect(previewOrder(LEVELS, 'L7', 'L99')).toBeNull();
+  });
+});
+
+describe('status availability payloads', () => {
+  it('statusUpdatePayload sends availability, never is_active, for asset rows', () => {
+    const form = {
+      ...statusFormFromValue(assetStatus), is_active: false,
+      availability: { portal: 'no' as const, kiosk_web: 'dev' as const, kiosk_app: 'no' as const },
+    };
+    expect(statusUpdatePayload(form, assetStatus)).toEqual({
+      availability: { portal: 'no', kiosk_web: 'dev', kiosk_app: 'no' },
+    });
+    expect(statusUpdatePayload(statusFormFromValue(assetStatus), assetStatus)).toEqual({});
+  });
+
+  it('statusCreatePayload includes availability for asset only', () => {
+    const base = statusFormFromValue(assetStatus);
+    expect(statusCreatePayload(base).availability).toEqual(assetStatus.availability);
+    expect(statusCreatePayload({ ...base, record_type: 'site' })).not.toHaveProperty('availability');
+  });
+
+  it('statusFormFromValue defaults availability from is_active when null', () => {
+    expect(statusFormFromValue(value).availability)
+      .toEqual({ portal: 'yes', kiosk_web: 'yes', kiosk_app: 'yes' });
+    expect(statusFormFromValue({ ...value, is_active: false }).availability)
+      .toEqual({ portal: 'no', kiosk_web: 'no', kiosk_app: 'no' });
+  });
+});
+
+describe('STATUS_CSV_COLUMNS availability', () => {
+  const col = (name: string) => STATUS_CSV_COLUMNS.find(([n]) => n === name)![1];
+  it('has Portal, Kiosk web and Kiosk app, empty for non-asset rows', () => {
+    expect(col('Portal')(assetStatus)).toBe('Yes');
+    expect(col('Kiosk web')(assetStatus)).toBe('Developers only');
+    expect(col('Kiosk app')(assetStatus)).toBe('No');
+    expect(col('Portal')(value)).toBe('');
+    expect(col('Kiosk app')(value)).toBe('');
   });
 });

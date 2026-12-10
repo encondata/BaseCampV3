@@ -2099,6 +2099,15 @@ export async function listSiteStatuses(): Promise<SiteLookup[]> {
   return resp.json();
 }
 
+export type AvailabilityValue = 'yes' | 'no' | 'dev';
+
+/** Where an asset status is offered in pickers; null for other record types. */
+export interface Availability {
+  portal: AvailabilityValue;
+  kiosk_web: AvailabilityValue;
+  kiosk_app: AvailabilityValue;
+}
+
 export interface StatusValue {
   record_type: string;
   key: string;
@@ -2109,6 +2118,7 @@ export interface StatusValue {
   is_active: boolean;
   usage_count: number | null;
   progress_weight: number | null;
+  availability: Availability | null;
 }
 
 /** GET /workers — the full worker-directory projection (same shape the

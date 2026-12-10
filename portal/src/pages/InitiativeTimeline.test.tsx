@@ -87,7 +87,7 @@ function initiative(over: Partial<InitiativeItem> = {}): InitiativeItem {
 function status(key: string, label: string): StatusValue {
   return {
     record_type: 'initiative', key, label, description: '', color: '#1668a7',
-    sort_order: 0, is_active: true, usage_count: null, progress_weight: null,
+    sort_order: 0, is_active: true, usage_count: null, availability: null, progress_weight: null,
   };
 }
 
