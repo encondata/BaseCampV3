@@ -1186,7 +1186,8 @@ LAB_PORTAL = "https://portal.lab.example.com"
 API_TEXT = "Type the API address of the server, like http://10.10.48.20:8000. Leave it empty to go back."
 PORTAL_TEXT = "Type the portal address of the server (where its web app opens). Leave it empty to go back."
 VERSION_ITEMS = ["stable", "Stable  released versions", "beta", "Beta  release candidates",
-                 "edge", "Edge  every build of main"]
+                 "edge", "Edge  every build of main", "back", "Go back to the environment list"]
+PLAIN = {"KIOSK_SETUP_PLAIN": "1"}
 CUSTOM_ITEM = "Custom server  Type a server address (a LAN or test server)"
 ASK = ('ui_init; load_saved_config; CURRENT_ENV=$(current_env); ask_typed; echo "rc=$?"; '
        'echo "TYPED_API=$TYPED_API TYPED_PORTAL=$TYPED_PORTAL TYPED_CHANNEL=$TYPED_CHANNEL"')
@@ -1207,7 +1208,7 @@ def test_ui_input_whiptail(setup, tmp_path):
     r = setup('ui_init; ui_input T "Say" pre; echo " rc=$?"', answers=["0 typed"])
     assert r.stdout == "typed rc=0\n"
     call = wt_calls(tmp_path)[0].splitlines()
-    assert arg_after(call, "--inputbox") == "Say" and arg_after(call, "--title") == "T"
+    assert arg_after(call, "--inputbox") == "Say Leave it empty to go back." and arg_after(call, "--title") == "T"
     assert "--backtitle" in call and call[-1] == "pre"
     for answers in ([], ["1"]):   # Esc, Cancel
         assert setup('ui_init; ui_input T Say pre; echo " rc=$?"', answers=answers).stdout == " rc=1\n"
@@ -1218,11 +1219,15 @@ def test_ui_input_plain(setup, tmp_path):
     r = setup('ui_init; ui_input T Say pre; echo; ui_input T Say pre; echo', env=plain, tty="\nhello\n")
     assert r.stdout.splitlines() == ["pre", "hello"]
     out = (tmp_path / "tty.out").read_text()
-    assert "== T ==\n\nSay\nPress Enter to keep: pre\n> " in out
+    assert "== T ==\n\nSay\nPress Enter to keep: pre, or type back to go back.\n> " in out
+    assert "Leave it empty" not in out
     (tmp_path / "tty.out").unlink()
     assert setup('ui_init; ui_input T Say ""; echo " rc=$?"', env=plain, tty="x\n").stdout == "x rc=0\n"
-    assert "Press Enter to keep" not in (tmp_path / "tty.out").read_text()
+    out = (tmp_path / "tty.out").read_text()
+    assert "Say\nLeave it empty to go back.\n> " in out and "Press Enter to keep" not in out
     assert setup('ui_init; ui_input T Say pre; echo " rc=$?"', env=plain, tty="").stdout == " rc=1\n"
+    for back in ("back", " Back ", "BACK"):
+        assert setup('ui_init; ui_input T Say pre; echo " rc=$?"', env=plain, tty=back + "\n").stdout == " rc=1\n"
 
 
 def test_ask_typed_takes_three_answers(setup, tmp_path):
@@ -1233,7 +1238,7 @@ def test_ask_typed_takes_three_answers(setup, tmp_path):
     assert arg_after(api, "--inputbox") == API_TEXT and api[-1] == ""
     assert arg_after(portal, "--inputbox") == PORTAL_TEXT and portal[-1] == ""   # no api. name to change
     assert arg_after(version, "--menu") == "Choose the app version for this laptop."
-    assert arg_after(version, "--default-item") == "stable" and version[-6:] == VERSION_ITEMS
+    assert arg_after(version, "--default-item") == "stable" and version[-len(VERSION_ITEMS):] == VERSION_ITEMS
     for call in (api, portal, version):
         assert arg_after(call, "--title") == "Custom server"
 
@@ -1265,6 +1270,7 @@ def test_ask_typed_bad_portal_says_why_and_asks_again(setup, tmp_path):
     ["0 "], ["0    "], ["1"], [],                      # empty, only spaces, Cancel, Esc in the API box
     ["0 http://x", "0 "], ["0 http://x", "1"],          # the portal box
     ["0 http://x", "0 http://y", "1"],                  # Cancel at the version menu
+    ["0 http://x", "0 http://y", "0 back"],             # its Go back item
 ])
 def test_ask_typed_goes_back(setup, tmp_path, answers):
     r = setup(ASK, answers=answers)
@@ -1272,8 +1278,9 @@ def test_ask_typed_goes_back(setup, tmp_path, answers):
     assert r.stdout.splitlines() == ["rc=1", "TYPED_API= TYPED_PORTAL= TYPED_CHANNEL="]
 
 
-def test_ask_typed_starts_from_a_custom_laptops_settings(setup, tmp_path):
-    write_config(tmp_path, OLD, OLD_PORTAL, "edge", f"{tmp_path}/{CUSTOM_DIR}")
+@pytest.mark.parametrize("saved_api", [OLD, OLD + "/"])
+def test_ask_typed_starts_from_a_custom_laptops_settings(setup, tmp_path, saved_api):
+    write_config(tmp_path, saved_api, OLD_PORTAL, "edge", f"{tmp_path}/{CUSTOM_DIR}")
     r = setup('ui_init; load_saved_config; CURRENT_ENV=$(current_env); echo "env=$CURRENT_ENV"; ask_typed',
               answers=[f"0 {OLD}/", f"0 {OLD_PORTAL}", "0 edge"])
     assert r.stdout == "env=custom\n"
@@ -1348,3 +1355,65 @@ def test_plain_custom_server(setup, tmp_path):
     assert f"5) {CUSTOM_ITEM}" in out and "Leave it empty to go back." in out
     assert "1) Stable  released versions (press Enter)" in out
     assert not (tmp_path / "wt.log").exists()
+
+
+# ── Fix round 1 ───────────────────────────────────────────────────────
+
+def test_ask_typed_flags_win_over_a_custom_laptops_portal(setup, tmp_path):
+    # --api-url on a custom laptop: the old server's portal is not offered.
+    write_config(tmp_path, OLD, OLD_PORTAL, "beta", f"{tmp_path}/{CUSTOM_DIR}")
+    r = setup(f'OPT_API_URL={LAB}; ' + ASK, env=PLAIN, tty="\n\n\n")
+    assert r.stdout.splitlines() == ["rc=0", f"TYPED_API={LAB} TYPED_PORTAL={LAB_PORTAL} TYPED_CHANNEL=beta"]
+    out = (tmp_path / "tty.out").read_text()
+    assert f"Press Enter to keep: {LAB_PORTAL}, or type back to go back." in out and OLD_PORTAL not in out
+
+
+def test_plain_boxes_say_how_to_go_back(setup, tmp_path):
+    setup(ASK, env=PLAIN, tty=f"{LAB}\n")
+    out = (tmp_path / "tty.out").read_text()
+    assert ("Type the API address of the server, like http://10.10.48.20:8000.\n"
+            "Leave it empty to go back.\n> ") in out
+    assert ("Type the portal address of the server (where its web app opens).\n"
+            f"Press Enter to keep: {LAB_PORTAL}, or type back to go back.\n> ") in out
+
+
+@pytest.mark.parametrize("back", ["back", " Back ", "BACK"])
+def test_plain_box_with_a_default_goes_back_to_the_picker(setup, tmp_path, back):
+    r = setup(f'OPT_ENV=typed; OPT_API_URL={OLD}; ' + PICK, env=PLAIN, tty=f"\n{back}\n1\n")
+    assert "rc=0 chosen=prod TYPED_CHANNEL= TYPED_API=" in r.stdout
+    out = (tmp_path / "tty.out").read_text()
+    assert f"Press Enter to keep: {OLD}, or type back to go back." in out
+    assert out.count("== 2 of 3: Environment ==") == 2
+
+
+def test_plain_bad_answer_then_enter_goes_back(setup, tmp_path):
+    # The bad answer, Enter at its reason, then Enter in the box asked again.
+    r = setup(ASK, env=PLAIN, tty="10.0.0.5\n\n\nhttp://never.read\n")
+    assert r.stdout.splitlines() == ["rc=1", "TYPED_API= TYPED_PORTAL= TYPED_CHANNEL="]
+    out = (tmp_path / "tty.out").read_text()
+    assert out.count(MUST_START) == 1
+    assert out.count("Leave it empty to go back.") == 2 and "Press Enter to keep" not in out
+
+
+def test_plain_version_menu_goes_back(setup, tmp_path):
+    r = setup(PICK, env=PLAIN, tty=f"5\n{OLD}\n{OLD_PORTAL}\n4\n1\n")
+    assert "rc=0 chosen=prod TYPED_CHANNEL= TYPED_API=" in r.stdout
+    out = (tmp_path / "tty.out").read_text()
+    assert "4) Go back to the environment list" in out
+    assert out.count("== 2 of 3: Environment ==") == 2
+
+
+def test_whiptail_never_prefills_an_answer_starting_with_a_dash(setup, tmp_path):
+    r = setup(ASK, answers=["0 -10.0.0.5", "0", f"0 {OLD}", f"0 {OLD_PORTAL}", "0 stable"])
+    calls = [c.splitlines() for c in wt_calls(tmp_path)]
+    assert arg_after(calls[1], "--msgbox") == MUST_START
+    assert arg_after(calls[2], "--inputbox") == API_TEXT and calls[2][-1] == ""
+    assert r.stdout.splitlines()[0] == "rc=0"
+
+
+def test_an_unknown_saved_channel_starts_custom_server_on_stable(setup, tmp_path):
+    write_config(tmp_path, *PROD, "nightly")
+    r = setup(f'OPT_ENV=typed; OPT_API_URL={LAB}; ' + YES_PICK)
+    assert r.stdout.splitlines()[-1].endswith(" TYPED_CHANNEL=stable")
+    setup(ASK, answers=[f"0 {LAB}", f"0 {LAB_PORTAL}"])
+    assert arg_after(calls_of(tmp_path, "--menu")[0], "--default-item") == "stable"

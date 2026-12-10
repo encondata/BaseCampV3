@@ -139,6 +139,20 @@ trim_slashes() {
   printf '%s' "$v"
 }
 
+# trim_space VALUE: VALUE without leading or trailing whitespace.
+trim_space() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  printf '%s' "${v%"${v##*[![:space:]]}"}"
+}
+
+# start_channel: the app version a Custom server starts on: --channel, else
+# the saved one when it is stable, beta or edge, else stable.
+start_channel() {
+  local c="${OPT_CHANNEL:-$SAVED_CHANNEL}"
+  case "$c" in stable|beta|edge) printf '%s' "$c" ;; *) printf 'stable' ;; esac
+}
+
 # url_server_set URL: prod, dev or other.
 url_server_set() {
   case "$(trim_slashes "$1")" in
@@ -806,21 +820,28 @@ ui_menu() {
   done
 }
 
-# ui_input TITLE TEXT DEFAULT: prints the answer (in plain mode an empty
-# answer is DEFAULT); 1 on Cancel, Esc or EOF.
+# ui_input TITLE TEXT DEFAULT: prints the answer, where an empty answer means
+# go back (TEXT gets the hint for this mode); 1 on Cancel, Esc, EOF or, in
+# plain mode, "back". In plain mode Enter keeps DEFAULT.
 ui_input() {
-  local ans size
+  local ans def="$3" text size
   if [ "$UI" = whiptail ]; then
-    size=$(wt_size "$2" 8)
+    text="$2 Leave it empty to go back."
+    # whiptail would read a default starting with - as an option.
+    case "$def" in -*) def='' ;; esac
+    size=$(wt_size "$text" 8)
     # shellcheck disable=SC2086  # size is "HEIGHT WIDTH"
-    wt --backtitle "$BACKTITLE" --title "$1" --inputbox "$2" $size "$3" || return 1   # Cancel 1, Esc 255
+    wt --backtitle "$BACKTITLE" --title "$1" --inputbox "$text" $size "$def" || return 1   # Cancel 1, Esc 255
     return 0
   fi
   plain_title "$1"; tty_say "$2"
-  [ -z "$3" ] || tty_say "Press Enter to keep: $3"
+  if [ -n "$def" ]; then tty_say "Press Enter to keep: $def, or type back to go back."
+  else tty_say 'Leave it empty to go back.'
+  fi
   plain_ask '> '
   plain_read ans || { tty_say ''; return 1; }
-  printf '%s' "${ans:-$3}"
+  case "$(trim_space "$ans")" in back|Back|BACK) return 1 ;; esac
+  printf '%s' "${ans:-$def}"
 }
 
 # ui_msg TITLE TEXT
@@ -899,45 +920,44 @@ checklist_screen() {
 }
 
 # ask_address TEXT DEFAULT: one Custom server address box, asked again with
-# the reason (and the answer as its default) until the answer is usable.
-# Prints the address without surrounding spaces or trailing slashes; 1 = back
-# (an empty answer, Cancel or Esc).
+# the reason until the answer is usable. Prints the address without
+# surrounding spaces or trailing slashes; 1 = back (an empty answer, Cancel,
+# Esc or "back").
 ask_address() {
   local def="$2" ans why
   while :; do
     ans=$(ui_input "Custom server" "$1" "$def") || return 1
-    ans="${ans#"${ans%%[![:space:]]*}"}"
-    ans="${ans%"${ans##*[![:space:]]}"}"
-    ans=$(trim_slashes "$ans")
+    ans=$(trim_slashes "$(trim_space "$ans")")
     [ -n "$ans" ] || return 1
     if why=$(check_server_url "$ans"); then printf '%s' "$ans"; return 0; fi
     ui_msg "Custom server" "$why"
-    def=$ans
+    # whiptail shows the bad answer again to edit; plain mode asks with no
+    # default, so Enter goes back instead of repeating the bad answer.
+    def=''; [ "$UI" != whiptail ] || def=$ans
   done
 }
 
 # ask_typed: the Custom server boxes (API address, portal address, app
 # version); sets TYPED_API, TYPED_PORTAL and TYPED_CHANNEL once all three are
-# in. 1 = back to the picker. Each box starts from an earlier try in this
-# run, else the flags, else this laptop's custom settings.
+# in. 1 = back to the picker. The addresses start, as a pair, from an earlier
+# try in this run, else the flags, else this laptop's custom settings.
 ask_typed() {
-  local api0="$TYPED_API" portal0="$TYPED_PORTAL" chan0="$TYPED_CHANNEL" api portal chan def
-  [ -n "$api0" ] || api0=$OPT_API_URL
-  [ -n "$portal0" ] || portal0=$OPT_PORTAL_URL
-  if [ "${CURRENT_ENV:-none}" = custom ]; then
-    [ -n "$api0" ] || api0=$(trim_slashes "$SAVED_API")
-    [ -n "$portal0" ] || portal0=$(trim_slashes "$SAVED_PORTAL")
+  local api0='' portal0='' chan0 api portal chan def
+  if [ -n "$TYPED_API" ]; then api0=$TYPED_API; portal0=$TYPED_PORTAL
+  elif [ -n "$OPT_API_URL" ]; then api0=$OPT_API_URL; portal0=$OPT_PORTAL_URL
+  elif [ "${CURRENT_ENV:-none}" = custom ]; then api0=$SAVED_API; portal0=$SAVED_PORTAL
   fi
-  [ -n "$chan0" ] || chan0=${OPT_CHANNEL:-$SAVED_CHANNEL}
-  case "$chan0" in stable|beta|edge) ;; *) chan0=stable ;; esac
-  api=$(ask_address "Type the API address of the server, like http://10.10.48.20:8000. Leave it empty to go back." \
-    "$api0") || return 1
-  # A changed API address suggests its own portal address.
+  api0=$(trim_slashes "$api0"); portal0=$(trim_slashes "$portal0")
+  chan0=${TYPED_CHANNEL:-$(start_channel)}
+  api=$(ask_address "Type the API address of the server, like http://10.10.48.20:8000." "$api0") || return 1
+  # A changed API address (or one with no portal to go with it) suggests its
+  # own portal address.
   if [ "$api" = "$api0" ] && [ -n "$portal0" ]; then def=$portal0; else def=$(derive_portal "$api"); fi
-  portal=$(ask_address "Type the portal address of the server (where its web app opens). Leave it empty to go back." \
-    "$def") || return 1
+  portal=$(ask_address "Type the portal address of the server (where its web app opens)." "$def") || return 1
   chan=$(ui_menu "Custom server" "Choose the app version for this laptop." "$chan0" \
-    stable "Stable  released versions" beta "Beta  release candidates" edge "Edge  every build of main") || return 1
+    stable "Stable  released versions" beta "Beta  release candidates" edge "Edge  every build of main" \
+    back "Go back to the environment list") || return 1
+  [ "$chan" != back ] || return 1
   TYPED_API=$api; TYPED_PORTAL=$portal; TYPED_CHANNEL=$chan
 }
 
@@ -962,7 +982,7 @@ pick_env() {
           printf "Can't work out the portal address from %s; pass --portal-url.\n" "$OPT_API_URL" >&2
           return 1
         fi
-        TYPED_CHANNEL=${OPT_CHANNEL:-${SAVED_CHANNEL:-stable}} ;;
+        TYPED_CHANNEL=$(start_channel) ;;
       custom) if [ "$cur" != custom ]; then
                 printf "This laptop has no custom settings to keep; choose prod, rc, dev or edge.\n" >&2
                 return 1
