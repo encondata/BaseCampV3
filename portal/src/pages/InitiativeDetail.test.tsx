@@ -439,6 +439,31 @@ it('assets row: Actions → Edit opens the asset edit dialog', async () => {
   expect(await screen.findByRole('heading', { name: /Edit — switch-01/ })).not.toBeNull();
 });
 
+it('assets: the edit dialog gets the portal status list while the progress keeps the unfiltered one', async () => {
+  const user = userEvent.setup();
+  const status = (key: string, label: string) => ({ key, label, color: '#888888' });
+  api.listAssetStatuses.mockImplementation(async (surface?: string) => (surface === 'portal'
+    ? [status('shipped', 'Shipped')]
+    : [status('shipped', 'Shipped'), status('kiosk_only', 'Kiosk Only')]));
+  renderPage('assets');
+
+  // the unfiltered list (no surface) feeds progress and donut; 'portal' feeds the dialog and god cells
+  await waitFor(() => {
+    expect(api.listAssetStatuses).toHaveBeenCalledWith();
+    expect(api.listAssetStatuses).toHaveBeenCalledWith('portal');
+  });
+  const row = await assetRow();
+  await user.click(within(row).getByRole('button', { name: /Actions/ }));
+  await user.click(screen.getByRole('menuitem', { name: 'Edit' }));
+  await screen.findByRole('heading', { name: /Edit — switch-01/ });
+  const statusInput = screen.getByText('Status', { selector: 'label' })
+    .parentElement!.querySelector('input')!;
+  await user.click(statusInput);
+  const offered = [...document.querySelectorAll('.combo-menu .kbar-item')].map((o) => o.textContent);
+  expect(offered.some((t) => t?.includes('Shipped'))).toBe(true);
+  expect(offered.some((t) => t?.includes('Kiosk Only'))).toBe(false);
+});
+
 it('assets row: Actions → Remove still confirms, and a declined confirm removes nothing',
    async () => {
      const confirmSpy = vi.fn(() => false);
