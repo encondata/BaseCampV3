@@ -216,12 +216,17 @@ async def rule_schema(
     actor: AuthContext = require_permission("status_rules", "view"),
 ) -> dict:
     vocab = (await db.scalars(select(StatusValue).where(
-        StatusValue.is_active.is_(True)).order_by(
-        StatusValue.record_type, StatusValue.sort_order))).all()
+        StatusValue.is_active.is_(True), StatusValue.record_type != "asset")
+        .order_by(StatusValue.record_type, StatusValue.sort_order))).all()
     by_type: dict[str, list[dict]] = {}
     for v in vocab:
         by_type.setdefault(v.record_type, []).append(
             {"value": v.key, "label": v.label, "color": v.color})
+    # one asset status list for the trigger, the two asset-status conditions and the two
+    # set-asset-status actions: what the viewer is offered on any surface
+    by_type["asset"] = [
+        {"value": v.key, "label": v.label, "color": v.color}
+        for v in await pickable_asset_statuses(db, "any", is_developer(actor))]
     sites = [{"value": str(sid), "label": name}
              for sid, name in (await db.execute(
                  select(Site.id, Site.name).order_by(natural(Site.name)))).all()]
@@ -234,9 +239,7 @@ async def rule_schema(
         return by_type.get(source.removeprefix("status:"), [])
 
     return {
-        "trigger_statuses": [
-            {"value": v.key, "label": v.label, "color": v.color}
-            for v in await pickable_asset_statuses(db, "any", is_developer(actor))],
+        "trigger_statuses": by_type["asset"],
         "match_types": by_type.get("processed_scan", []),
         "operators": [{"key": k, "label": k.replace("_", " "),
                        "needs_value": k not in ("is_null", "is_not_null")}

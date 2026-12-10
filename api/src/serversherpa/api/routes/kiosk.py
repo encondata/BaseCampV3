@@ -801,7 +801,8 @@ async def setup_options(
     limits gets 403 `forbidden` here and on every kiosk route that hands
     out roster or asset data (`require_kiosk_data`), because none of them
     apply group rules. `developer_only_included` is true when a returned scan
-    type is there only because the caller is a developer."""
+    type is there only because the caller is a developer (always false without
+    `surface`, which is answered as for a non-developer)."""
     if surface is not None and surface not in ("kiosk_web", "kiosk_app"):
         raise _err(422, "unknown_surface")
     rows = await _allowed_initiatives_with_sites(db)
@@ -809,7 +810,9 @@ async def setup_options(
         # a move-password session sees only its own move (none once that
         # move has gone inactive — the filters above still apply)
         rows = [r for r in rows if r[0].id == actor.session.initiative_id]
-    developer = is_developer(actor)
+    # Without `surface` answer as a non-developer: edge builds from before this change
+    # call without it and cache every 200 in a cache shared by all users of a laptop.
+    developer = surface is not None and is_developer(actor)
     scan_types = await pickable_asset_statuses(db, surface, developer)
     status_labels = await _initiative_status_labels(db)
     # every active site, for a Time Clock station's no-move Site step; a

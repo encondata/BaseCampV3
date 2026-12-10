@@ -1,14 +1,19 @@
 import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
 
 from serversherpa.db.models import StatusValue
 from serversherpa.status.availability import (
-    SURFACES, derived_is_active, effective_availability, includes_developer_only,
-    offered, pickable_asset_statuses, surface_for_sub_type, validate_availability,
+    SURFACES,
+    derived_is_active,
+    effective_availability,
+    includes_developer_only,
+    offered,
+    pickable_asset_statuses,
+    surface_for_sub_type,
+    validate_availability,
 )
 
 
@@ -146,3 +151,8 @@ async def test_person_is_developer(db):
     assert await person_is_developer(db, revoked.id) is False
     assert await person_is_developer(db, staff.id) is False
     assert await person_is_developer(db, None) is False
+
+
+def test_surface_for_sub_type_ignores_case():
+    assert surface_for_sub_type("Android") == "kiosk_app"
+    assert surface_for_sub_type("WEB") == "kiosk_web"

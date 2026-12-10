@@ -75,7 +75,7 @@ def validate_availability(value: object) -> dict[str, str]:
 
 
 def surface_for_sub_type(sub_type: str | None) -> Surface | None:
-    return _SUB_TYPE_SURFACE.get(sub_type) if sub_type else None
+    return _SUB_TYPE_SURFACE.get(sub_type.lower()) if sub_type else None
 
 
 async def pickable_asset_statuses(

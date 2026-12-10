@@ -740,9 +740,10 @@ async def build_template_xlsx(db: AsyncSession, *, developer: bool) -> bytes:
 async def export_rows(db: AsyncSession) -> list[dict]:
     """Every live asset in template shape, by Asset ID, so an export
     re-uploads as all-unchanged. That does not always hold: an asset on an
-    archived client or site, in an inactive status, or on a model whose
-    "make model" another catalog row spells the same comes back needing
-    attention, since the sheet round-trips names, not ids."""
+    archived client or site, or on a model whose "make model" another
+    catalog row spells the same comes back needing attention, since the
+    sheet round-trips names, not ids. An inactive status is fine: an
+    unchanged status is accepted even when it is no longer offered."""
     model_names = {m.id: (m.make, m.model) for m in await db.scalars(select(AssetModel))}
     client_names = {c.id: c.name for c in await db.scalars(select(Client))}
     site_names = {s.id: s.name for s in await db.scalars(select(Site))}

@@ -286,13 +286,14 @@ async def _own(db: AsyncSession, person_id: uuid.UUID, watch_id: uuid.UUID) -> A
 
 
 async def _check(db: AsyncSession, condition: str, status: str | None, current: str,
-                 developer: bool) -> None:
+                 developer: bool, unchanged: str | None = None) -> None:
     """What the watch waits for, in the spec's order: the condition is one of the two (422
     `invalid_condition`); a Next update watch names no status (422 `invalid_status`); a Status
     becomes watch names one (422 `status_required`) that is an asset status offered to the
     person on any surface (portal, kiosk web or kiosk app; a developer-only one only to a
     `developer`), since a watch looks at a status and doesn't set one (422 `invalid_status`),
-    and not `current`, the status it reads now (422 `already_at_status`)."""
+    and not `current`, the status it reads now (422 `already_at_status`). `unchanged` is the
+    status the watch already waits for: re-saving it is accepted even when no longer offered."""
     if condition not in CONDITIONS:
         raise AssetWatchError(422, "invalid_condition")
     if condition == "next_update":
@@ -301,7 +302,8 @@ async def _check(db: AsyncSession, condition: str, status: str | None, current: 
         return
     if status is None:
         raise AssetWatchError(422, "status_required")
-    if status not in {value.key for value in await pickable_asset_statuses(db, "any", developer)}:
+    if status != unchanged and status not in {
+            value.key for value in await pickable_asset_statuses(db, "any", developer)}:
         raise AssetWatchError(422, "invalid_status")
     if status == current:
         raise AssetWatchError(422, "already_at_status")
@@ -392,7 +394,7 @@ async def change_asset_watch(db: AsyncSession, person_id: uuid.UUID, watch_id: u
     current = watched_status(taken, watch.initiative_id)
     if current is None:
         raise AssetWatchError(422, "not_on_initiative")
-    await _check(db, condition, status, current, developer)
+    await _check(db, condition, status, current, developer, unchanged=watch.status)
 
     before = {"condition": watch.condition, "status": watch.status}
     watch.condition, watch.status = condition, status

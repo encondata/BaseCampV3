@@ -462,3 +462,28 @@ async def test_setup_options_unknown_surface_is_422(client, db, seeded_user):
         r = await client.get(f"/kiosk/setup-options?surface={surface}", headers=hdrs)
         assert r.status_code == 422, surface
         assert r.json()["detail"]["code"] == "unknown_surface"
+
+
+async def test_setup_options_without_surface_answers_as_non_developer(client, db, seeded_user):
+    """Old edge builds call without `surface` and cache every 200 in a shared cache."""
+    await _seed_availability_rows(db)
+    hdrs = await _make(db, client, "developer", "av-dev2@test.example.com")
+    r = await client.get("/kiosk/setup-options", headers=hdrs)
+    assert r.status_code == 200, r.text
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_dev" not in keys and "av_both" in keys
+    assert r.json()["developer_only_included"] is False
+    r = await client.get("/kiosk/setup-options?surface=kiosk_app", headers=hdrs)
+    assert "av_dev" in [t["key"] for t in r.json()["scan_types"]]
+    assert r.json()["developer_only_included"] is True
+
+
+async def test_setup_options_surface_kiosk_web(client, db, seeded_user):
+    hdrs = await login(client)
+    await _seed_availability_rows(db)
+    r = await client.get("/kiosk/setup-options?surface=kiosk_web", headers=hdrs)
+    assert r.status_code == 200, r.text
+    keys = [t["key"] for t in r.json()["scan_types"]]
+    assert "av_web_only" in keys and "av_both" in keys
+    assert "av_app_only" not in keys and "av_dev" not in keys
+    assert r.json()["developer_only_included"] is False

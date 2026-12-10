@@ -439,3 +439,45 @@ async def test_unchanged_inactive_status_is_accepted(client, db, seeded_user, ad
     preview = resp.json()["preview"]
     assert preview["rows"] == [], preview
     assert preview["counts"]["unchanged"] == 1 and preview["can_commit"]
+
+
+async def test_worker_judges_the_committer_not_the_uploader(client, db, seeded_user, admin_hdrs):
+    """The worker apply path judges `committed_by or created_by`: a developer-only status
+    change commits when a developer queued the commit and is flagged when nobody did."""
+    from serversherpa.db.engine import get_sessionmaker
+    devkey, current = await _two_keys(db)
+    await _set_portal(db, devkey, "dev")
+    asset = await mk_asset(db, 100, "SN-A", status=current)
+    ada = await db.scalar(select(Person).where(Person.email == "ada@test.example.com"))
+    db.add(PersonRole(person_id=ada.id, role="developer"))
+    await db.commit()
+    body = CSV + f"100,,,,,,,,,,,{devkey},\n"
+
+    async def queued_job():
+        job_id = (await upload(client, admin_hdrs, body)).json()["job_id"]
+        commit = await client.post(
+            f"{base(job_id)}/commit", headers=admin_hdrs, json={"approve_all": True})
+        assert commit.status_code == 200, commit.text
+        return await db.get(ImportJob, uuid.UUID(job_id))
+
+    # committed by a developer: applies
+    job = await queued_job()
+    assert job.committed_by == ada.id
+    assert await run_once(get_sessionmaker()) is True
+    await db.refresh(job)
+    await db.refresh(asset)
+    assert job.status == "completed" and asset.status == devkey
+
+    # the developer role is gone by the time the worker runs: the row is flagged
+    asset.status = current
+    await db.commit()
+    job = await queued_job()
+    role = await db.scalar(select(PersonRole).where(
+        PersonRole.person_id == ada.id, PersonRole.role == "developer"))
+    await db.delete(role)
+    await db.commit()
+    assert await run_once(get_sessionmaker()) is True
+    await db.refresh(job)
+    await db.refresh(asset)
+    assert (job.status, job.error) == ("failed", "rows_invalid")
+    assert asset.status == current
