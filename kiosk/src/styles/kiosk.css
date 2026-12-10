@@ -359,6 +359,21 @@ a.kiosk-crumb:focus-visible { opacity: 1; outline: 2px solid var(--accent); outl
 .kiosk-foot-sep { opacity: .5; }
 @media (max-width: 600px) { .kiosk-foot-sep { display: none; } .kiosk-foot { gap: 4px 14px; } }
 
+/* ── scan type picker ──────────────────────────────────────────── */
+.stp-card { width: min(420px, 96vw); display: flex; flex-direction: column; overflow: hidden; max-height: 88vh; }
+.stp-body { display: flex; flex-direction: column; gap: 10px; min-height: 0; flex: 1 1 auto; }
+.stp-list { overflow-y: auto; min-height: 0; border-radius: 12px; margin: 0 -8px; }
+.stp-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 0 8px;
+  border: 0; border-radius: 10px; background: transparent; color: var(--text-dark);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.stp-row:hover, .stp-row:focus-visible { background: var(--surface-2); }
+.stp-row:disabled { opacity: .55; cursor: default; }
+.stp-dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.stp-label { flex: 1; }
+.stp-check { color: var(--accent); font-weight: 600; }
+
 /* ── Kiosk Setup wizard ───────────────────────────────────────────── */
 .setup-steps {
   font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em;
