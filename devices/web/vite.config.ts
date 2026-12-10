@@ -45,12 +45,14 @@ export default defineConfig({
     // socket on 443 over wss (opt in with SS_PUBLIC_HTTPS=1).
     ...(process.env.SS_PUBLIC_HTTPS ? { hmr: { protocol: 'wss' as const, clientPort: 443 } } : {}),
     // same origin as the API: the JSON API, the add-this-iPhone profile,
-    // the iOS install manifests and the package downloads
+    // the iOS install manifests, the package downloads and the laptop
+    // kiosk installer files
     proxy: {
       '/api': DEVICES_API,
       '/enroll': DEVICES_API,
       '/ota': DEVICES_API,
       '/dl': DEVICES_API,
+      '/laptop': DEVICES_API,
     },
     fs: { allow: [repoRoot] },
   },
