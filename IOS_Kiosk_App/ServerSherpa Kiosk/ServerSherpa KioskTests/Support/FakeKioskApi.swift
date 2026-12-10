@@ -20,6 +20,10 @@ final class FakeKioskApi: KioskApi, @unchecked Sendable {
     var pollResult: @Sendable () throws -> PairPoll = { PairPoll(status: .pending, session: nil) }
     var setupOptionsResult: @Sendable () throws -> SetupOptions = { SetupOptions() }
     var submitSetupResult: @Sendable (KioskSetupIn) throws -> KioskSetupResult = { _ in throw unset }
+    /// Awaited after `setupOptions` is recorded and its answer is read, before it is returned (a test holds the call open).
+    var setupOptionsGate: (@Sendable () async -> Void)?
+    /// The same for `submitSetup`, after its body is recorded.
+    var submitSetupGate: (@Sendable () async -> Void)?
     var assets: @Sendable () async throws -> KioskAssetsSync = { throw unset }
     var people: @Sendable () async throws -> KioskPeopleSync = { throw unset }
     var containers: @Sendable () async throws -> KioskContainersSync = { throw unset }
@@ -137,10 +141,19 @@ final class FakeKioskApi: KioskApi, @unchecked Sendable {
     }
     func signOut(serial: String, credentials: SignOutCredentials) async { record("signOut"); await signOutGate?() }
     func me() async throws -> MeInfo { record("me"); return try await meResult() }
-    func setupOptions() async throws -> SetupOptions { record("setupOptions"); return try setupOptionsResult() }
+    func setupOptions() async throws -> SetupOptions {
+        record("setupOptions")
+        // The answer is read first, so a held call keeps the answer it had when it started.
+        let answer = Result { try setupOptionsResult() }
+        await setupOptionsGate?()
+        return try answer.get()
+    }
     func submitSetup(_ body: KioskSetupIn) async throws -> KioskSetupResult {
         lock.lock(); _submitSetupBodies.append(body); lock.unlock()
-        record("submitSetup"); return try submitSetupResult(body)
+        record("submitSetup")
+        let answer = Result { try submitSetupResult(body) }
+        await submitSetupGate?()
+        return try answer.get()
     }
     func syncAssets(initiativeId: String) async throws -> KioskAssetsSync { record("syncAssets"); return try await assets() }
     func syncPeople() async throws -> KioskPeopleSync { record("syncPeople"); return try await people() }
