@@ -1,32 +1,37 @@
 /**
- * The Active cell for an asset status row: the three picker settings as
- * compact chips on one line (Portal ✓ · Web Dev · App ✕). Green = Yes,
- * amber = Developers only, plain tag = No. `.cell-line` keeps the row on one
- * line and ellipsizes if the column is ever squeezed.
+ * The Active cell for an asset status row: the surfaces the status is offered
+ * on, as compact chips on one line (Portal ✓ · Web Dev). Green = Yes, amber =
+ * Developers only; a surface set to No is left out. A status set to No on all
+ * three shows the plain Inactive chip, like every other record type.
+ * `.cell-line` keeps the row on one line and ellipsizes if the column is ever
+ * squeezed.
  */
-import type { Availability, AvailabilityValue, StatusValue } from '../../lib/api';
+import type { Availability, StatusValue } from '../../lib/api';
 import { AVAILABILITY_LABEL, SURFACE_LABEL, SURFACES } from '../../lib/variables';
 
 const SHORT_LABEL: Record<keyof Availability, string> = {
   portal: 'Portal', kiosk_web: 'Web', kiosk_app: 'App',
 };
-const MARK: Record<AvailabilityValue, string> = { yes: '✓', dev: 'Dev', no: '✕' };
-const CHIP: Record<AvailabilityValue, string> = {
-  yes: 'chip c-green', dev: 'chip c-amber', no: 'chip tag',
-};
+type Offered = 'yes' | 'dev';
+const MARK: Record<Offered, string> = { yes: '✓', dev: 'Dev' };
+const CHIP: Record<Offered, string> = { yes: 'chip c-green', dev: 'chip c-amber' };
 
 export default function AvailabilityCell({ availability }: { availability: Availability }) {
+  const offered = SURFACES.filter((s) => availability[s] !== 'no');
+  if (offered.length === 0) return <span className="chip tag">Inactive</span>;
   return (
     <span className="cell-line">
-      {SURFACES.map((s, i) => (
-        <span key={s}>
-          {i > 0 && ' · '}
-          <span className={CHIP[availability[s]]}
-                title={`${SURFACE_LABEL[s]}: ${AVAILABILITY_LABEL[availability[s]]}`}>
-            {SHORT_LABEL[s]} {MARK[availability[s]]}
+      {offered.map((s, i) => {
+        const v = availability[s] as Offered;
+        return (
+          <span key={s}>
+            {i > 0 && ' · '}
+            <span className={CHIP[v]} title={`${SURFACE_LABEL[s]}: ${AVAILABILITY_LABEL[v]}`}>
+              {SHORT_LABEL[s]} {MARK[v]}
+            </span>
           </span>
-        </span>
-      ))}
+        );
+      })}
     </span>
   );
 }
