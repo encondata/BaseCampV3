@@ -186,7 +186,7 @@ async def test_skip_leaves_asset_and_adds_no_roster_row(db):
     await db.commit()
     result = await run_import(
         db, initiative_id=move.id, added_by=None, write=True,
-        rows=[_row(2, serial_number="sn-theirs", rfid_tag="TAG-1", source_pod="P9")],
+        rows=[_row(2, serial_number="sn-theirs", rfid_tag="TAG1", source_pod="P9")],
         client_choices={"sn-theirs": _pick("skip", bravo)})
     [d] = result["details"]
     assert d["status"] == "skipped"
@@ -388,9 +388,9 @@ async def test_conflict_rfid_tag_held_at_check_as_at_commit(db):
     move = await _move(db, acme)
     await _asset(db, "sn-theirs", bravo)
     await db.commit()
-    rows = [_row(2, serial_number="sn-theirs", rfid_tag="TAG-X"),
-            _row(3, serial_number="sn-new", rfid_tag="TAG-X")]
-    note = "RFID tag 'TAG-X' skipped: already assigned to serial 'sn-theirs'"
+    rows = [_row(2, serial_number="sn-theirs", rfid_tag="TAGX"),
+            _row(3, serial_number="sn-new", rfid_tag="TAGX")]
+    note = "RFID tag 'TAGX' skipped: already assigned to serial 'sn-theirs'"
     check = await run_import(db, initiative_id=move.id, added_by=None,
                              rows=rows, write=False)
     assert check["details"][0]["status"] == "conflict"

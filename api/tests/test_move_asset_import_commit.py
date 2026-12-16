@@ -125,13 +125,13 @@ async def test_per_row_semantics_bad_rows_do_not_block(db):
 
 async def test_rfid_written_and_conflicts_skipped(db):
     ini = await _move(db)
-    holder = Asset(serial_number="sn-holder", rfid_tag="TAG-1")
+    holder = Asset(serial_number="sn-holder", rfid_tag="TAG1".rjust(24, "0"))
     bare = Asset(serial_number="sn-bare")
     db.add_all([holder, bare])
     await db.commit()
     rows = [
-        _row(2, serial_number="SN-NEW", rfid_tag="TAG-1"),   # conflict: skip
-        _row(3, serial_number="SN-BARE", rfid_tag="TAG-9"),  # existing asset: write
+        _row(2, serial_number="SN-NEW", rfid_tag="TAG1"),    # conflict: skip
+        _row(3, serial_number="SN-BARE", rfid_tag="TAG9"),   # existing asset: write
     ]
     await run_import(db, initiative_id=ini.id, added_by=None, rows=rows,
                      write=True)
@@ -139,7 +139,76 @@ async def test_rfid_written_and_conflicts_skipped(db):
         Asset.serial_number == "sn-new"))
     assert created.rfid_tag is None
     await db.refresh(bare)
-    assert bare.rfid_tag == "TAG-9"
+    assert bare.rfid_tag == "TAG9".rjust(24, "0")
+
+
+async def test_rfid_saved_in_house_format(db):
+    """Tags are stored as the kiosk stores them: whitespace out, upper-cased,
+    left-padded with zeros to 24 characters."""
+    ini = await _move(db)
+    existing = Asset(serial_number="sn-old")
+    db.add(existing)
+    await db.commit()
+    rows = [
+        _row(2, serial_number="SN-SHORT", rfid_tag="100568"),
+        _row(3, serial_number="SN-OLD", rfid_tag=" e2 80 ab "),
+    ]
+    await run_import(db, initiative_id=ini.id, added_by=None, rows=rows,
+                     write=True)
+    created = await db.scalar(select(Asset).where(
+        Asset.serial_number == "sn-short"))
+    assert created.rfid_tag == "000000000000000000100568"
+    await db.refresh(existing)
+    assert existing.rfid_tag == "000000000000000000E280AB"
+
+
+async def test_rfid_conflict_ignores_stored_padding(db):
+    """A tag stored unpadded on another asset is the same physical tag as
+    its padded form, so the row's tag is skipped, not written twice."""
+    ini = await _move(db)
+    holder = Asset(serial_number="sn-holder", rfid_tag="100568")
+    db.add(holder)
+    await db.commit()
+    rows = [_row(2, serial_number="SN-NEW", rfid_tag="000000000000000000100568")]
+    result = await run_import(db, initiative_id=ini.id, added_by=None,
+                              rows=rows, write=True)
+    created = await db.scalar(select(Asset).where(
+        Asset.serial_number == "sn-new"))
+    assert created.rfid_tag is None
+    [d] = result["details"]
+    assert "skipped" in d["message"] and "sn-holder" in d["message"]
+
+
+async def test_rfid_own_unpadded_tag_is_repadded(db):
+    """The row's own asset holding the tag unpadded is not a conflict:
+    the import re-saves it in the 24-character format."""
+    ini = await _move(db)
+    own = Asset(serial_number="sn-own", rfid_tag="100568")
+    db.add(own)
+    await db.commit()
+    rows = [_row(2, serial_number="SN-OWN", rfid_tag="100568")]
+    result = await run_import(db, initiative_id=ini.id, added_by=None,
+                              rows=rows, write=True)
+    await db.refresh(own)
+    assert own.rfid_tag == "000000000000000000100568"
+    [d] = result["details"]
+    assert "skipped" not in d["message"]
+
+
+@pytest.mark.parametrize("bad", ["TAG-1", "1" * 25])
+async def test_invalid_rfid_skipped_with_note(db, bad):
+    """A tag that can't be stored in the house format (not letters and
+    digits, or over 24 characters) is skipped; the row still imports."""
+    ini = await _move(db)
+    rows = [_row(2, serial_number="SN-BAD", rfid_tag=bad)]
+    result = await run_import(db, initiative_id=ini.id, added_by=None,
+                              rows=rows, write=True)
+    created = await db.scalar(select(Asset).where(
+        Asset.serial_number == "sn-bad"))
+    assert created is not None and created.rfid_tag is None
+    [d] = result["details"]
+    assert d["status"] == "created"
+    assert bad in d["message"] and "skipped" in d["message"]
 
 
 async def test_collision_detection_flags_overlaps(db):
@@ -253,18 +322,18 @@ async def test_batch_checkpoint_fires_when_boundary_is_error_row(db, monkeypatch
 
 async def test_review_row_keeps_rfid_skip_note(db):
     ini = await _move(db)
-    holder = Asset(serial_number="sn-holder", rfid_tag="TAG-R")
+    holder = Asset(serial_number="sn-holder", rfid_tag="TAGR".rjust(24, "0"))
     db.add(holder)
     await db.commit()
     # fuzzy mode + unmatched make/model -> review row; conflicting RFID -> note
     rows = [_row(2, serial_number="SN-REV", asset_make="Nope",
-                 asset_model="NX", rfid_tag="TAG-R")]
+                 asset_model="NX", rfid_tag="TAGR")]
     result = await run_import(db, initiative_id=ini.id, added_by=None,
                               rows=rows, write=True)
     [d] = result["details"]
     assert d["status"] == "review"
     assert "not found" in d["message"]
-    assert "TAG-R" in d["message"] and "skipped" in d["message"]
+    assert "TAGR" in d["message"] and "skipped" in d["message"]
 
 
 async def test_pods_land_on_roster_and_source_pod_on_asset(db):

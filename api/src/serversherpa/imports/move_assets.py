@@ -16,9 +16,11 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.assets.bulk_update import RFID_LENGTH, normalize_rfid
+from serversherpa.assets.bulk_update import _rfid_key as rfid_key
 from serversherpa.assets.model_index import (
     build_model_index,
     display_name,
@@ -107,6 +109,14 @@ def parse_row(n: int, canonical: dict, raw: dict, *,
         notes.append(f"Priority truncated to {PRIORITY_MAX} characters")
         priority = priority[:PRIORITY_MAX]
 
+    # Stored as the kiosk stores it (whitespace out, upper-cased, zero-padded
+    # to 24) so a reader's full EPC matches it exactly.
+    rfid_raw = canonical["rfid_tag"].strip()
+    rfid_tag = normalize_rfid(rfid_raw) if rfid_raw else None
+    if rfid_raw and rfid_tag is None:
+        notes.append(f"RFID tag '{rfid_raw}' skipped: not a valid tag "
+                     f"(letters and numbers only, at most {RFID_LENGTH} characters)")
+
     def _ru(field: str) -> float | None:
         text = canonical[field].strip()
         return _float(text) if text else None
@@ -118,7 +128,7 @@ def parse_row(n: int, canonical: dict, raw: dict, *,
         "asset_make": make, "asset_model": model,
         "make_model_str": make_model_str,
         "serial_generated": serial_generated,
-        "rfid_tag": canonical["rfid_tag"].strip(),
+        "rfid_tag": rfid_tag or "",
         "priority_wave": priority,
         "disposition": canonical["disposition"].strip() or None,
         "owner": canonical["owner"].strip() or None,
@@ -166,12 +176,14 @@ async def _lookups(db: AsyncSession, initiative_id: uuid.UUID,
                 select(Asset).where(Asset.serial_number.in_(serials))):
             assets[(a.serial_number or "").lower()] = a
 
-    tags = list({r["rfid_tag"] for r in rows if r["rfid_tag"]})
+    # One physical tag whatever its stored padding: other paths have saved
+    # tags unpadded, so holders are found by the zero-stripped key.
+    keys = list({rfid_key(r["rfid_tag"]) for r in rows if r["rfid_tag"]})
     rfid: dict[str, Asset] = {}
-    if tags:
-        for a in await db.scalars(
-                select(Asset).where(Asset.rfid_tag.in_(tags))):
-            rfid[(a.rfid_tag or "").lower()] = a
+    if keys:
+        for a in await db.scalars(select(Asset).where(
+                func.upper(func.ltrim(Asset.rfid_tag, "0")).in_(keys))):
+            rfid[rfid_key(a.rfid_tag or "")] = a
 
     # Matching is two-tier (see assets/model_index.py): a verbatim catalog
     # name or alias in `literal` always matches; the normalized map has had
@@ -408,11 +420,12 @@ async def run_import(
         # earlier row of this file) is not written; the row still imports.
         rfid_to_write = r["rfid_tag"] or None
         if rfid_to_write:
-            holder = rfid_map.get(rfid_to_write.lower())
+            holder = rfid_map.get(rfid_key(rfid_to_write))
             if holder is not None and \
                     (holder.serial_number or "").lower() != serial:
+                shown = rfid_to_write.lstrip("0") or "0"   # as the portal shows it
                 notes.append(
-                    f"RFID tag '{rfid_to_write}' skipped: already assigned "
+                    f"RFID tag '{shown}' skipped: already assigned "
                     f"to serial '{holder.serial_number}'")
                 rfid_to_write = None
 
@@ -438,7 +451,7 @@ async def run_import(
                     # held as a processed row's tag would be, so a later row
                     # with the same tag reads the same at check and commit
                     if rfid_to_write:
-                        rfid_map[rfid_to_write.lower()] = asset
+                        rfid_map[rfid_key(rfid_to_write)] = asset
                 details.append({
                     "row": r["row"], "serial_number": serial, "status": status,
                     "message": message,
@@ -542,13 +555,13 @@ async def run_import(
             asset_created = True
             assets[serial] = asset
             if rfid_to_write:
-                rfid_map[rfid_to_write.lower()] = asset
+                rfid_map[rfid_key(rfid_to_write)] = asset
         else:
             if rfid_to_write:
                 if write:
                     asset.rfid_tag = rfid_to_write
                     asset.updated_at = now
-                rfid_map[rfid_to_write.lower()] = asset
+                rfid_map[rfid_key(rfid_to_write)] = asset
             # The import states where the asset is today; a blank cell
             # says nothing and never clears a known pod.
             if write and r["source_pod"] and asset.pod_number != r["source_pod"]:

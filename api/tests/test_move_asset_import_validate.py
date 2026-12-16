@@ -93,20 +93,20 @@ async def test_validate_force_and_hybrid_simulate_model_creation(db):
 
 async def test_validate_rfid_conflict_notes(db):
     ini = await _move(db)
-    holder = Asset(serial_number="sn-holder", rfid_tag="TAG-1")
+    holder = Asset(serial_number="sn-holder", rfid_tag="TAG1")
     db.add(holder)
     await db.commit()
     rows = [
-        _row(2, serial_number="sn-a", rfid_tag="TAG-1"),   # taken in DB
-        _row(3, serial_number="sn-b", rfid_tag="TAG-2"),
-        _row(4, serial_number="sn-c", rfid_tag="TAG-2"),   # taken by row 3
+        _row(2, serial_number="sn-a", rfid_tag="TAG1"),    # taken in DB
+        _row(3, serial_number="sn-b", rfid_tag="TAG2"),
+        _row(4, serial_number="sn-c", rfid_tag="00TAG2"),  # taken by row 3
     ]
     result = await run_import(db, initiative_id=ini.id, added_by=None,
                               rows=rows, write=False)
     by_row = {d["row"]: d for d in result["details"]}
-    assert "TAG-1" in by_row[2]["message"] and "skipped" in by_row[2]["message"]
+    assert "TAG1" in by_row[2]["message"] and "skipped" in by_row[2]["message"]
     assert "skipped" not in by_row[3]["message"]
-    assert "TAG-2" in by_row[4]["message"] and "skipped" in by_row[4]["message"]
+    assert "TAG2" in by_row[4]["message"] and "skipped" in by_row[4]["message"]
 
 
 async def test_no_make_model_at_all_still_creates(db):
