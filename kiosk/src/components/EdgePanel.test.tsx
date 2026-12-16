@@ -29,7 +29,13 @@ vi.mock('../lib/sync', () => ({ resetSyncStatus: vi.fn() }));
 import { dateTime } from '../lib/clock';
 import EdgePanel from './EdgePanel';
 
-beforeEach(() => { vi.clearAllMocks(); auth.isAdmin = false; });
+beforeEach(() => {
+  vi.clearAllMocks();
+  // clearAllMocks keeps queued once-results; empty the api mocks so a test that
+  // fails early cannot hand its leftovers to the next one. (Not auth or refresh.)
+  Object.values(api).forEach((m) => m.mockReset());
+  auth.isAdmin = false;
+});
 afterEach(cleanup);
 
 describe('EdgePanel', () => {
@@ -65,8 +71,14 @@ describe('EdgePanel', () => {
     render(<EdgePanel />);
     fireEvent.click(screen.getByRole('button', { name: 'Wipe this laptop' }));
     await screen.findByText(/6 queued items have not reached the portal/);
+    const wipeAnyway = () => screen.getByRole('button', { name: 'Wipe anyway' }) as HTMLButtonElement;
+    // the gate: disabled until exactly WIPE is typed
+    expect(wipeAnyway().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Type WIPE to confirm'), { target: { value: 'wipe' } });
+    expect(wipeAnyway().disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Type WIPE to confirm'), { target: { value: 'WIPE' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Wipe anyway' }));
+    expect(wipeAnyway().disabled).toBe(false);
+    fireEvent.click(wipeAnyway());
     await waitFor(() => expect(api.edgeWipe).toHaveBeenLastCalledWith('WIPE'));
     await waitFor(() => expect(auth.logout).toHaveBeenCalled());
   });
@@ -90,5 +102,27 @@ describe('EdgePanel', () => {
     const actions = screen.getByRole('button', { name: 'Wipe anyway' }).parentElement!;
     expect(actions.classList.contains('pf-form-actions')).toBe(true);
     expect(Array.from(form.children)).toEqual([warning, cell, actions]);
+  });
+
+  it('opening the wipe confirm scrolls its Wipe anyway button into view', async () => {
+    auth.isAdmin = true;
+    const { ApiError } = await import('../lib/api');
+    api.edgeWipe.mockRejectedValueOnce(new ApiError(409, 'outbox_not_empty', { code: 'outbox_not_empty', pending: 6 }));
+    // jsdom has no scrollIntoView; record which element asks to be shown
+    const scrolled: Array<{ el: Element; arg: unknown }> = [];
+    const proto = Element.prototype as unknown as { scrollIntoView?: (arg?: unknown) => void };
+    const had = Object.prototype.hasOwnProperty.call(proto, 'scrollIntoView');
+    const prev = proto.scrollIntoView;
+    proto.scrollIntoView = function (this: Element, arg?: unknown) { scrolled.push({ el: this, arg }); };
+    try {
+      render(<EdgePanel />);
+      fireEvent.click(screen.getByRole('button', { name: 'Wipe this laptop' }));
+      const actions = (await screen.findByRole('button', { name: 'Wipe anyway' })).parentElement!;
+      await waitFor(() => expect(scrolled.map((s) => s.el)).toEqual([actions]));
+      // only as far as needed: the warning and field above it stay on screen
+      expect(scrolled[0].arg).toEqual({ block: 'nearest' });
+    } finally {
+      if (had) proto.scrollIntoView = prev; else delete proto.scrollIntoView;
+    }
   });
 });
