@@ -365,3 +365,47 @@ async def test_standby_worker_claims_no_job(db, monkeypatch):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_failing_reprocess_job_does_not_stop_the_loop(db, monkeypatch):
+    from serversherpa.scans import reprocess
+    calls = []
+
+    async def boom(maker, job_id):
+        calls.append(job_id)
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(reprocess, "run_job", boom)
+    await _move_with_job(db, status="queued")
+    db.add_all([Asset(serial_number="SN-AFTER"), _raw("SN-AFTER")])
+    await db.commit()
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            left = await db.scalar(select(RawScan.id))
+            if calls and left is None:
+                break
+        assert len(calls) == 1
+        assert left is None          # the loop went on and matched the scan
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_paused_worker_claims_no_job(db, monkeypatch):
+    from serversherpa.system import admin_config
+
+    async def paused(maker, state):
+        return True
+
+    monkeypatch.setattr(admin_config, "poll_workers_paused", paused)
+    queued = await _move_with_job(db, status="queued")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.5)
+        assert (await _job_status(queued)).status == "queued"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

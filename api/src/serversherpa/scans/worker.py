@@ -387,7 +387,12 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
                 logger.exception("could not claim a reprocess job")
                 job_id = None
             if job_id is not None:
-                await reprocess.run_job(maker, job_id)
+                try:
+                    await reprocess.run_job(maker, job_id)
+                except Exception:
+                    # run_job records a failed replay itself; this is its
+                    # own bookkeeping failing (a dropped connection).
+                    logger.exception("reprocess job %s could not run", job_id)
                 continue
             # Cleared before the pass: a scan saved during it still ends
             # the wait after it.
