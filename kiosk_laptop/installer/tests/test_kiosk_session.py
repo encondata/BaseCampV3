@@ -687,6 +687,8 @@ def test_a_second_session_exits_quietly_when_the_port_is_taken(ks, monkeypatch):
     try:
         monkeypatch.setattr(ks, "HELPER_PORT", blocker.getsockname()[1])
         monkeypatch.setattr(ks, "lock_desktop", lambda: pytest.fail("a second session must not lock"))
+        monkeypatch.setattr(ks, "stop_kiosk_chrome",
+                            lambda p: pytest.fail("a second session must not touch the first one's windows"))
         assert ks.run("/usr/bin/google-chrome") == 0
     finally:
         blocker.close()
@@ -1418,10 +1420,13 @@ def _wait(cond, within=3.0):
 
 def test_signin_closes_once_the_network_lets_traffic_through(ks, monkeypatch):
     monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
     states = iter(["portal", "portal", "full"])
     checks = []
+    opens = []
     def conn(check=False):
         checks.append(check)
+        opens.append(s.signin_open)
         return next(states, "full")
     monkeypatch.setattr(ks, "connectivity", conn)
     closed = []
@@ -1435,12 +1440,14 @@ def test_signin_closes_once_the_network_lets_traffic_through(ks, monkeypatch):
         return proc
     assert s.open_signin(launch=launch)
     assert _wait(lambda: not s.signin_open)
-    assert closed == [proc] and all(checks) and not profile.exists()
+    assert closed == [proc] and checks == [True, True, True] and not profile.exists()
+    assert opens == [True, True, True]         # open through both portal answers
     assert s._wake.wait(1)                     # set just after signin_open goes False
 
 
 def test_signin_ends_when_the_person_closes_the_window(ks, monkeypatch):
     monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
     monkeypatch.setattr(ks, "connectivity", lambda check=False: "portal")
     s = ks.Session(TOKEN, "http://cloud.test")
     s.browser = "/usr/bin/google-chrome"
@@ -1516,3 +1523,133 @@ def test_the_signin_window_closes_when_the_session_exits(ks, monkeypatch):
     assert _wait(lambda: not s.signin_open, within=1.0)
     assert closed == [proc]
     assert s.open_signin(launch=lambda b, p: pytest.fail("no new window once the session exits")) is False
+
+
+# ── Sign-in window, fix round 1 ───────────────────────────────────────
+def test_a_window_closed_by_hand_is_noticed_while_a_probe_is_still_running(ks, monkeypatch):
+    """NetworkManager's probe can take up to 25 s on a network that drops
+    traffic; the window's own check doesn't wait for it."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    probing, release = threading.Event(), threading.Event()
+    calls = []
+    def conn(check=False):
+        calls.append(check)
+        probing.set()
+        release.wait(5)                       # the probe hangs
+        return "portal"
+    monkeypatch.setattr(ks, "connectivity", conn)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    try:
+        assert s.open_signin(launch=lambda b, p: proc)
+        assert probing.wait(2)
+        proc.life = 0                         # the person closes the window
+        assert _wait(lambda: not s.signin_open, within=1.0)
+        assert not release.is_set() and closed == [proc]   # the probe is still running
+    finally:
+        release.set()
+    time.sleep(0.1)
+    assert calls == [True]                    # its window is gone: that probe was the last
+    assert closed == [proc]
+
+
+def test_system_adds_signin_open_without_changing_the_cache(ks, monkeypatch):
+    monkeypatch.setattr(ks, "system_info", lambda: dict(SYS))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s._signin = FakeProc(10**9)
+    assert s.system()["signin_open"] is True
+    assert "signin_open" not in s._system[1]
+    s._signin = None
+    assert s.system()["signin_open"] is False      # live, while the rest is cached
+
+
+def test_the_signin_watcher_always_ends_by_closing_the_window(ks, monkeypatch):
+    """An unexpected error in the window's watcher still closes it, so the
+    kiosk isn't kept closed for the rest of the session."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+
+    class Broken(FakeProc):
+        def poll(self):
+            raise OSError(12, "Cannot allocate memory")
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = Broken(10**9)
+    assert s.open_signin(launch=lambda b, p: proc)
+    assert _wait(lambda: not s.signin_open)
+    assert closed == [proc]
+    assert "Cannot allocate memory" in (ks.state_dir() / "session.log").read_text()
+    s.stop()
+
+
+def test_a_probe_that_cant_run_counts_as_not_signed_in_yet(ks, monkeypatch):
+    """nmcli failing to start (an OSError past run_cmd) neither closes the
+    window nor stops the probing: the next probe that says full closes it."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    answers = [OSError(11, "Resource temporarily unavailable"), "portal", "full"]
+    opens = []
+    def conn(check=False):
+        opens.append(s.signin_open)
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(ks, "connectivity", conn)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    assert s.open_signin(launch=lambda b, p: proc)
+    assert _wait(lambda: not s.signin_open)
+    assert opens == [True, True, True] and answers == [] and closed == [proc]
+    assert "Resource temporarily unavailable" in (ks.state_dir() / "session.log").read_text()
+
+
+def test_close_signin_also_closes_stragglers_on_the_signin_profile(ks, monkeypatch):
+    """The launched PID gone isn't enough: anything still on the sign-in
+    profile is closed before the profile goes and the kiosk comes back."""
+    order = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: order.append("close"))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: order.append(("stop", profile, profile.exists())))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    profile = ks.signin_profile_dir(s.browser)
+    (profile / "Default").mkdir(parents=True)
+    s._signin = FakeProc(10**9)
+    s.close_signin()
+    # the window, then what's left on its profile (still there), then the profile
+    assert order == ["close", ("stop", profile, True)] and not profile.exists() and not s.signin_open
+
+
+def test_run_clears_a_signin_window_left_by_an_earlier_session(ks, monkeypatch):
+    """A sign-in window from a SIGKILLed session would sit behind the new
+    kiosk, its sign-in cookies on disk: closed and removed before the
+    watcher starts."""
+    events = []
+    monkeypatch.setattr(ks, "HELPER_PORT", 0)
+    monkeypatch.setattr(ks.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(ks, "url_answers", lambda url, timeout=5: False)
+    monkeypatch.setattr(ks, "ensure_start_icon", lambda: None)
+    monkeypatch.setattr(ks, "lock_desktop", lambda: 1)
+    monkeypatch.setattr(ks, "restore_desktop", lambda: True)
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: events.append(("stop", profile, profile.exists())))
+    browser = "/usr/bin/google-chrome"
+    left = ks.signin_profile_dir(browser)
+    (left / "Default").mkdir(parents=True)
+    (left / "Default" / "Cookies").write_text("portal session")
+
+    def fake_watch(session, b):
+        events.append(("watch", left.exists()))
+        session.exit.set()
+    monkeypatch.setattr(ks, "watch", fake_watch)
+    assert ks.run(browser) == 0
+    assert events == [("stop", left, True), ("watch", False)]

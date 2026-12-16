@@ -90,6 +90,7 @@ CONNECTIVITY_CHECK_TIMEOUT_S = 25   # assumption: NetworkManager's own probe giv
 # The sign-in window's first page: plain HTTP, so a network's sign-in page can take it over.
 SIGNIN_START_URL = "http://connectivity-check.ubuntu.com/"
 SIGNIN_CHECK_S = 3.0        # assumption: how often an open sign-in window asks NetworkManager to probe
+SIGNIN_POLL_S = 0.5         # assumption: how often an open sign-in window is checked for being closed
 MAX_BODY = 4096             # assumption
 MAX_PASSWORD = 128          # assumption
 LOG_MAX_BYTES = 1_048_576   # as update.log
@@ -759,29 +760,54 @@ class Session:
         return True
 
     def _watch_signin(self, proc: subprocess.Popen) -> None:
-        """Every SIGNIN_CHECK_S, until the session exits: the person closed
-        the window (or it crashed), or NetworkManager's fresh probe finds the
-        network lets traffic through. Then the window closes."""
-        while not self.exit.wait(SIGNIN_CHECK_S):
-            if proc.poll() is not None:
-                log("the sign-in window was closed")
-                break
-            if connectivity(check=True) == "full":
-                log("the network lets traffic through; closing the sign-in window")
-                break
-        self.close_signin()
+        """Every SIGNIN_POLL_S, until the session exits: the person closed
+        the window (or it crashed), or the probe thread found the network
+        lets traffic through. Then the window closes, whatever went wrong
+        on the way (else the kiosk would stay closed)."""
+        try:
+            full = threading.Event()
+            threading.Thread(target=self._probe_signin, args=(proc, full), name="signin-probe",
+                             daemon=True).start()
+            while not self.exit.wait(SIGNIN_POLL_S):
+                if proc.poll() is not None:
+                    log("the sign-in window was closed")
+                    break
+                if full.is_set():
+                    log("the network lets traffic through; closing the sign-in window")
+                    break
+        except Exception as exc:
+            log(f"the sign-in window's watcher failed ({exc}); closing the window")
+        finally:
+            self.close_signin()
+
+    def _probe_signin(self, proc: subprocess.Popen, full: threading.Event) -> None:
+        """NetworkManager's fresh probe every SIGNIN_CHECK_S, in a thread of
+        its own: one can take CONNECTIVITY_CHECK_TIMEOUT_S, and a window
+        closed by hand mustn't wait for it. Sets full on "full". Stops once
+        proc isn't the open window (a probe still running then ends without
+        effect) or the session exits. A probe that can't run counts as not
+        signed in yet."""
+        while not self.exit.wait(SIGNIN_CHECK_S) and self._signin is proc:
+            try:
+                state = connectivity(check=True)
+            except OSError as exc:
+                log(f"the network check couldn't run ({exc.strerror or exc}); trying again")
+                continue
+            if state == "full":
+                full.set()
+                return
 
     def close_signin(self) -> None:
-        """Closes the sign-in window and removes its profile. signin_open
-        stays True until it is gone, so the watcher doesn't bring the kiosk
-        back over it. Then the system info is read afresh and the cloud
-        checked at once."""
+        """Closes the sign-in window, anything else still on its profile,
+        and the profile. signin_open stays True until they are gone, so the
+        watcher doesn't bring the kiosk back over them. Then the system info
+        is read afresh and the cloud checked at once."""
         with self._signin_lock:
             proc = self._signin
             if proc is None:
                 return
             close_chrome(proc)
-            shutil.rmtree(signin_profile_dir(self.browser), ignore_errors=True)
+            clear_signin_profile(signin_profile_dir(self.browser))
             self._signin = None
         self.forget_system()
         self.wake_check()
@@ -1236,12 +1262,18 @@ def signin_profile_dir(browser: str) -> Path:
     return p.with_name(p.name + "-signin")
 
 
-def launch_signin(browser: str, profile: Path) -> subprocess.Popen:
-    """The sign-in window on a fresh profile, started like launch_chrome (the
-    user's own environment, its own session). A window left on this profile
-    (the session was SIGKILLed) is closed first."""
+def clear_signin_profile(profile: Path) -> None:
+    """Closes any Chrome still on the sign-in profile (stragglers, or a
+    window left by a SIGKILLed session), then removes the profile with the
+    network's sign-in cookies."""
     stop_kiosk_chrome(profile)
     shutil.rmtree(profile, ignore_errors=True)
+
+
+def launch_signin(browser: str, profile: Path) -> subprocess.Popen:
+    """The sign-in window on a fresh profile, started like launch_chrome (the
+    user's own environment, its own session)."""
+    clear_signin_profile(profile)
     profile.mkdir(parents=True)
     return subprocess.Popen([browser, *SIGNIN_FLAGS, f"--user-data-dir={profile}", f"--app={SIGNIN_START_URL}"],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -1333,6 +1365,8 @@ def run(browser: str) -> int:
     rc = 0
     try:
         ensure_start_icon()
+        # A sign-in window left by a SIGKILLed session would sit behind the kiosk.
+        clear_signin_profile(signin_profile_dir(browser))
         lock_desktop()
         threading.Thread(target=session.check_loop, name="cloud-check", daemon=True).start()
         watch(session, browser)
