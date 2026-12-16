@@ -3,7 +3,7 @@
  *  now / Retry failed for anyone signed in; Wipe this laptop for admins,
  *  with a typed WIPE gate when queued work would be lost. */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { useKioskAuth } from '../auth/KioskAuthContext';
@@ -25,6 +25,13 @@ export default function EdgePanel() {
   const [note, setNote] = useState('');
   const [wipePending, setWipePending] = useState<number | null>(null);
   const [typed, setTyped] = useState('');
+  const wipeActionsRef = useRef<HTMLDivElement>(null);
+
+  // The confirm opens below the last row of a scrolling page: bring its
+  // "Wipe anyway" button into view so it is never left behind the scroll.
+  useEffect(() => {
+    if (wipePending !== null) wipeActionsRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [wipePending]);
 
   if (!status) return <p className="page-hint">Checking this laptop&apos;s edge service…</p>;
 
@@ -119,16 +126,22 @@ export default function EdgePanel() {
               This laptop&apos;s name and serial stay.
             </p>
             {wipePending !== null && (
+              // .pf-form is a two-column grid: the warning, the field and
+              // the actions row each span it, the label over its input.
               <div className="pf-form">
-                <p className="form-error" role="alert">
+                <p className="form-error full" role="alert">
                   {wipePending} queued items have not reached the portal and will be lost.
                 </p>
-                <label htmlFor="edge-wipe-confirm">Type WIPE to confirm</label>
-                <input id="edge-wipe-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} />
-                <button type="button" className="btn-solid" disabled={busy || typed !== 'WIPE'}
-                        onClick={() => void wipe('WIPE')}>
-                  Wipe anyway
-                </button>
+                <div className="full">
+                  <label htmlFor="edge-wipe-confirm">Type WIPE to confirm</label>
+                  <input id="edge-wipe-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} />
+                </div>
+                <div className="pf-form-actions" ref={wipeActionsRef}>
+                  <button type="button" className="btn-solid" disabled={busy || typed !== 'WIPE'}
+                          onClick={() => void wipe('WIPE')}>
+                    Wipe anyway
+                  </button>
+                </div>
               </div>
             )}
           </div>
