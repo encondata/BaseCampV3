@@ -5,7 +5,9 @@
  *  An empty one uses a network the laptop already knows.
  *  The list is read again WIFI_LIST_MS after the last read settles (a slow
  *  rescan never overlaps the next), never during a join, and not while the
- *  page is hidden (it reads at once when the page is back). */
+ *  page is hidden (it reads at once when the page is back).
+ *  The sign-in notice names the network the tray shows (signinSsid), as the
+ *  startup screen does, so it is right before the list has loaded. */
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
@@ -40,8 +42,10 @@ function joinErrorText(code: string, ssid: string): string {
   }
 }
 
-export default function NetworkModal({ onClose, onChanged, connectivity }: {
+export default function NetworkModal({ onClose, onChanged, connectivity, signinSsid }: {
   onClose: () => void; onChanged: () => void; connectivity?: Connectivity;
+  /** The connected Wi-Fi network's name (system.wifi), when the laptop is on Wi-Fi. */
+  signinSsid?: string;
 }) {
   const [networks, setNetworks] = useState<WifiNetwork[] | null>(null);
   const [wired, setWired] = useState<Wired | null>(null);
@@ -52,6 +56,7 @@ export default function NetworkModal({ onClose, onChanged, connectivity }: {
   const [signinBusy, setSigninBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [signinMsg, setSigninMsg] = useState(false);   // the error or note shown is the sign-in request's
   const live = useRef(true);
   const loading = useRef(false);
   const again = useRef(false);       // a read was asked for while one ran: one more after it
@@ -111,13 +116,24 @@ export default function NetworkModal({ onClose, onChanged, connectivity }: {
     return () => document.removeEventListener('keydown', onKey);
   }, [busy, onClose]);
 
+  // The sign-in's message goes with its button once the network no longer needs a sign-in.
+  const offersSignin = connectivity === 'portal' || connectivity === 'limited';
+  useEffect(() => {
+    if (offersSignin || !signinMsg) return;
+    setSigninMsg(false);
+    setError(null);
+    setNote(null);
+  }, [offersSignin, signinMsg]);
+
   const pick = networks?.find((n) => n.ssid === selected) ?? null;
 
   const choose = (ssid: string) => {
+    if (ssid === selected) return;   // the picked one again: keep what was typed
     setSelected(ssid);
     setPassword('');
     setError(null);
     setNote(null);
+    setSigninMsg(false);
   };
 
   const signin = () => {
@@ -129,11 +145,13 @@ export default function NetworkModal({ onClose, onChanged, connectivity }: {
       () => {
         if (!live.current) return;
         setSigninBusy(false);
+        setSigninMsg(true);
         setNote("Opening the sign-in page. The kiosk comes back once you're signed in or you close that window.");
       },
       () => {
         if (!live.current) return;
         setSigninBusy(false);
+        setSigninMsg(true);
         setError("Couldn't open the sign-in page. Try again.");
       },
     );
@@ -147,6 +165,7 @@ export default function NetworkModal({ onClose, onChanged, connectivity }: {
     setBusy(true);
     setError(null);
     setNote(null);
+    setSigninMsg(false);
     joinWifi(ssid, pick.secure ? password : '').then(
       () => {
         joining.current = false;
@@ -212,11 +231,9 @@ export default function NetworkModal({ onClose, onChanged, connectivity }: {
               </div>
             )}
             {connectivity === 'portal' && (
-              <p className="page-hint">
-                {networks?.find((n) => n.active)?.ssid ?? 'This network'} needs you to sign in.
-              </p>
+              <p className="page-hint">{signinSsid || 'This network'} needs you to sign in.</p>
             )}
-            {(connectivity === 'portal' || connectivity === 'limited') && (
+            {offersSignin && (
               <div>
                 <button type="button" className="mini-btn" disabled={busy || signinBusy} onClick={signin}>
                   Open sign-in page

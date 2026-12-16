@@ -1603,11 +1603,15 @@ a.kiosk-crumb:focus-visible { opacity: 1; outline: 2px solid var(--accent); outl
 /* The same ring as the top-bar crumbs beside it. */
 .kiosk-sys-btn:focus-visible { background: var(--ink-2); outline: 2px solid var(--accent); outline-offset: 1px; }
 .kiosk-sys-btn > span { overflow: hidden; text-overflow: ellipsis; }
+/* The " (sign-in needed)" mark keeps its width; only the name before it is cut short. */
+.kiosk-sys-btn > .kiosk-sys-mark { flex: none; overflow: visible; }
 .kiosk-sys-icon { width: 18px; height: 18px; flex: none; }
 /* Network modal footer: the password and the message line take the space
    left of Close/Join, which stay put. */
 .kiosk-net-foot { margin-right: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .kiosk-net-foot .form-error, .kiosk-net-foot .form-notice { margin: 0; }
+/* The sign-in notice, as the startup screen's. */
+.kiosk-net-foot .page-hint { margin: 0; font-size: 13px; color: var(--text-dark); }
 .kiosk-wifi-pass { max-width: 260px; }
 
 /* ── Troubleshooting guides (wiki document renderer) ─────────────────

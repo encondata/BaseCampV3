@@ -1,7 +1,9 @@
 /** The Linux laptop's battery and network in the kiosk top bar (first in
  *  .kiosk-user). Tapping the network opens the Network modal, portaled into
  *  the shell so the top bar's own button styles don't reach it. Renders
- *  nothing off a Linux laptop, and nothing until the helper first answers. */
+ *  nothing off a Linux laptop, and nothing until the helper first answers.
+ *  The " (sign-in needed)" mark has a span of its own: a long name is cut
+ *  short, never the mark. */
 
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -72,11 +74,13 @@ export default function SystemTray() {
       <button type="button" className="kiosk-sys-btn" aria-label={`Network: ${label}`}
               title={(wifi ? `${wifi.ssid} · ${wifi.signal}% signal` : base) + mark} onClick={() => setOpen(true)}>
         {network === 'wired' ? <WiredIcon /> : <WifiIcon bars={wifi ? signalBars(wifi.signal) : 0} />}
-        <span>{label}</span>
+        <span>{base}</span>
+        {mark && <span className="kiosk-sys-mark">{mark}</span>}
       </button>
       {open && createPortal(
         <NetworkModal onClose={() => setOpen(false)} onChanged={() => void refresh()}
-                      connectivity={system.connectivity} />, host)}
+                      connectivity={system.connectivity}
+                      signinSsid={network === 'wifi' ? wifi?.ssid : undefined} />, host)}
     </>
   );
 }

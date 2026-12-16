@@ -125,14 +125,29 @@ it('when the first list fails, the wired line does not claim there is no adapter
   expect(within(dialog).getByText('Not connected (enp0s31f6)')).toBeTruthy();
 });
 
-const renderWith = (connectivity?: Connectivity) =>
-  render(<NetworkModal onClose={() => {}} onChanged={() => {}} connectivity={connectivity} />);
+const renderWith = (connectivity?: Connectivity, signinSsid?: string) =>
+  render(<NetworkModal onClose={() => {}} onChanged={() => {}} connectivity={connectivity}
+                       signinSsid={signinSsid} />);
 
 it('shows the sign-in notice and button when the network needs a sign-in', async () => {
-  renderWith('portal');
+  renderWith('portal', 'CSG-Ops');
   await flush();
   expect(screen.getByText('CSG-Ops needs you to sign in.')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Open sign-in page' })).toBeTruthy();
+});
+
+it('names the network from the tray, before the list has loaded', async () => {
+  helper.getWifiNetworks.mockReturnValueOnce(new Promise(() => {}));   // a rescan still running
+  renderWith('portal', 'Lobby');
+  await flush();
+  expect(screen.getByText('Looking for Wi-Fi networks…')).toBeTruthy();
+  expect(screen.getByText('Lobby needs you to sign in.')).toBeTruthy();
+});
+
+it('says "This network" without a Wi-Fi name, whatever the list says', async () => {
+  renderWith('portal', undefined);
+  await flush();
+  expect(screen.getByText('This network needs you to sign in.')).toBeTruthy();
 });
 
 it('offers only the button on limited connectivity', async () => {
@@ -164,4 +179,66 @@ it('says so when the sign-in page cannot open', async () => {
   await flush();
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open sign-in page' })); });
   expect(screen.getByText("Couldn't open the sign-in page. Try again.")).toBeTruthy();
+});
+
+it('keeps Join and the sign-in button off while the sign-in request runs', async () => {
+  let opened!: (v: { ok: true }) => void;
+  helper.openSignin.mockReturnValueOnce(new Promise((r) => { opened = r; }));
+  renderWith('portal', 'CSG-Ops');
+  await flush();
+  const dialog = screen.getByRole('dialog', { name: 'Network' });
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Lobby/ }));
+  const join = within(dialog).getByRole('button', { name: 'Join' }) as HTMLButtonElement;
+  const signin = within(dialog).getByRole('button', { name: 'Open sign-in page' }) as HTMLButtonElement;
+  expect(join.disabled).toBe(false);
+  await act(async () => { fireEvent.click(signin); });
+  expect(join.disabled).toBe(true);
+  expect(signin.disabled).toBe(true);
+  fireEvent.submit(dialog);
+  expect(helper.joinWifi).not.toHaveBeenCalled();
+  await act(async () => { opened({ ok: true }); });
+  expect(join.disabled).toBe(false);
+  expect(signin.disabled).toBe(false);
+});
+
+it('clears the sign-in message once the network no longer needs a sign-in', async () => {
+  helper.openSignin.mockRejectedValue(new HelperError('failed'));
+  const { rerender } = renderWith('portal', 'CSG-Ops');
+  await flush();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open sign-in page' })); });
+  expect(screen.getByText("Couldn't open the sign-in page. Try again.")).toBeTruthy();
+  rerender(<NetworkModal onClose={() => {}} onChanged={() => {}} connectivity="full" signinSsid="CSG-Ops" />);
+  await flush();
+  expect(screen.queryByText("Couldn't open the sign-in page. Try again.")).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it("keeps a join's message when the network stops needing a sign-in", async () => {
+  helper.joinWifi.mockRejectedValueOnce(new HelperError('not_found'));
+  const { rerender } = renderWith('portal', 'CSG-Ops');
+  await flush();
+  const dialog = screen.getByRole('dialog', { name: 'Network' });
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Lobby/ }));
+  await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Join' })); });
+  expect(within(dialog).getByRole('alert').textContent).toBe('Lobby is out of range.');
+  rerender(<NetworkModal onClose={() => {}} onChanged={() => {}} connectivity="full" signinSsid="CSG-Ops" />);
+  await flush();
+  expect(within(dialog).getByRole('alert').textContent).toBe('Lobby is out of range.');
+});
+
+it('picking the network that is already picked keeps the typed password', async () => {
+  helper.getWifiNetworks.mockResolvedValue({
+    ...NETWORKS,
+    networks: [...NETWORKS.networks, { ssid: 'Warehouse', signal: 51, secure: true, active: false }],
+  });
+  renderModal();
+  await flush();
+  const dialog = screen.getByRole('dialog', { name: 'Network' });
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Warehouse/ }));
+  fireEvent.change(within(dialog).getByLabelText('Password'), { target: { value: 'typed' } });
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Warehouse/ }));
+  expect((within(dialog).getByLabelText('Password') as HTMLInputElement).value).toBe('typed');
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Lobby/ }));
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Warehouse/ }));
+  expect((within(dialog).getByLabelText('Password') as HTMLInputElement).value).toBe('');
 });
