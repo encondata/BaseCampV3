@@ -119,16 +119,22 @@ export default function EdgePanel() {
               This laptop&apos;s name and serial stay.
             </p>
             {wipePending !== null && (
+              // .pf-form is a two-column grid: the warning, the field and
+              // the actions row each span it, the label over its input.
               <div className="pf-form">
-                <p className="form-error" role="alert">
+                <p className="form-error full" role="alert">
                   {wipePending} queued items have not reached the portal and will be lost.
                 </p>
-                <label htmlFor="edge-wipe-confirm">Type WIPE to confirm</label>
-                <input id="edge-wipe-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} />
-                <button type="button" className="btn-solid" disabled={busy || typed !== 'WIPE'}
-                        onClick={() => void wipe('WIPE')}>
-                  Wipe anyway
-                </button>
+                <div className="full">
+                  <label htmlFor="edge-wipe-confirm">Type WIPE to confirm</label>
+                  <input id="edge-wipe-confirm" value={typed} onChange={(e) => setTyped(e.target.value)} />
+                </div>
+                <div className="pf-form-actions">
+                  <button type="button" className="btn-solid" disabled={busy || typed !== 'WIPE'}
+                          onClick={() => void wipe('WIPE')}>
+                    Wipe anyway
+                  </button>
+                </div>
               </div>
             )}
           </div>

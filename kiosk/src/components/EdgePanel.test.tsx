@@ -70,4 +70,25 @@ describe('EdgePanel', () => {
     await waitFor(() => expect(api.edgeWipe).toHaveBeenLastCalledWith('WIPE'));
     await waitFor(() => expect(auth.logout).toHaveBeenCalled());
   });
+
+  it('the wipe confirm is a warning line, a label over its input, then the button, each across the form', async () => {
+    auth.isAdmin = true;
+    const { ApiError } = await import('../lib/api');
+    api.edgeWipe.mockRejectedValueOnce(new ApiError(409, 'outbox_not_empty', { code: 'outbox_not_empty', pending: 6 }));
+    render(<EdgePanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Wipe this laptop' }));
+    const warning = await screen.findByRole('alert');
+    // .pf-form is a two-column grid: each of its children spans both columns
+    const form = warning.parentElement!;
+    expect(form.classList.contains('pf-form')).toBe(true);
+    expect(warning.classList.contains('full')).toBe(true);
+    const cell = screen.getByLabelText('Type WIPE to confirm').parentElement!;
+    expect(cell.tagName).toBe('DIV');
+    expect(cell.classList.contains('full')).toBe(true);
+    expect(Array.from(cell.children).map((el) => el.tagName)).toEqual(['LABEL', 'INPUT']);
+    // the button sits in the portal's actions row, at its own width, not in a grid cell of its own
+    const actions = screen.getByRole('button', { name: 'Wipe anyway' }).parentElement!;
+    expect(actions.classList.contains('pf-form-actions')).toBe(true);
+    expect(Array.from(form.children)).toEqual([warning, cell, actions]);
+  });
 });
