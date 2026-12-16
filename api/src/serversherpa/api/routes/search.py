@@ -4,6 +4,7 @@ Grows a section per entity as they land (users today; clients, projects,
 sites, assets later). Results are scoped by the caller's roles.
 """
 
+import sqlalchemy as sa
 from fastapi import APIRouter, Query
 from sqlalchemy import func, or_, select
 
@@ -29,6 +30,24 @@ from serversherpa.services.move_password import KIOSK_MOVE_SOURCE
 router = APIRouter(prefix="/search", tags=["search"])
 
 LIMIT_PER_KIND = 8
+
+
+def asset_match(needle: str):
+    """Asset serial / name / RFID substring match. These columns are CITEXT and
+    the trigram indexes are on `col::text`, so each side is cast to text."""
+    return or_(
+        sa.cast(Asset.serial_number, sa.Text).ilike(needle),
+        sa.cast(Asset.name, sa.Text).ilike(needle),
+        sa.cast(Asset.rfid_tag, sa.Text).ilike(needle),
+    )
+
+
+def container_match(needle: str):
+    """Container name / RFID substring match (cast for the trigram indexes)."""
+    return or_(
+        sa.cast(Container.name, sa.Text).ilike(needle),
+        sa.cast(Container.rfid_tag, sa.Text).ilike(needle),
+    )
 
 
 @router.get("", response_model=SearchOut)
@@ -95,11 +114,7 @@ async def global_search(
 
     # assets — serial / name / rfid; row-scoped for client actors
     if user.access.can("assets", "view"):
-        query = select(Asset).where(or_(
-            Asset.serial_number.ilike(needle),
-            Asset.name.ilike(needle),
-            Asset.rfid_tag.ilike(needle),
-        ))
+        query = select(Asset).where(asset_match(needle))
         cond = scope_conditions("assets", user.access, user.person.id)
         if cond is not None:
             query = query.where(cond)
@@ -133,10 +148,7 @@ async def global_search(
 
     # containers — name / rfid; internal-only resource, no row scoping
     if user.access.can("containers", "view"):
-        query = select(Container).where(or_(
-            Container.name.ilike(needle),
-            Container.rfid_tag.ilike(needle),
-        ))
+        query = select(Container).where(container_match(needle))
         containers = (await db.scalars(
             query.order_by(natural(Container.name)).limit(LIMIT_PER_KIND))).all()
         results.extend(

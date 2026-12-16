@@ -117,6 +117,12 @@ def _like_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def name_match(value: str) -> ColumnElement[bool]:
+    """Part-name substring match; name is CITEXT and the trigram index is on
+    `name::text`, so the cast is what lets the index apply."""
+    return sa.cast(Asset.name, sa.Text).ilike(f"%{_like_escape(value)}%", escape="\\")
+
+
 async def find_assets(db: AsyncSession, reach: LookupReach,
                       raw: str) -> tuple[list[LookupHit], bool]:
     """Exact hits first (asset tag, serial, RFID, in that order, grouped
@@ -158,7 +164,7 @@ async def find_assets(db: AsyncSession, reach: LookupReach,
 
     rows = (await db.scalars(
         select(Asset)
-        .where(Asset.name.ilike(f"%{_like_escape(value)}%", escape="\\"), in_reach)
+        .where(name_match(value), in_reach)
         .order_by(natural(Asset.name), Asset.legacy_id)
         .limit(LOOKUP_CAP + 1))).all()
     return ([LookupHit(asset=a, matched=["name"]) for a in rows[:LOOKUP_CAP]],
