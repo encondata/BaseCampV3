@@ -30,6 +30,16 @@ logger = logging.getLogger("serversherpa.system.log_service")
 # spec's every-3rd-tick) made a healthy web row flip-flop to failed.
 PROBE_EVERY_TICKS = 1
 
+# Retention scans the whole log table; every 10 s tick was far more often
+# than a row cap or an age cutoff needs.
+RETENTION_EVERY_SECONDS = 300.0
+
+
+def _retention_due(now: float, last: float | None) -> bool:
+    """True on the first call (last is None) and once the interval has
+    passed since the last successful run. Both are monotonic seconds."""
+    return last is None or now - last >= RETENTION_EVERY_SECONDS
+
 
 async def enforce_retention(db: AsyncSession) -> dict:
     cfg = await read_section(db, "logging")
@@ -38,8 +48,17 @@ async def enforce_retention(db: AsyncSession) -> dict:
     max_age_days = int(cfg["local_max_age_days"])
     deleted = 0
 
-    processes = [r[0] for r in await db.execute(
-        text("SELECT DISTINCT process FROM log_entries"))]
+    # Skip scan: hop through log_entries_process_id_idx one distinct
+    # process at a time instead of reading the whole table for DISTINCT.
+    processes = [r[0] for r in await db.execute(text("""
+        WITH RECURSIVE p AS (
+          (SELECT process FROM log_entries ORDER BY process LIMIT 1)
+          UNION ALL
+          SELECT (SELECT process FROM log_entries WHERE process > p.process
+                  ORDER BY process LIMIT 1)
+          FROM p WHERE p.process IS NOT NULL)
+        SELECT process FROM p WHERE process IS NOT NULL
+    """))]
     for process in processes:
         result = await db.execute(text("""
             DELETE FROM log_entries WHERE process = :p AND id <= (
@@ -189,11 +208,16 @@ async def run_forever(poll_seconds: float = 10.0) -> None:
     tick = 0
     backoff = BACKOFF_START
     next_forward_at = 0.0
+    last_retention: float | None = None
     try:
         while True:
             try:
                 async with get_sessionmaker()() as db:
-                    await enforce_retention(db)
+                    now = time.monotonic()
+                    if _retention_due(now, last_retention):
+                        await enforce_retention(db)
+                        # Only after success, so a failure retries next tick.
+                        last_retention = now
                     if tick % PROBE_EVERY_TICKS == 0:
                         await probe_web(db, get_settings().portal_origin)
             except Exception:

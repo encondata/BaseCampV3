@@ -28,6 +28,9 @@ from serversherpa.db.models import Asset, Device, Initiative, InitiativeAsset
 from serversherpa.db.ordering import natural
 
 LOOKUP_CAP = 25
+# pg_trgm extracts no trigrams from a shorter term, so the GIN trigram index
+# cannot serve it; global search uses the same floor.
+MIN_TRIGRAM_CHARS = 3
 _BIGINT_DIGITS = 18     # every 18-digit number fits a bigint; 19 may not
 
 
@@ -117,6 +120,15 @@ def _like_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def name_match(value: str) -> ColumnElement[bool]:
+    """Part-name substring match; name is CITEXT and the trigram index is on
+    `name::text`, so the cast is what lets the index apply. Terms under
+    MIN_TRIGRAM_CHARS have no trigrams, so they keep the plain column (seq
+    scan) and, being different SQL, never share a cached plan with the cast."""
+    name = sa.cast(Asset.name, sa.Text) if len(value) >= MIN_TRIGRAM_CHARS else Asset.name
+    return name.ilike(f"%{_like_escape(value)}%", escape="\\")
+
+
 async def find_assets(db: AsyncSession, reach: LookupReach,
                       raw: str) -> tuple[list[LookupHit], bool]:
     """Exact hits first (asset tag, serial, RFID, in that order, grouped
@@ -158,7 +170,7 @@ async def find_assets(db: AsyncSession, reach: LookupReach,
 
     rows = (await db.scalars(
         select(Asset)
-        .where(Asset.name.ilike(f"%{_like_escape(value)}%", escape="\\"), in_reach)
+        .where(name_match(value), in_reach)
         .order_by(natural(Asset.name), Asset.legacy_id)
         .limit(LOOKUP_CAP + 1))).all()
     return ([LookupHit(asset=a, matched=["name"]) for a in rows[:LOOKUP_CAP]],
