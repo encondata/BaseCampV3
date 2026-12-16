@@ -104,3 +104,16 @@ it('renders nothing off a Linux laptop', () => {
 it('signal bars', () => {
   expect([0, 1, 33, 34, 66, 67, 100].map(signalBars)).toEqual([0, 1, 1, 2, 2, 3, 3]);
 });
+
+it('marks the network button when a sign-in is needed', async () => {
+  helper.getHostSystem.mockResolvedValue({ ...SYSTEM, wifi: { ssid: 'Lobby', signal: 60 }, connectivity: 'portal' });
+  renderTray();
+  const btn = await screen.findByRole('button', { name: 'Network: Lobby (sign-in needed)' });
+  expect(btn.getAttribute('title')!.endsWith(' (sign-in needed)')).toBe(true);
+});
+
+it('no mark without connectivity', async () => {
+  helper.getHostSystem.mockResolvedValue({ ...SYSTEM, wifi: { ssid: 'Lobby', signal: 60 } });
+  renderTray();
+  expect(await screen.findByRole('button', { name: 'Network: Lobby' })).toBeTruthy();
+});

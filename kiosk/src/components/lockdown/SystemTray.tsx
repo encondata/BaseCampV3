@@ -57,7 +57,9 @@ export default function SystemTray() {
   const [open, setOpen] = useState(false);
   if (!lockdownAvailable() || !system) return null;
   const { battery, wifi, network } = system;
-  const label = network === 'wifi' && wifi ? wifi.ssid : network === 'wired' ? 'Wired' : 'No network';
+  const base = network === 'wifi' && wifi ? wifi.ssid : network === 'wired' ? 'Wired' : 'No network';
+  const mark = system.connectivity === 'portal' && network !== 'none' ? ' (sign-in needed)' : '';
+  const label = base + mark;
   const host = document.querySelector('.portal-shell.kiosk-shell:not(.kiosk-pin-host)') ?? document.body;
   return (
     <>
@@ -68,12 +70,13 @@ export default function SystemTray() {
         </span>
       )}
       <button type="button" className="kiosk-sys-btn" aria-label={`Network: ${label}`}
-              title={wifi ? `${wifi.ssid} · ${wifi.signal}% signal` : label} onClick={() => setOpen(true)}>
+              title={(wifi ? `${wifi.ssid} · ${wifi.signal}% signal` : base) + mark} onClick={() => setOpen(true)}>
         {network === 'wired' ? <WiredIcon /> : <WifiIcon bars={wifi ? signalBars(wifi.signal) : 0} />}
         <span>{label}</span>
       </button>
       {open && createPortal(
-        <NetworkModal onClose={() => setOpen(false)} onChanged={() => void refresh()} />, host)}
+        <NetworkModal onClose={() => setOpen(false)} onChanged={() => void refresh()}
+                      connectivity={system.connectivity} />, host)}
     </>
   );
 }

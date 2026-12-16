@@ -323,7 +323,9 @@ the kiosk opens in a Chrome app window there.
 - **Start Kiosk** on the desktop, signing in again, or a reboot brings the
   kiosk back.
 - The kiosk's top bar shows the battery and the Wi-Fi network. Tap the
-  network to see the wired connection or join a Wi-Fi network.
+  network to see the wired connection or join a Wi-Fi network. When the
+  network asks you to sign in, the network button says so and the Network
+  dialog offers **Open sign-in page**.
 
 How it works:
 - `kiosk_session.py` is installed next to `launch.sh`, and `launch.sh` runs

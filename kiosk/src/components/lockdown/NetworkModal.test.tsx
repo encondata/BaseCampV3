@@ -5,13 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const helper = vi.hoisted(() => ({
   getWifiNetworks: vi.fn(),
   joinWifi: vi.fn(),
+  openSignin: vi.fn(),
 }));
 vi.mock('../../lib/hostHelper', async (orig) => ({
   ...(await orig<typeof import('../../lib/hostHelper')>()),
   getWifiNetworks: helper.getWifiNetworks,
   joinWifi: helper.joinWifi,
+  openSignin: helper.openSignin,
 }));
 
+import { HelperError, type Connectivity } from '../../lib/hostHelper';
 import NetworkModal, { WIFI_LIST_MS } from './NetworkModal';
 
 const NETWORKS = {
@@ -34,6 +37,7 @@ beforeEach(() => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
   helper.getWifiNetworks.mockReset().mockResolvedValue(NETWORKS);
   helper.joinWifi.mockReset();
+  helper.openSignin.mockReset();
 });
 afterEach(() => {
   cleanup();
@@ -119,4 +123,45 @@ it('when the first list fails, the wired line does not claim there is no adapter
   expect(within(dialog).getByText("Couldn't read the wired status.")).toBeTruthy();
   await wait(WIFI_LIST_MS);
   expect(within(dialog).getByText('Not connected (enp0s31f6)')).toBeTruthy();
+});
+
+const renderWith = (connectivity?: Connectivity) =>
+  render(<NetworkModal onClose={() => {}} onChanged={() => {}} connectivity={connectivity} />);
+
+it('shows the sign-in notice and button when the network needs a sign-in', async () => {
+  renderWith('portal');
+  await flush();
+  expect(screen.getByText('CSG-Ops needs you to sign in.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Open sign-in page' })).toBeTruthy();
+});
+
+it('offers only the button on limited connectivity', async () => {
+  renderWith('limited');
+  await flush();
+  expect(screen.queryByText(/needs you to sign in/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Open sign-in page' })).toBeTruthy();
+});
+
+it('shows no sign-in parts when the helper sends no connectivity', async () => {
+  renderWith(undefined);
+  await flush();
+  expect(screen.queryByText(/needs you to sign in/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Open sign-in page' })).toBeNull();
+});
+
+it('opens the sign-in page', async () => {
+  helper.openSignin.mockResolvedValue({ ok: true });
+  renderWith('portal');
+  await flush();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open sign-in page' })); });
+  expect(helper.openSignin).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Opening the sign-in page. The kiosk comes back once you're signed in or you close that window.")).toBeTruthy();
+});
+
+it('says so when the sign-in page cannot open', async () => {
+  helper.openSignin.mockRejectedValue(new HelperError('failed'));
+  renderWith('portal');
+  await flush();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open sign-in page' })); });
+  expect(screen.getByText("Couldn't open the sign-in page. Try again.")).toBeTruthy();
 });
