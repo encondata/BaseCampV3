@@ -1272,6 +1272,42 @@ class StatusRuleExecution(Base):
     error: Mapped[str | None]
     executed_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     duration_ms: Mapped[int] = mapped_column(server_default="0")
+    # the reprocess job that produced this row (migration 0136); NULL for live scans
+    reprocess_job_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("scan_reprocess_jobs.id", ondelete="SET NULL"), index=True)
+
+
+class ScanReprocessJob(Base):
+    """One developer-run replay of a move's last 24 hours of device scans through the status
+    rules (migration 0136). mode: dry_run reports only, apply writes. status: queued ->
+    running -> done | failed. Deleting the move deletes its jobs; a deleted job leaves its
+    status_rule_executions rows with reprocess_job_id NULL."""
+
+    __tablename__ = "scan_reprocess_jobs"
+    __table_args__ = (
+        CheckConstraint("mode IN ('dry_run','apply')", name="ck_scan_reprocess_jobs_mode"),
+        CheckConstraint("status IN ('queued','running','done','failed')",
+                        name="ck_scan_reprocess_jobs_status"),
+        Index("ix_scan_reprocess_jobs_initiative", "initiative_id", text("created_at DESC")),
+        Index("ix_scan_reprocess_jobs_active", "status",
+              postgresql_where=text("status IN ('queued','running')")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    initiative_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("initiatives.id", ondelete="CASCADE"))
+    mode: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="queued")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("people.id", ondelete="SET NULL"))
+    scans_total: Mapped[int] = mapped_column(server_default="0")
+    scans_done: Mapped[int] = mapped_column(server_default="0")
+    results: Mapped[dict | list | None] = mapped_column(JSONB)
+    error: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
 
 
 class StatusRuleNotified(Base):
