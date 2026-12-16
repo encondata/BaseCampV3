@@ -104,14 +104,17 @@ export default function PinPadModal({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <div className="modal-body">
+          {/* .pf-form is a two-column grid: the label and its input share one cell across it */}
           <div className="pf-form">
-            <label htmlFor="kiosk-exit-pin">PIN</label>
-            {/* "new-password": no "Save password?" offer on a shared station.
-                readOnly, not disabled, while busy: a disabled field drops
-                focus, and the Scan page would pull it to its scan box. */}
-            <input id="kiosk-exit-pin" ref={pinRef} type="password" autoFocus autoComplete="new-password"
-                   spellCheck={false} maxLength={32} value={pin} readOnly={locked} aria-disabled={locked}
-                   onChange={(e) => { if (!locked) setPin(e.target.value); }} />
+            <div className="full">
+              <label htmlFor="kiosk-exit-pin">PIN</label>
+              {/* "new-password": no "Save password?" offer on a shared station.
+                  readOnly, not disabled, while busy: a disabled field drops
+                  focus, and the Scan page would pull it to its scan box. */}
+              <input id="kiosk-exit-pin" ref={pinRef} type="password" autoFocus autoComplete="new-password"
+                     spellCheck={false} maxLength={32} value={pin} readOnly={locked} aria-disabled={locked}
+                     onChange={(e) => { if (!locked) setPin(e.target.value); }} />
+            </div>
           </div>
           {error && <p className="form-error" role="alert">{error}</p>}
           {done && <p className="form-notice" role="status">Closing the kiosk…</p>}

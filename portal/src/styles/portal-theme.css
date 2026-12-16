@@ -479,9 +479,10 @@
 }
 
 /* page header type. A window portaled straight into the shell, outside any
-   page (the kiosk's tray Network window, its PIN pad), shares it; :where()
-   keeps that selector at the page one's weight, so the rules that refine a
-   header in a modal (.rgm-head-text, ...) win the same way they do on a page */
+   page (the kiosk's tray Network window, its PIN pad, its Scan type dialog),
+   shares it; :where() keeps that selector at the page one's weight, so the
+   rules that refine a header in a modal (.rgm-head-text, ...) win the same
+   way they do on a page */
 .portal-page .eyebrow,
 :where(.portal-shell) > .modal-scrim .eyebrow {
   font-family: var(--font-mono);

@@ -61,3 +61,25 @@ it('a window in the shell shares the page header rules at no more specificity', 
   expect(at("'@portal/styles/portal-theme.css'")).toBeLessThan(at("'@portal/styles/reports.css'"));
   expect(at("'@portal/styles/reports.css'")).toBeLessThan(at("'./styles/kiosk.css'"));
 });
+
+it("every kiosk card that scrolls its body gives that body the themed bar, not the browser's", () => {
+  // chrome.css themes .modal-card's own bar; these cards pin their head and foot and scroll the body
+  const scrollers = new Set<string>();
+  for (const [, list, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/overflow(-y)?:\s*auto/.test(body)) continue;
+    for (const sel of list.split(',')) {
+      const card = /\.kiosk-shell \.modal-card\.reports-modal-card\.rgm-card\.([\w-]+) > \.modal-body$/.exec(sel.trim());
+      if (card) scrollers.add(card[1]);
+    }
+  }
+  expect(scrollers).toContain('confirm-card');   // the Network window and the PIN pad
+  const themed = /\.kiosk-shell \.modal-card\.reports-modal-card\.rgm-card:is\(([^)]*)\) > \.modal-body::-webkit-scrollbar-thumb\s*\{([^}]*)\}/
+    .exec(css);
+  expect(themed).not.toBeNull();
+  const cards = themed![1].split(',').map((c) => c.trim().replace(/^\./, ''));
+  expect(cards.sort()).toEqual([...scrollers].sort());
+  expect(themed![2]).toMatch(/border-radius:\s*999px;/);
+  for (const part of ['::-webkit-scrollbar ', '::-webkit-scrollbar-track', '::-webkit-scrollbar-corner']) {
+    expect(css).toContain(`:is(${themed![1]}) > .modal-body${part}`);
+  }
+});

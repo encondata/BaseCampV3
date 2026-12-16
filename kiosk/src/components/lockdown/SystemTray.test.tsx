@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -23,6 +20,7 @@ vi.mock('../../lib/hostHelper', async (orig) => ({
 }));
 
 import { HelperError } from '../../lib/hostHelper';
+import { styledBy } from './pageHeaderRules';
 import SystemTray, { signalBars } from './SystemTray';
 
 const SYSTEM = {
@@ -143,21 +141,8 @@ it('passes the sign-in need on to the Network dialog', async () => {
   expect(within(dialog).getByText('Lobby needs you to sign in.')).toBeTruthy();   // the tray's name, not the list's
 });
 
-// jsdom loads no CSS, so this reads the page-header rules and matches the window's own elements
-// against them: the window is portaled straight into the shell, outside any .portal-page.
-// (jsdom's import.meta.url is not a file URL: resolve from __dirname)
-const theme = readFileSync(join(__dirname, '../../../../portal/src/styles/portal-theme.css'), 'utf8')
-  .replace(/\/\*[\s\S]*?\*\//g, '');
-const selectorsOf = (pageSelector: string): string[] => {
-  for (const [, list] of theme.matchAll(/([^{}]+)\{/g)) {
-    const selectors = list.split(',').map((s) => s.trim());
-    if (selectors.includes(pageSelector)) return selectors;
-  }
-  return [];
-};
-const styledBy = (el: Element, pageSelector: string) => selectorsOf(pageSelector)
-  .some((s) => el.matches(s.replace(/::after$/, '')));
-
+// jsdom loads no CSS: styledBy reads the page-header rules and matches the window's own elements
+// against them. The window is portaled straight into the shell, outside any .portal-page.
 it("the Network window's eyebrow and hints get the page header's styles", async () => {
   renderTray();
   await userEvent.click(await screen.findByRole('button', { name: 'Network: CSG-Ops' }));

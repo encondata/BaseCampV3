@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -15,6 +15,7 @@ vi.mock('../../lib/hostHelper', async (orig) => ({
 
 import { HelperError } from '../../lib/hostHelper';
 import LockdownLayer from './LockdownLayer';
+import { styledBy } from './pageHeaderRules';
 
 beforeEach(() => {
   helper.available = true;
@@ -161,4 +162,30 @@ it('returns focus to where it was on close, and traps Tab inside the dialog', as
   await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(document.activeElement).toBe(before);
   before.remove();
+});
+
+// jsdom loads no CSS: styledBy reads the page-header rules and matches the PIN pad's own elements
+// against them. LockdownLayer hosts it in a .portal-shell of its own, outside any .portal-page.
+it("the PIN pad's eyebrow and hint get the page header's styles", () => {
+  render(<LockdownLayer />);
+  esc();
+  const dialog = screen.getByRole('dialog', { name: 'Exit the kiosk' });
+  expect(dialog.closest('.portal-page')).toBeNull();
+  const eyebrow = within(dialog).getByText('This laptop');
+  expect(styledBy(eyebrow, '.portal-page .eyebrow')).toBe(true);
+  expect(styledBy(eyebrow, '.portal-page .eyebrow::after')).toBe(true);   // its trailing rule line
+  const hint = within(dialog).getByText(/^Enter the PIN to close the kiosk/);
+  expect(styledBy(hint, '.portal-page .page-hint')).toBe(true);
+});
+
+it('the PIN field is a label over its input, in one cell across the form', () => {
+  render(<LockdownLayer />);
+  esc();
+  // .pf-form is a two-column grid: the label and the input share one cell, which spans both
+  const cell = pinField().parentElement!;
+  expect(cell.tagName).toBe('DIV');
+  expect(cell.classList.contains('full')).toBe(true);
+  expect(cell.parentElement!.classList.contains('pf-form')).toBe(true);
+  expect(Array.from(cell.children).map((el) => el.tagName)).toEqual(['LABEL', 'INPUT']);
+  expect(cell.parentElement!.children).toHaveLength(1);
 });
