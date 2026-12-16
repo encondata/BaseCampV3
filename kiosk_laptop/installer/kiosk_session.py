@@ -14,6 +14,11 @@ inside the GNOME session. One process holds four parts:
   - the watcher: Chrome in --kiosk mode, reopened whenever it closes, until
     the kiosk is exited with the PIN.
 
+For a network with a sign-in page, the helper opens a separate Chrome window
+on a throw-away profile (`…/chrome-signin`). It closes the kiosk window until
+that window closes, and closes the window itself once NetworkManager reports
+full connectivity.
+
 Stdlib only; written for Ubuntu 22.04's python3 (3.10). Refreshed nightly by
 update.sh (Linux only).
 
@@ -22,9 +27,10 @@ update.sh (Linux only).
                                         (install.sh --uninstall; --cleanup
                                         also removes the one-shot restore entry)
   kiosk_session.py stop-chrome [--browser PATH]
-                                        close a Chrome left on the kiosk profile
-                                        (launch.sh, before its fallback window;
-                                        without --browser, both kiosk profiles)
+                                        close a Chrome left on the kiosk or
+                                        sign-in profile (launch.sh, before its
+                                        fallback window; without --browser,
+                                        both browsers' profiles)
 
 Exit codes of run: 0 a PIN exit (or another session already running); 1 the
 browser can't start or keeps closing; 3 (RC_NO_LOCKDOWN) the kiosk app on this
@@ -39,6 +45,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import socketserver
@@ -80,6 +87,9 @@ JOIN_WAIT_S = 45            # assumption: nmcli --wait
 JOIN_TIMEOUT_S = 60         # assumption
 CONNECTIVITY_STATES = ("full", "portal", "limited", "none", "unknown")
 CONNECTIVITY_CHECK_TIMEOUT_S = 25   # assumption: NetworkManager's own probe gives up well inside this
+# The sign-in window's first page: plain HTTP, so a network's sign-in page can take it over.
+SIGNIN_START_URL = "http://connectivity-check.ubuntu.com/"
+SIGNIN_CHECK_S = 3.0        # assumption: how often an open sign-in window asks NetworkManager to probe
 MAX_BODY = 4096             # assumption
 MAX_PASSWORD = 128          # assumption
 LOG_MAX_BYTES = 1_048_576   # as update.log
@@ -598,6 +608,9 @@ class Session:
         self.last_attempt_ms: int | None = None
         self.chrome: subprocess.Popen | None = None
         self.waiting_url = ""
+        self.browser = ""              # set by run; the sign-in window uses it too
+        self._signin: subprocess.Popen | None = None   # the network sign-in window, while open
+        self._signin_lock = threading.Lock()
         self._cloud_failing = False
         self._sys_cond = threading.Condition()
         self._system: tuple[float, dict] | None = None
@@ -614,6 +627,16 @@ class Session:
     @property
     def ready(self) -> bool:
         return self.cloud_ok and self.edge_ok and self.lockdown is True
+
+    @property
+    def signin_open(self) -> bool:
+        return self._signin is not None
+
+    def stop(self) -> None:
+        """The session's exit: the watcher stops, and the check loop wakes
+        instead of sleeping out its CLOUD_CHECK_S."""
+        self.exit.set()
+        self.wake_check()
 
     def _edge_answered(self, ok: bool, *, recheck: bool) -> None:
         """After an edge probe (under _edge_lock). Down: the capability is
@@ -637,7 +660,7 @@ class Session:
                     "ending the kiosk session so the kiosk opens in a plain window")
             self.lockdown = False
             self.no_lockdown = True
-            self.exit.set()
+            self.stop()
             return
         if support and self.lockdown is not True:
             log("the kiosk app supports the lockdown")
@@ -657,6 +680,11 @@ class Session:
             return self.ready
 
     def system(self) -> dict:
+        """The cached system_info, with signin_open read live (the cached
+        dict itself is never changed)."""
+        return {**self._cached_system(), "signin_open": self.signin_open}
+
+    def _cached_system(self) -> dict:
         """system_info, cached SYSTEM_CACHE_S. The nmcli calls run outside the
         lock: while one refresh runs, others get the last value (only the very
         first callers, with nothing cached, wait for it)."""
@@ -709,6 +737,54 @@ class Session:
 
     def wake_check(self) -> None:
         self._wake.set()
+
+    def open_signin(self, launch=None) -> bool:
+        """Opens the network sign-in window (launch: launch_signin). Never a
+        second one: while one is open this is True with nothing launched.
+        False with no browser yet, once the session is exiting, or when the
+        window can't start. A thread watches it until it closes."""
+        with self._signin_lock:
+            if self._signin is not None:
+                return True
+            if not self.browser or self.exit.is_set():
+                return False
+            try:
+                proc = (launch or launch_signin)(self.browser, signin_profile_dir(self.browser))
+            except OSError as exc:
+                log(f"can't open the network sign-in window ({exc.strerror or exc})")
+                return False
+            self._signin = proc
+        log("opened the network sign-in window")
+        threading.Thread(target=self._watch_signin, args=(proc,), name="signin", daemon=True).start()
+        return True
+
+    def _watch_signin(self, proc: subprocess.Popen) -> None:
+        """Every SIGNIN_CHECK_S, until the session exits: the person closed
+        the window (or it crashed), or NetworkManager's fresh probe finds the
+        network lets traffic through. Then the window closes."""
+        while not self.exit.wait(SIGNIN_CHECK_S):
+            if proc.poll() is not None:
+                log("the sign-in window was closed")
+                break
+            if connectivity(check=True) == "full":
+                log("the network lets traffic through; closing the sign-in window")
+                break
+        self.close_signin()
+
+    def close_signin(self) -> None:
+        """Closes the sign-in window and removes its profile. signin_open
+        stays True until it is gone, so the watcher doesn't bring the kiosk
+        back over it. Then the system info is read afresh and the cloud
+        checked at once."""
+        with self._signin_lock:
+            proc = self._signin
+            if proc is None:
+                return
+            close_chrome(proc)
+            shutil.rmtree(signin_profile_dir(self.browser), ignore_errors=True)
+            self._signin = None
+        self.forget_system()
+        self.wake_check()
 
 
 # ── Helper HTTP server ────────────────────────────────────────────────
@@ -883,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, {"ok": True})
             log("exit: PIN accepted")
-            self.session.exit.set()
+            self.session.stop()
         elif path == "/v1/wifi/join":
             ssid, password = body.get("ssid"), body.get("password", "")
             if not valid_ssid(ssid) or not valid_password(password):
@@ -897,6 +973,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True})
             else:
                 self._json(422, {"error": code})
+        elif path == "/v1/wifi/signin":
+            if self.session.open_signin():
+                self._json(200, {"ok": True})
+            else:
+                self._json(422, {"error": "failed"})
         else:
             self._json(404, {"error": "not_found"})
 
@@ -1142,6 +1223,31 @@ def launch_chrome(browser: str, url: str) -> subprocess.Popen:
                             stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+# ── The network sign-in window ────────────────────────────────────────
+# An ordinary app window (no --kiosk) for a hotel's or guest network's
+# sign-in page, on its own throw-away profile so the kiosk's stays clean.
+SIGNIN_FLAGS = ("--no-first-run", "--no-default-browser-check", "--noerrdialogs",
+                "--password-store=basic", "--hide-crash-restore-bubble")
+
+
+def signin_profile_dir(browser: str) -> Path:
+    """Next to the kiosk profile, which snap Chromium can reach."""
+    p = profile_dir(browser)
+    return p.with_name(p.name + "-signin")
+
+
+def launch_signin(browser: str, profile: Path) -> subprocess.Popen:
+    """The sign-in window on a fresh profile, started like launch_chrome (the
+    user's own environment, its own session). A window left on this profile
+    (the session was SIGKILLed) is closed first."""
+    stop_kiosk_chrome(profile)
+    shutil.rmtree(profile, ignore_errors=True)
+    profile.mkdir(parents=True)
+    return subprocess.Popen([browser, *SIGNIN_FLAGS, f"--user-data-dir={profile}", f"--app={SIGNIN_START_URL}"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def close_chrome(proc: subprocess.Popen | None) -> None:
     """SIGTERM to Chrome's process group, SIGKILL after CHROME_STOP_S."""
     if proc is None or proc.poll() is not None:
@@ -1165,9 +1271,13 @@ def watch(session: Session, browser: str, launch=launch_chrome) -> None:
     watcher stops and Chrome is closed. Chrome closing within FAST_EXIT_S of
     its launch FAST_EXIT_LIMIT times in a row (a broken profile, a crash loop)
     raises ChromeKeepsClosing: run ends the session with rc 1 and launch.sh
-    falls back to the plain window."""
+    falls back to the plain window. While the network sign-in window is open
+    the kiosk window stays closed (it would cover it); that isn't a fast exit."""
     fast = 0
     while not session.exit.is_set():
+        if session.signin_open:
+            session.exit.wait(WATCH_S)
+            continue
         try:
             proc = launch(browser, session.waiting_url)
         except OSError as exc:
@@ -1178,11 +1288,20 @@ def watch(session: Session, browser: str, launch=launch_chrome) -> None:
             raise
         session.chrome = proc
         started = time.monotonic()
+        hidden = False
         while proc.poll() is None:
+            if session.signin_open:
+                log("closing the kiosk window while the sign-in window is open")
+                close_chrome(proc)
+                hidden = True
+                break
             if session.exit.wait(WATCH_S):
                 break
         if session.exit.is_set():
             break
+        if hidden:
+            fast = 0
+            continue
         fast = fast + 1 if time.monotonic() - started < FAST_EXIT_S else 0
         if fast >= FAST_EXIT_LIMIT:
             log(f"Chrome closed {fast} times within {FAST_EXIT_S:g} s of opening; ending the kiosk session")
@@ -1193,9 +1312,9 @@ def watch(session: Session, browser: str, launch=launch_chrome) -> None:
 
 
 def run(browser: str) -> int:
-    """The session. Exit order (decided): the watcher stops, Chrome closes,
-    then the desktop shortcuts come back. A signal (sign-out, power-off,
-    uninstall) takes the same way out."""
+    """The session. Exit order (decided): the watcher stops, the sign-in
+    window and then Chrome close, then the desktop shortcuts come back. A
+    signal (sign-out, power-off, uninstall) takes the same way out."""
     session = Session(secrets.token_urlsafe(32), config_value("EDGE_CLOUD_API_URL") or DEFAULT_API_URL)
     try:
         server = HelperServer(session)
@@ -1203,9 +1322,10 @@ def run(browser: str) -> int:
         log("another kiosk session is running; nothing to do")
         return 0
     session.waiting_url = f"{server.origin}/waiting"
+    session.browser = browser
 
     def stop(signum, frame):
-        session.exit.set()
+        session.stop()
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, stop)
     threading.Thread(target=server.serve_forever, name="helper", daemon=True).start()
@@ -1219,7 +1339,8 @@ def run(browser: str) -> int:
     except (OSError, ChromeKeepsClosing):
         rc = 1            # the browser couldn't start or keeps closing (watch logged it)
     finally:
-        session.exit.set()
+        session.stop()
+        session.close_signin()
         close_chrome(session.chrome)
         restore_desktop()
         server.shutdown()
@@ -1238,8 +1359,8 @@ def main(argv: list[str]) -> int:
             cleanup_restore_entry()
         return 0 if ok else 1
     if argv[:1] == ["stop-chrome"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--browser" and argv[2])):
-        profiles = ([profile_dir(argv[2])] if len(argv) == 3
-                    else [profile_dir("google-chrome"), profile_dir("/snap/bin/chromium")])
+        browsers = [argv[2]] if len(argv) == 3 else ["google-chrome", "/snap/bin/chromium"]
+        profiles = [p for b in browsers for p in (profile_dir(b), signin_profile_dir(b))]
         for p in dict.fromkeys(profiles):
             stop_kiosk_chrome(p)
         return 0

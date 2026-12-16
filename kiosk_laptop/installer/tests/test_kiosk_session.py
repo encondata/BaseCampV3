@@ -534,7 +534,7 @@ def test_v1_needs_the_token_and_a_known_origin(helper):
     assert call(port, "GET", "/v1/system", origin="http://evil.test", token=TOKEN)[0] == 403
     assert call(port, "GET", "/v1/system", origin="http://10.10.48.57:8090", token=TOKEN)[0] == 403
     status, hdrs, raw = call(port, "GET", "/v1/system", origin=KIOSK, token=TOKEN)
-    assert status == 200 and json.loads(raw) == SYS
+    assert status == 200 and json.loads(raw) == {**SYS, "signin_open": False}
     assert hdrs["access-control-allow-origin"] == KIOSK
     status, hdrs, _ = call(port, "GET", "/v1/system", origin=f"http://127.0.0.1:{port}", token=TOKEN)
     assert status == 200 and "access-control-allow-origin" not in hdrs   # same origin: no CORS
@@ -565,7 +565,7 @@ def test_state_is_ready_once_cloud_and_edge_answer(helper, ks, monkeypatch):
     session, port = helper
     monkeypatch.setattr(ks, "url_answers", lambda url, timeout=5: True)
     out = json.loads(call(port, "GET", "/v1/state", token=TOKEN)[2])
-    assert out == {"ready": False, "cloud": False, "last_attempt": None, "system": SYS}
+    assert out == {"ready": False, "cloud": False, "last_attempt": None, "system": {**SYS, "signin_open": False}}
     session.cloud_ok = session.edge_ok = True
     session.last_attempt_ms = 1762851900000
     out = json.loads(call(port, "GET", "/v1/state", token=TOKEN)[2])
@@ -668,14 +668,16 @@ def test_run_order_lock_watch_close_restore(ks, monkeypatch):
     monkeypatch.setattr(ks, "lock_desktop", lambda: events.append("lock") or 1)
     monkeypatch.setattr(ks, "restore_desktop", lambda: events.append("restore") or True)
     monkeypatch.setattr(ks, "close_chrome", lambda p: events.append("close"))
+    monkeypatch.setattr(ks.Session, "close_signin", lambda self: events.append("close_signin"))
 
     def fake_watch(session, browser):
         events.append("watch")
         assert session.waiting_url.endswith("/waiting")
+        assert session.browser == "/usr/bin/google-chrome"
         session.exit.set()
     monkeypatch.setattr(ks, "watch", fake_watch)
     assert ks.run("/usr/bin/google-chrome") == 0
-    assert events == ["icon", "lock", "watch", "close", "restore"]
+    assert events == ["icon", "lock", "watch", "close_signin", "close", "restore"]
 
 
 def test_a_second_session_exits_quietly_when_the_port_is_taken(ks, monkeypatch):
@@ -834,23 +836,23 @@ def test_system_serves_the_cached_value_while_a_refresh_runs(ks, monkeypatch):
         return {"n": n[0]}
     monkeypatch.setattr(ks, "system_info", info)
     s = ks.Session(TOKEN, "http://cloud.test")
-    assert s.system() == {"n": 1}
+    assert s.system() == {"n": 1, "signin_open": False}
     monkeypatch.setattr(ks, "SYSTEM_CACHE_S", 0)
     out = []
     t = threading.Thread(target=lambda: out.append(s.system()))
     t.start()
     assert started.wait(2)
     t0 = time.monotonic()
-    assert s.system() == {"n": 1}                           # stale, but not blocked
+    assert s.system() == {"n": 1, "signin_open": False}     # stale, but not blocked
     s.cloud_ok = True
     monkeypatch.setattr(ks, "url_answers", lambda url, timeout=5: True)
     assert s.ready_now() is True                            # the edge probe doesn't wait either
     assert time.monotonic() - t0 < 1
     gate.set()
     t.join(5)
-    assert out == [{"n": 2}]
+    assert out == [{"n": 2, "signin_open": False}]
     monkeypatch.setattr(ks, "SYSTEM_CACHE_S", 60)
-    assert s.system() == {"n": 2}
+    assert s.system() == {"n": 2, "signin_open": False}
 
 
 def test_system_first_callers_share_one_refresh(ks, monkeypatch):
@@ -866,7 +868,7 @@ def test_system_first_callers_share_one_refresh(ks, monkeypatch):
     gate.set()
     for t in threads:
         t.join(5)
-    assert out == [{"ok": 1}] * 3 and len(calls) == 1
+    assert out == [{"ok": 1, "signin_open": False}] * 3 and len(calls) == 1
 
 
 def test_forget_system_drops_a_refresh_already_running(ks, monkeypatch):
@@ -888,7 +890,7 @@ def test_forget_system_drops_a_refresh_already_running(ks, monkeypatch):
     s.forget_system()                     # a Wi-Fi join just finished
     gate.set()
     t.join(5)
-    assert s.system() == {"n": 2}         # the pre-join answer wasn't kept
+    assert s.system() == {"n": 2, "signin_open": False}   # the pre-join answer wasn't kept
 
 
 def test_options_needs_the_right_host_and_a_v1_path(helper):
@@ -1280,10 +1282,11 @@ def test_stop_chrome_cli_closes_the_kiosk_profile(ks, monkeypatch):
     seen = []
     monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: seen.append(profile))
     assert ks.main(["stop-chrome", "--browser", "/usr/bin/google-chrome"]) == 0
-    assert seen == [ks.profile_dir("/usr/bin/google-chrome")]
+    assert seen == [ks.profile_dir("/usr/bin/google-chrome"), ks.signin_profile_dir("/usr/bin/google-chrome")]
     seen.clear()
-    assert ks.main(["stop-chrome"]) == 0           # no browser known: both kiosk profiles
-    assert set(seen) == {ks.profile_dir("/usr/bin/google-chrome"), ks.profile_dir("/snap/bin/chromium")}
+    assert ks.main(["stop-chrome"]) == 0           # no browser known: both kiosk profiles and both sign-in ones
+    assert sorted(seen) == sorted({ks.profile_dir(b) for b in ("/usr/bin/google-chrome", "/snap/bin/chromium")}
+                                  | {ks.signin_profile_dir(b) for b in ("/usr/bin/google-chrome", "/snap/bin/chromium")})
     assert ks.main(["stop-chrome", "--browser"]) == 2
 
 
@@ -1353,3 +1356,163 @@ def test_check_loop_runs_again_at_once_when_woken(ks, monkeypatch):
     s.wake_check()
     t.join(2)
     assert not t.is_alive()
+
+
+# ── The network sign-in window ────────────────────────────────────────
+def test_signin_profile_sits_next_to_the_kiosk_profile(ks, tmp_path):
+    home = tmp_path / "home"
+    assert ks.signin_profile_dir("google-chrome") == home / ".local" / "share" / "serversherpa-kiosk" / "chrome-signin"
+    assert ks.signin_profile_dir("/snap/bin/chromium") == home / "snap" / "chromium" / "common" / "serversherpa-kiosk-signin"
+
+
+def test_launch_signin_starts_an_app_window_on_a_fresh_profile(ks, monkeypatch, tmp_path):
+    profile = tmp_path / "p-signin"
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default" / "Cookies").write_text("old")
+    got = {}
+    monkeypatch.setattr(ks.subprocess, "Popen", lambda args, **kw: got.update(args=args, kw=kw) or "proc")
+    assert ks.launch_signin("/usr/bin/google-chrome", profile) == "proc"
+    assert got["args"] == ["/usr/bin/google-chrome", *ks.SIGNIN_FLAGS, f"--user-data-dir={profile}",
+                           "--app=http://connectivity-check.ubuntu.com/"]
+    assert "--kiosk" not in got["args"] and got["kw"]["start_new_session"] is True
+    assert profile.is_dir() and not (profile / "Default" / "Cookies").exists()
+
+
+def test_open_signin_opens_one_window_and_reports_it(ks, monkeypatch):
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)
+    monkeypatch.setattr(ks, "system_info", lambda: dict(SYS))
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)     # never a real signal to FakeProc's pid
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    launched = []
+    def launch(browser, profile):
+        launched.append((browser, profile))
+        return FakeProc(10**9)
+    assert s.system()["signin_open"] is False
+    assert s.open_signin(launch=launch) is True
+    assert s.open_signin(launch=launch) is True
+    assert launched == [("/usr/bin/google-chrome", ks.signin_profile_dir("/usr/bin/google-chrome"))]
+    assert s.signin_open is True and s.system()["signin_open"] is True
+    s.stop()
+    assert _wait(lambda: not s.signin_open)    # its watcher is done before the fixture's HOME goes
+
+
+def test_open_signin_fails_without_a_browser_or_when_it_cant_start(ks):
+    s = ks.Session(TOKEN, "http://cloud.test")
+    assert s.open_signin(launch=lambda b, p: FakeProc(10**9)) is False      # no browser yet
+    s.browser = "/usr/bin/google-chrome"
+    def broken(b, p):
+        raise FileNotFoundError(2, "No such file or directory")
+    assert s.open_signin(launch=broken) is False
+    assert s.signin_open is False
+
+
+def _wait(cond, within=3.0):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_signin_closes_once_the_network_lets_traffic_through(ks, monkeypatch):
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    states = iter(["portal", "portal", "full"])
+    checks = []
+    def conn(check=False):
+        checks.append(check)
+        return next(states, "full")
+    monkeypatch.setattr(ks, "connectivity", conn)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    profile = ks.signin_profile_dir(s.browser)
+    proc = FakeProc(10**9)
+    def launch(b, p):
+        p.mkdir(parents=True, exist_ok=True)
+        return proc
+    assert s.open_signin(launch=launch)
+    assert _wait(lambda: not s.signin_open)
+    assert closed == [proc] and all(checks) and not profile.exists()
+    assert s._wake.wait(1)                     # set just after signin_open goes False
+
+
+def test_signin_ends_when_the_person_closes_the_window(ks, monkeypatch):
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "connectivity", lambda check=False: "portal")
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    def launch(b, p):
+        p.mkdir(parents=True, exist_ok=True)
+        return FakeProc(3)
+    assert s.open_signin(launch=launch)
+    assert _wait(lambda: not s.signin_open)
+    assert not ks.signin_profile_dir(s.browser).exists()
+
+
+def test_signin_endpoint(helper, ks, monkeypatch):
+    session, port = helper
+    monkeypatch.setattr(session, "open_signin", lambda: True)
+    status, _, raw = call(port, "POST", "/v1/wifi/signin", origin=KIOSK, token=TOKEN, body={})
+    assert status == 200 and json.loads(raw) == {"ok": True}
+    monkeypatch.setattr(session, "open_signin", lambda: False)
+    status, _, raw = call(port, "POST", "/v1/wifi/signin", token=TOKEN, body={})
+    assert status == 422 and json.loads(raw) == {"error": "failed"}
+    assert call(port, "POST", "/v1/wifi/signin", origin=KIOSK, body={})[0] == 403
+    assert call(port, "POST", "/v1/wifi/signin", origin="http://evil.test", token=TOKEN, body={})[0] == 403
+
+
+def test_watch_keeps_the_kiosk_closed_while_the_signin_window_is_open(ks, monkeypatch):
+    monkeypatch.setattr(ks, "WATCH_S", 0.01)
+    monkeypatch.setattr(ks, "RELAUNCH_DELAY_S", 0.01)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.waiting_url = "http://127.0.0.1:8092/waiting"
+    launched = []
+    def launch(browser, url):
+        launched.append(url)
+        if len(launched) > ks.FAST_EXIT_LIMIT + 1:
+            s.exit.set()
+        s._signin = FakeProc(10**9)          # a sign-in window opens while this kiosk window is up
+        threading.Timer(0.05, lambda: setattr(s, "_signin", None)).start()   # …and closes again
+        return FakeProc(10**9)
+    ks.watch(s, "/usr/bin/google-chrome", launch=launch)   # never raises ChromeKeepsClosing
+    assert len(launched) == ks.FAST_EXIT_LIMIT + 2
+    assert set(launched) == {"http://127.0.0.1:8092/waiting"}
+    assert len(closed) >= ks.FAST_EXIT_LIMIT + 1
+
+
+def test_stop_ends_the_check_loop_at_once(ks, monkeypatch):
+    """The session's exit (PIN, signal, no lockdown) also wakes the check
+    loop, so it doesn't sleep out its CLOUD_CHECK_S."""
+    monkeypatch.setattr(ks, "CLOUD_CHECK_S", 60)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    ran = threading.Event()
+    monkeypatch.setattr(s, "check_once", ran.set)
+    t = threading.Thread(target=s.check_loop, daemon=True)
+    t.start()
+    assert ran.wait(2)
+    t0 = time.monotonic()
+    s.stop()
+    t.join(1)
+    assert not t.is_alive() and s.exit.is_set() and time.monotonic() - t0 < 1
+
+
+def test_the_signin_window_closes_when_the_session_exits(ks, monkeypatch):
+    """A PIN exit or a sign-out while the sign-in window is open closes it
+    (run's finally then finds nothing open)."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)
+    monkeypatch.setattr(ks, "connectivity", lambda check=False: pytest.fail("no check after exit"))
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    assert s.open_signin(launch=lambda b, p: proc)
+    s.stop()
+    assert _wait(lambda: not s.signin_open, within=1.0)
+    assert closed == [proc]
+    assert s.open_signin(launch=lambda b, p: pytest.fail("no new window once the session exits")) is False
