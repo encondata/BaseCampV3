@@ -242,3 +242,23 @@ it('picking the network that is already picked keeps the typed password', async 
   fireEvent.click(within(dialog).getByRole('radio', { name: /Warehouse/ }));
   expect((within(dialog).getByLabelText('Password') as HTMLInputElement).value).toBe('');
 });
+
+it('the password field is a label over its input, in one cell across the form', async () => {
+  helper.getWifiNetworks.mockResolvedValue({
+    ...NETWORKS,
+    networks: [...NETWORKS.networks, { ssid: 'Warehouse', signal: 51, secure: true, active: false }],
+  });
+  renderModal();
+  await flush();
+  const dialog = screen.getByRole('dialog', { name: 'Network' });
+  fireEvent.click(within(dialog).getByRole('radio', { name: /Warehouse/ }));
+  const input = within(dialog).getByLabelText('Password');
+  // .pf-form is a two-column grid: the label and the input share one cell, which spans both
+  const cell = input.parentElement!;
+  expect(cell.tagName).toBe('DIV');
+  expect(cell.classList.contains('full')).toBe(true);
+  expect(cell.parentElement!.classList.contains('pf-form')).toBe(true);
+  expect(cell.parentElement!.classList.contains('kiosk-wifi-pass')).toBe(true);
+  expect(Array.from(cell.children).map((el) => el.tagName)).toEqual(['LABEL', 'INPUT']);
+  expect(cell.parentElement!.children).toHaveLength(1);
+});

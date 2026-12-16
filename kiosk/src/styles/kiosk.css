@@ -1613,9 +1613,15 @@ a.kiosk-crumb:focus-visible { opacity: 1; outline: 2px solid var(--accent); outl
    left of Close/Join, which stay put. */
 .kiosk-net-foot { margin-right: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .kiosk-net-foot .form-error, .kiosk-net-foot .form-notice { margin: 0; }
-/* The sign-in notice, as the startup screen's. */
-.kiosk-net-foot .page-hint { margin: 0; font-size: 13px; color: var(--text-dark); }
-.kiosk-wifi-pass { max-width: 260px; }
+/* The sign-in notice, as the startup screen's: the shell-window hint rule
+   (portal-theme.css) sets the rest of its type, so the weight and line
+   height are the dialog's own again. */
+.kiosk-net-foot .page-hint {
+  margin: 0; font-size: 13px; color: var(--text-dark); font-weight: inherit; line-height: inherit;
+}
+/* The password: its label over an input 260px wide (narrower only when the
+   footer is), whatever the message lines beside it. */
+.kiosk-wifi-pass { width: 260px; max-width: 100%; }
 
 /* ── Troubleshooting guides (wiki document renderer) ─────────────────
    Everything follows the theme tokens; only the barcode panel is forced

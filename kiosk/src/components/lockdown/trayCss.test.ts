@@ -27,3 +27,37 @@ it("the tray's sign-in mark gives way only after the network name", () => {
 it("the Network dialog's sign-in notice has no browser paragraph margins", () => {
   expect(css).toMatch(/\.kiosk-net-foot \.page-hint\s*\{[^}]*margin:\s*0;/);
 });
+
+it("the sign-in notice keeps the dialog's weight and line height, not the hint's", () => {
+  const notice = /\.kiosk-net-foot \.page-hint\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  expect(notice).toMatch(/font-size:\s*13px;/);
+  expect(notice).toMatch(/color:\s*var\(--text-dark\);/);
+  expect(notice).toMatch(/font-weight:\s*inherit;/);
+  expect(notice).toMatch(/line-height:\s*inherit;/);
+});
+
+it("the Network dialog's password column is 260px wide, narrower only when the footer is", () => {
+  const pass = /\.kiosk-wifi-pass\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+  expect(pass).toMatch(/(^|;)\s*width:\s*260px;/);
+  expect(pass).toMatch(/max-width:\s*100%;/);
+});
+
+// The Network window is portaled straight into the shell (SystemTray), outside any .portal-page.
+const theme = readFileSync(
+  fileURLToPath(new URL('../../../../portal/src/styles/portal-theme.css', import.meta.url)), 'utf8');
+
+it('a window in the shell shares the page header rules at no more specificity', () => {
+  // :where() keeps them at the page rules' weight, so .rgm-head-text's margins and the
+  // footer's sign-in notice (.kiosk-net-foot .page-hint), later in the cascade, still win.
+  for (const tail of ['.eyebrow', '.eyebrow::after', '.page-hint']) {
+    const esc = tail.replace(/[.:]/g, (c) => `\\${c}`);
+    expect(theme).toMatch(new RegExp(
+      String.raw`\.portal-page ${esc},\s*:where\(\.portal-shell\) > \.modal-scrim ${esc}\s*\{`));
+  }
+  // ...and only because the kiosk loads them first
+  const main = readFileSync(fileURLToPath(new URL('../../main.tsx', import.meta.url)), 'utf8');
+  const at = (s: string) => main.indexOf(s);
+  expect(at("'@portal/styles/portal-theme.css'")).toBeGreaterThan(-1);
+  expect(at("'@portal/styles/portal-theme.css'")).toBeLessThan(at("'@portal/styles/reports.css'"));
+  expect(at("'@portal/styles/reports.css'")).toBeLessThan(at("'./styles/kiosk.css'"));
+});
