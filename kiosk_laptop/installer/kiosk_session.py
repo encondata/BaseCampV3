@@ -15,9 +15,10 @@ inside the GNOME session. One process holds four parts:
     the kiosk is exited with the PIN.
 
 For a network with a sign-in page, the helper opens a separate Chrome window
-on a throw-away profile (`…/chrome-signin`). It closes the kiosk window until
-that window closes, and closes the window itself once NetworkManager reports
-full connectivity.
+on a throw-away profile (`~/.local/share/serversherpa-kiosk/chrome-signin`, or
+`~/snap/chromium/common/serversherpa-kiosk-signin` for snap Chromium). It
+closes the kiosk window until that window closes, and closes the window itself
+once NetworkManager reports full connectivity.
 
 Stdlib only; written for Ubuntu 22.04's python3 (3.10). Refreshed nightly by
 update.sh (Linux only).
@@ -756,14 +757,23 @@ class Session:
                 return False
             self._signin = proc
         log("opened the network sign-in window")
-        threading.Thread(target=self._watch_signin, args=(proc,), name="signin", daemon=True).start()
+        try:
+            threading.Thread(target=self._watch_signin, args=(proc,), name="signin", daemon=True).start()
+        except Exception as exc:
+            # Unwatched, the window would never be noticed closing and the
+            # kiosk would stay closed for the rest of the session.
+            log(f"can't watch the network sign-in window ({exc}); closing it")
+            self.close_signin()
+            return False
         return True
 
     def _watch_signin(self, proc: subprocess.Popen) -> None:
         """Every SIGNIN_POLL_S, until the session exits: the person closed
         the window (or it crashed), or the probe thread found the network
         lets traffic through. Then the window closes, whatever went wrong
-        on the way (else the kiosk would stay closed)."""
+        on the way (else the kiosk would stay closed). A window closed by
+        hand also gets NetworkManager to check again (_recheck_after_signin)."""
+        by_hand = False
         try:
             full = threading.Event()
             threading.Thread(target=self._probe_signin, args=(proc, full), name="signin-probe",
@@ -771,6 +781,7 @@ class Session:
             while not self.exit.wait(SIGNIN_POLL_S):
                 if proc.poll() is not None:
                     log("the sign-in window was closed")
+                    by_hand = True
                     break
                 if full.is_set():
                     log("the network lets traffic through; closing the sign-in window")
@@ -779,20 +790,47 @@ class Session:
             log(f"the sign-in window's watcher failed ({exc}); closing the window")
         finally:
             self.close_signin()
+            if by_hand:
+                self._recheck_after_signin()
+
+    def _recheck_after_signin(self) -> None:
+        """The person signed in and closed the window before a probe saw
+        "full": NetworkManager's last known state still says "portal" until
+        its own periodic check, which can be minutes away. A fresh check, in
+        a thread of its own (the kiosk is already coming back), then the
+        system info is read afresh and the cloud checked again."""
+        def recheck() -> None:
+            try:
+                if self.exit.is_set():
+                    return
+                connectivity(check=True)
+                self.forget_system()
+                self.wake_check()
+            except Exception as exc:
+                log(f"the network check after the sign-in window couldn't run ({exc})")
+        try:
+            threading.Thread(target=recheck, name="signin-recheck", daemon=True).start()
+        except Exception as exc:
+            log(f"the network check after the sign-in window couldn't start ({exc})")
 
     def _probe_signin(self, proc: subprocess.Popen, full: threading.Event) -> None:
         """NetworkManager's fresh probe every SIGNIN_CHECK_S, in a thread of
         its own: one can take CONNECTIVITY_CHECK_TIMEOUT_S, and a window
         closed by hand mustn't wait for it. Sets full on "full". Stops once
         proc isn't the open window (a probe still running then ends without
-        effect) or the session exits. A probe that can't run counts as not
-        signed in yet."""
+        effect) or the session exits. A probe that can't run, for any
+        reason, counts as not signed in yet; only the first failure in a row
+        is logged (session.log would otherwise grow every SIGNIN_CHECK_S)."""
+        failing = False
         while not self.exit.wait(SIGNIN_CHECK_S) and self._signin is proc:
             try:
                 state = connectivity(check=True)
-            except OSError as exc:
-                log(f"the network check couldn't run ({exc.strerror or exc}); trying again")
+            except Exception as exc:
+                if not failing:
+                    log(f"the network check couldn't run ({getattr(exc, 'strerror', None) or exc}); trying again")
+                failing = True
                 continue
+            failing = False
             if state == "full":
                 full.set()
                 return
@@ -1061,7 +1099,6 @@ h1 { font-size: 28px; font-weight: 600; margin: 18px 0 12px; }
 .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 24px; }
 .actions .ghost { background: var(--surface); }
 #signin-msg { max-width: 34em; min-height: 1.4em; margin: 12px auto 0; }
-.bad { color: var(--c-red); }
 .scrim { position: fixed; inset: 0; display: none; place-items: center; padding: 24px;
   background: rgba(5, 8, 12, 0.55); backdrop-filter: blur(4px); }
 .scrim.open { display: grid; }
@@ -1073,6 +1110,7 @@ h1 { font-size: 28px; font-weight: 600; margin: 18px 0 12px; }
   text-transform: uppercase; color: var(--text-mute); }
 .head h3 { margin: 4px 0; font-size: 18px; }
 .hint { margin: 0; font-size: 13px; color: var(--text-mute); }
+.hint.bad { color: var(--c-red); }
 .body { padding: 16px 20px; }
 label { display: block; margin-bottom: 6px; }
 input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--paper-line);
@@ -1103,11 +1141,11 @@ button:disabled { opacity: .55; cursor: default; }
 .net-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .net-desc { font-family: var(--font-mono); font-size: 12px; color: var(--text-mute); }
 .wifi-card .foot { flex-wrap: wrap; row-gap: 0; }
-.foot-info { flex: 1 0 100%; }
+.foot-info { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; }
 .foot-info > * { margin: 0 0 10px; }
 .foot-info > p:empty { margin: 0; min-height: 0; }
 .signin-line { display: flex; align-items: center; gap: 10px; }
-.signin-line .hint { flex: 1; color: var(--text-dark); }
+.signin-line .hint { flex: 1; min-width: 0; color: var(--text-dark); }
 .signin-line button { margin-left: auto; }
 </style>
 </head>
@@ -1239,6 +1277,8 @@ let joining = false, signing = false;
 const pinOpen = () => $('pin-scrim').classList.contains('open');
 const wifiOpen = () => $('wifi-scrim').classList.contains('open');
 const wifiHeld = () => (wifiOpen() && $('wifi-pass').value !== '') || joining || signing;
+// The screen behind is inert while either dialog is open, whichever closes first.
+const syncInert = () => { document.querySelector('main').inert = pinOpen() || wifiOpen(); };
 
 // The helper, with a time limit. No answer (or none in time) is "unreachable";
 // a refusal is the helper's error code, else "failed".
@@ -1294,6 +1334,7 @@ async function openSignin(fromDialog) {
   say($('signin-msg'), '');
   if (fromDialog) { $('wifi-err').textContent = ''; $('wifi-note').textContent = ''; }
   renderSignin();
+  renderFoot();   // no Join while the sign-in window starts
   const out = await helper('POST', '/v1/wifi/signin', {}, SIGNIN_MS);
   signing = false;
   const text = out.ok
@@ -1302,6 +1343,7 @@ async function openSignin(fromDialog) {
   if (fromDialog && wifiOpen()) $(out.ok ? 'wifi-note' : 'wifi-err').textContent = text;
   else say($('signin-msg'), text, !out.ok);
   renderSignin();
+  renderFoot();
 }
 
 // ── The Wi-Fi dialog ──
@@ -1311,7 +1353,7 @@ function renderFoot() {
   $('wifi-pass-row').hidden = !(n && n.secure && !n.active);
   $('wifi-pass').disabled = joining;
   $('wifi-close').disabled = joining;
-  $('wifi-join').disabled = !n || n.active || joining;
+  $('wifi-join').disabled = !n || n.active || joining || signing;
   $('wifi-join').textContent = joining ? 'Joining…' : 'Join';
 }
 function markSelected() {
@@ -1372,6 +1414,7 @@ function renderList() {
   renderFoot();
 }
 function choose(ssid) {
+  if (ssid === selected) return;   // the picked one again: keep what was typed
   selected = ssid;
   $('wifi-pass').value = '';
   $('wifi-err').textContent = '';
@@ -1421,7 +1464,7 @@ function openWifi() {
   $('wifi-err').textContent = '';
   $('wifi-note').textContent = '';
   $('wifi-scrim').classList.add('open');
-  document.querySelector('main').inert = true;   // Tab stays in the dialog
+  syncInert();   // Tab stays in the dialog
   renderList();
   renderSignin();
   $('wifi-form').focus();
@@ -1430,7 +1473,7 @@ function openWifi() {
 function closeWifi() {
   if (!wifiOpen() || joining) return;
   $('wifi-scrim').classList.remove('open');
-  document.querySelector('main').inert = false;
+  syncInert();
   clearTimeout(listTimer);
   listTimer = null;
   $('wifi-pass').value = '';
@@ -1439,7 +1482,7 @@ function closeWifi() {
 async function join(e) {
   e.preventDefault();
   const n = pick();
-  if (!n || n.active || joining) return;
+  if (!n || n.active || joining || signing) return;
   const ssid = n.ssid;
   const password = n.secure ? $('wifi-pass').value : '';   // empty: a network the laptop already knows
   joining = true;
@@ -1460,8 +1503,14 @@ async function join(e) {
 }
 
 // ── PIN pad ──
-function openPin() { $('pin-scrim').classList.add('open'); $('pin').value = ''; $('pin-err').textContent = ''; $('pin').focus(); }
-function closePin() { $('pin-scrim').classList.remove('open'); }
+function openPin() {
+  $('pin-scrim').classList.add('open');
+  syncInert();   // Tab stays in the PIN pad
+  $('pin').value = '';
+  $('pin-err').textContent = '';
+  $('pin').focus();
+}
+function closePin() { $('pin-scrim').classList.remove('open'); syncInert(); }
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.repeat) return;
   if (wifiOpen()) { closeWifi(); return; }   // closeWifi refuses during a join
@@ -1547,15 +1596,17 @@ def kiosk_chrome_pids(profile: Path, proc_root: str = "/proc") -> list[int]:
 
 
 def stop_kiosk_chrome(profile: Path, proc_root: str = "/proc", kill=os.kill) -> None:
-    """A Chrome left over on the kiosk profile (the session was SIGKILLed:
-    Chrome runs in its own session, so it lives on) would take the next launch
-    and exit it at once, and the watcher would loop. Each one gets SIGTERM,
-    then SIGKILL if still there after CHROME_STOP_S. A PID is signalled only
-    while /proc still shows it on the kiosk profile."""
+    """A Chrome left over on PROFILE, the kiosk's or the sign-in window's
+    (the session was SIGKILLed: Chrome runs in its own session, so it lives
+    on), would take the next launch and exit it at once, and the watcher
+    would loop. Each one gets SIGTERM, then SIGKILL if still there after
+    CHROME_STOP_S. A PID is signalled only while /proc still shows it on
+    PROFILE."""
     pids = kiosk_chrome_pids(profile, proc_root)
     if not pids:
         return
-    log(f"a kiosk Chrome was left over ({len(pids)} processes); closing it")
+    n = len(pids)
+    log(f"a Chrome was left over on {profile} ({n} process{'' if n == 1 else 'es'}); closing it")
     for pid in pids:
         try:
             kill(pid, signal.SIGTERM)
@@ -1589,7 +1640,8 @@ def launch_chrome(browser: str, url: str) -> subprocess.Popen:
 # An ordinary app window (no --kiosk) for a hotel's or guest network's
 # sign-in page, on its own throw-away profile so the kiosk's stays clean.
 SIGNIN_FLAGS = ("--no-first-run", "--no-default-browser-check", "--noerrdialogs",
-                "--password-store=basic", "--hide-crash-restore-bubble")
+                "--password-store=basic", "--hide-crash-restore-bubble",
+                "--start-maximized")   # covers the desktop; the title bar's close button stays
 
 
 def signin_profile_dir(browser: str) -> Path:

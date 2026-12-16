@@ -338,9 +338,10 @@ How it works:
   or `~/snap/chromium/common/serversherpa-kiosk` for snap Chromium. The first
   time, sign in to the kiosk again and pick the label printer once.
 - For a network with a sign-in page, the helper opens a separate Chrome window
-  on a throw-away profile (`…/chrome-signin`). It closes the kiosk window until
-  that window closes, and closes the window itself once NetworkManager reports
-  full connectivity.
+  on a throw-away profile: `~/.local/share/serversherpa-kiosk/chrome-signin`,
+  or `~/snap/chromium/common/serversherpa-kiosk-signin` for snap Chromium. It
+  closes the kiosk window until that window closes, and closes the window
+  itself once NetworkManager reports full connectivity.
 - The shortcut values from before the lock are saved in
   `~/.local/state/serversherpa-kiosk/desktop-lock.json`. The session's log is
   `session.log`, next to it.
