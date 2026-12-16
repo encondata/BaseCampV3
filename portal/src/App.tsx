@@ -30,6 +30,7 @@ import Dev from './pages/Dev';
 import MatchingRules from './pages/MatchingRules';
 import MoveDashboard from './pages/MoveDashboard';
 import DevDatabase from './pages/DevDatabase';
+import ReprocessScans from './pages/ReprocessScans';
 import External from './pages/External';
 import FixedReaders from './pages/FixedReaders';
 import GenerateLabels from './pages/GenerateLabels';
@@ -321,6 +322,9 @@ export default function App() {
                 <Route path="/dev/database/variables" element={<LegacyRedirect to="/admin/variables" />} />
                 <Route path="/dev/matching-rules" element={
                   <ProtectedRoute resource="devtools"><MatchingRules /></ProtectedRoute>
+                } />
+                <Route path="/dev/reprocess-scans" element={
+                  <ProtectedRoute resource="devtools"><ReprocessScans /></ProtectedRoute>
                 } />
                 <Route path="/dev/matching-rules/versions/:id" element={
                   <ProtectedRoute resource="devtools">

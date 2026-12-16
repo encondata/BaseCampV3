@@ -36,7 +36,8 @@ const COLUMNS: ColumnDef[] = [
   { key: 'time', label: 'Time', width: '160px', default: true },
   { key: 'rule', label: 'Rule', width: '1.2fr', default: true, min: 140 },
   { key: 'scan', label: 'Scan', width: '1.1fr', default: true },
-  { key: 'result', label: 'Result', width: '150px', default: true },
+  // wide enough for a result chip and the Reprocess chip after it
+  { key: 'result', label: 'Result', width: '190px', default: true },
   { key: 'actions', label: 'Actions', width: '1fr', default: true },
   { key: 'duration', label: 'Duration', width: '90px', default: true },
 ];
@@ -196,8 +197,9 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
                       </>
                     )}
                   </div>
-                  <div className="cell">
+                  <div className="cell exec-result">
                     <span className={result.cls}>{result.label}</span>
+                    {exec.reprocess_job_id && <span className="chip tag">Reprocess</span>}
                   </div>
                   <div className="cell cell-line" title={titleFor(actionsText)}>
                     {actionsText}

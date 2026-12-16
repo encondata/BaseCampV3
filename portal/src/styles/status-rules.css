@@ -42,6 +42,8 @@
 /* An opened Executions row (ExecutionDetail): the Details | Raw switch, then the Matched and
  * Actions tables. Below their floors the tables scroll sideways with the slim themed bar, never
  * the browser's classic one. */
+/* the Result cell: the result chip, then a replay's Reprocess chip */
+.exec-result { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .exec-detail { padding-top: 16px; }
 .exec-detail .data-table-scroll::-webkit-scrollbar { height: 12px; }
 .exec-detail .data-table-scroll::-webkit-scrollbar-track { background: transparent; margin-inline: 16px; }

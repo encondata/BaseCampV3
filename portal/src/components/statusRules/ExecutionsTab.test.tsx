@@ -66,7 +66,7 @@ function mkExec(overrides: Partial<StatusRuleExecution> = {}): StatusRuleExecuti
     processed_scan_id: 'scan-1', conditions_met: true, match: null,
     actions_applied: [{ action_type: 'set_asset_status', applied: true }],
     error: null, executed_at: '2026-08-30T12:00:00Z', duration_ms: 42,
-    scanned_value: 'ABC123', scan_status: 'in_transit',
+    scanned_value: 'ABC123', scan_status: 'in_transit', reprocess_job_id: null,
     ...overrides,
   };
 }
@@ -561,6 +561,37 @@ it('without the schema, actions read as their keys and the log still loads', asy
   expect(bodyRows('Actions').map((r) => r[1])).toEqual([
     'set_initiative_asset_status', 'set_asset_location_from_scan', 'set_asset_status',
   ]);
+});
+
+it('a skip during a reprocess reads "Not sent during a reprocess"', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    scanned_value: 'REPLAYED', reprocess_job_id: 'job-1',
+    actions_applied: [{ action_type: 'notify', applied: false, reason: 'not_sent_on_reprocess' }],
+  })]);
+
+  render(<Held />);
+  await openRow(user, 'REPLAYED');
+
+  expect(await screen.findByRole('table', { name: 'Actions' })).not.toBeNull();
+  expect(bodyRows('Actions')).toEqual([['1', 'Send a notification', 'Skipped', 'Not sent during a reprocess']]);
+});
+
+it('a row from a reprocess job carries a neutral Reprocess chip after its result chip', async () => {
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([
+    mkExec({ id: 2, scanned_value: 'REPLAYED', reprocess_job_id: 'job-1' }),
+    mkExec({ id: 1, scanned_value: 'LIVE' }),
+  ]);
+
+  render(<Held />);
+  const replayed = (await screen.findByText('REPLAYED')).closest('.row-main') as HTMLElement;
+  const chips = [...replayed.querySelectorAll('.chip')].map((c) => [c.className, c.textContent]);
+  expect(chips).toEqual([['chip c-green', 'Executed'], ['chip tag', 'Reprocess']]);
+
+  const live = screen.getByText('LIVE').closest('.row-main') as HTMLElement;
+  expect(live.textContent).not.toContain('Reprocess');
 });
 
 it('a repeat notification reads "Notified within the hour"', async () => {

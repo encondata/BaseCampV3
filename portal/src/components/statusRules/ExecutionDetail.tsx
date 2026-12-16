@@ -29,6 +29,7 @@ export const SKIP_REASONS = new Map([
   ['not_in_container', "The asset isn't in a container"],
   ['nobody_to_tell', 'Nobody to notify'],
   ['notified_within_hour', 'Notified within the hour'],
+  ['not_sent_on_reprocess', 'Not sent during a reprocess'],
 ]);
 
 const MATCH_TYPES: Record<string, string> = {
