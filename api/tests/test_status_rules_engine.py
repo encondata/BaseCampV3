@@ -7,11 +7,11 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from serversherpa.db.models import (
     Asset, Container, ContainerAsset, Initiative, InitiativeAsset,
-    ProcessedScan, StatusRule, StatusRuleAction, StatusRuleCondition,
+    NotificationEvent, Person, ProcessedScan, ScanReprocessJob, StatusRuleNotified, StatusRule, StatusRuleAction, StatusRuleCondition,
     StatusRuleExecution,
 )
 from serversherpa.status_rules import engine
@@ -379,3 +379,54 @@ async def test_named_move_ignores_archived_and_status(db):
     assert await apply_rules(db, scan) == 1
     assert o_row.status == "rfid_4_into_cage"
     assert l_row.status == "loaded_in_system"
+
+
+async def _notify_rule_scan(db):
+    """A rule that notifies one person, then sets the asset's status, and a
+    scan it matches."""
+    asset = Asset(serial_number="SN-R", status="unknown")
+    person = Person(first_name="Person", last_name="R")
+    db.add_all([asset, person])
+    await db.flush()
+    db.add(_rule("Rule R", actions=(
+        ("notify", {"people": [str(person.id)], "groups": [],
+                    "watchers": False}),
+        ("set_asset_status", {"status": "rfid_4_into_cage"}))))
+    await db.flush()
+    scan = await _asset_scan(db, asset)
+    return asset, scan
+
+
+async def test_reprocess_does_not_send_notifications(db):
+    initiative = Initiative(name="Move R", initiative_type="move",
+                            status="in_progress")
+    db.add(initiative)
+    await db.flush()
+    job = ScanReprocessJob(initiative_id=initiative.id, mode="apply")
+    db.add(job)
+    await db.flush()
+    asset, scan = await _notify_rule_scan(db)
+
+    await apply_rules(db, scan, reprocess_job_id=job.id)
+    await db.commit()
+
+    ex = (await db.scalars(select(StatusRuleExecution))).one()
+    assert ex.reprocess_job_id == job.id
+    assert ex.actions_applied[1:] == [
+        {"action_type": "notify", "applied": False,
+         "reason": "not_sent_on_reprocess"},
+        {"action_type": "set_asset_status", "applied": True}]
+    assert await db.scalar(
+        select(func.count()).select_from(NotificationEvent)) == 0
+    assert await db.scalar(
+        select(func.count()).select_from(StatusRuleNotified)) == 0
+
+
+async def test_live_scan_execution_has_no_reprocess_job(db):
+    asset, scan = await _notify_rule_scan(db)
+    await apply_rules(db, scan)
+    await db.commit()
+    ex = (await db.scalars(select(StatusRuleExecution))).one()
+    assert ex.reprocess_job_id is None
+    assert await db.scalar(
+        select(func.count()).select_from(NotificationEvent)) == 1

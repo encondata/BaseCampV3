@@ -182,7 +182,8 @@ def match_entry(ctx: Context, matched_on: str | None) -> dict:
 async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
                       initiative_asset: InitiativeAsset | None = None,
                       off_move_initiative_id: uuid.UUID | None = None,
-                      matched_on: str | None = None) -> int:
+                      matched_on: str | None = None,
+                      reprocess_job_id: uuid.UUID | None = None) -> int:
     """Evaluate and apply all enabled rules for this scan's
     (status, match_type). Pass `initiative_asset` to anchor the rule
     context to a specific initiative-asset row (a manual status edit)
@@ -194,7 +195,11 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
     rule skips it and writes no execution, so rules written before
     sightings could run rules behave exactly as before. Its context's
     initiative is `off_move_initiative_id` — the move the station
-    uploaded it for. Any other scan ignores that argument."""
+    uploaded it for. Any other scan ignores that argument.
+
+    `reprocess_job_id` marks a replay of an old scan: no notify action is
+    called (it is logged as not sent) and every execution row carries the
+    job's id. Nothing else changes."""
     if scan.status is None:
         return 0
     rules = await _load_rules(db, scan.status, scan.match_type)
@@ -215,6 +220,10 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
         applied: list[dict] = [match]
         if met:
             for action_type, params in rule["actions"]:
+                if reprocess_job_id is not None and action_type == "notify":
+                    applied.append({"action_type": "notify", "applied": False,
+                                    "reason": "not_sent_on_reprocess"})
+                    continue
                 try:
                     outcome = await ACTIONS[action_type].apply(
                         db, ctx, params)
@@ -230,6 +239,6 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
         db.add(StatusRuleExecution(
             rule_id=rule["id"], rule_name=rule["name"],
             processed_scan_id=scan.id, conditions_met=met,
-            actions_applied=applied,
+            actions_applied=applied, reprocess_job_id=reprocess_job_id,
             duration_ms=int((time.monotonic() - started) * 1000)))
     return len(rules)
