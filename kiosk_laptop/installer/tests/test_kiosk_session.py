@@ -4,6 +4,7 @@ goes through run_cmd, which these tests replace."""
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -559,6 +560,63 @@ def test_waiting_page(helper):
     assert "frame-ancestors 'none'" in hdrs["content-security-policy"] and hdrs["x-frame-options"] == "DENY"
     assert "access-control-allow-origin" not in hdrs
     assert call(port, "GET", "/waiting", origin="http://evil.test")[0] == 403
+
+
+def test_waiting_page_has_the_wifi_dialog_and_signin_button(helper):
+    _, port = helper
+    page = call(port, "GET", "/waiting")[2].decode()
+    for want in ('id="wifi-open"', "Choose Wi-Fi network", 'id="wifi-scrim"', 'id="signin-open"',
+                 "Open sign-in page", "/v1/wifi/join", "/v1/wifi/signin", 'maxlength="128"',
+                 "Pick a Wi-Fi network to join.", "/* pure:start */", "/* pure:end */"):
+        assert want in page
+    assert "innerHTML" not in page and "insertAdjacentHTML" not in page and "outerHTML" not in page
+
+
+NODE_CHECKS = r"""
+const eq = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a) + ' !== ' + JSON.stringify(b)); };
+const W = (c) => ({ network: 'wifi', wifi: { ssid: 'Lobby', signal: 50 }, connectivity: c });
+eq(networkText(W('portal')), 'Wi-Fi: Lobby (sign-in needed)');
+eq(networkText(W('full')), 'Wi-Fi: Lobby');
+eq(networkText({ network: 'wired', connectivity: 'portal' }), 'Wired network (sign-in needed)');
+eq(networkText({ network: 'none', connectivity: 'portal' }), 'No network');
+eq(networkText(null), 'No network');
+eq(signinState({ cloud: false, system: W('portal') }), 'notice');
+eq(signinState({ cloud: true, system: W('limited') }), 'button');
+eq(signinState({ cloud: false, system: W('unknown') }), 'button');
+eq(signinState({ cloud: true, system: W('unknown') }), null);
+eq(signinState({ cloud: false, system: { network: 'none', connectivity: 'unknown' } }), null);
+eq(signinState({ cloud: false, system: W('full') }), null);
+eq(signinState({ cloud: false, system: { network: 'wifi', wifi: { ssid: 'Lobby', signal: 50 } } }), null);
+eq(signinState(null), null);
+eq(signinNotice(W('portal')), 'Lobby needs you to sign in.');
+eq(signinNotice({ network: 'wired', connectivity: 'portal' }), 'This network needs you to sign in.');
+eq(describe({ ssid: 'A', signal: 72, secure: true, active: true }), '72% signal · Secured · Connected');
+eq(describe({ ssid: 'B', signal: 5, secure: false, active: false }), '5% signal · Open');
+eq(wiredText(null), 'No wired adapter');
+eq(wiredText({ connected: true, device: 'enp1' }), 'Connected (enp1)');
+eq(wiredText({ connected: false, device: 'enp1' }), 'Not connected (enp1)');
+eq(joinErrorText('wrong_password', 'Lobby'), "Couldn't join Lobby. Check the password and try again.");
+eq(joinErrorText('password_required', 'Lobby'), 'Lobby needs a password.');
+eq(joinErrorText('not_found', 'Lobby'), 'Lobby is out of range.');
+eq(joinErrorText('unreachable', 'Lobby'), "Couldn't reach the kiosk helper on this laptop. Try again.");
+eq(joinErrorText('failed', 'Lobby'), "Couldn't join Lobby.");
+eq(mayForward({ ready: true }, false, false), true);
+eq(mayForward({ ready: true }, true, false), false);
+eq(mayForward({ ready: true }, false, true), false);
+eq(mayForward({ ready: false }, false, false), false);
+"""
+
+
+def test_waiting_page_helpers(ks, tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node isn't installed")
+    page = ks.WAITING_HTML
+    block = page[page.index("/* pure:start */"):page.index("/* pure:end */")]
+    script = tmp_path / "check.js"
+    script.write_text(block + "\n" + NODE_CHECKS, encoding="utf-8")
+    r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
 
 
 def test_state_is_ready_once_cloud_and_edge_answer(helper, ks, monkeypatch):

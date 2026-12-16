@@ -306,6 +306,10 @@ the kiosk opens in a Chrome app window there.
 - At sign-in a **Connecting to ServerSherpa…** screen shows until the cloud
   answers. It tries every 15 seconds and never gives up, and it shows the time
   of the last try and the network (Wi-Fi name, wired, or no network).
+  A **Choose Wi-Fi network** button on that screen lists the Wi-Fi networks
+  and joins one. When the network has a sign-in page, an **Open sign-in page**
+  button opens it in its own window. The kiosk window closes while that window
+  is open and comes back once you're signed in or you close it.
 - Then Chrome opens the kiosk full screen (`--kiosk`): no address bar, no
   tabs, and F11 does nothing. If Chrome closes (Alt+F4, a crash), it opens
   again within a few seconds.

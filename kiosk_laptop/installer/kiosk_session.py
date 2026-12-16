@@ -1032,7 +1032,10 @@ class HelperServer(ThreadingHTTPServer):
 # ── Waiting page ──────────────────────────────────────────────────────
 # Served by the helper, not the container (which may be down while the cloud
 # is too) and not a file:// page (origin null). House tokens, light/dark from
-# the system, no scrollbars. Esc opens the same PIN pad as the kiosk.
+# the system, no scrollbars. Esc opens the same PIN pad as the kiosk, or closes
+# the Wi-Fi dialog when that's open. The script's functions between
+# /* pure:start */ and /* pure:end */ use no DOM and no placeholders: the tests
+# run them in node straight from this string.
 WAITING_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -1050,10 +1053,15 @@ WAITING_HTML = r"""<!doctype html>
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper-2);
   color: var(--text-dark); font-family: var(--font-display); }
 main { height: 100%; display: grid; place-items: center; text-align: center; }
+[hidden] { display: none !important; }
 .mark { font-weight: 600; font-size: 22px; letter-spacing: .01em; }
 .mark em { font-style: normal; color: var(--accent); }
 h1 { font-size: 28px; font-weight: 600; margin: 18px 0 12px; }
 .facts { font-family: var(--font-mono); font-size: 14px; color: var(--text-mute); line-height: 1.9; }
+.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 24px; }
+.actions .ghost { background: var(--surface); }
+#signin-msg { max-width: 34em; min-height: 1.4em; margin: 12px auto 0; }
+.bad { color: var(--c-red); }
 .scrim { position: fixed; inset: 0; display: none; place-items: center; padding: 24px;
   background: rgba(5, 8, 12, 0.55); backdrop-filter: blur(4px); }
 .scrim.open { display: grid; }
@@ -1061,7 +1069,7 @@ h1 { font-size: 28px; font-weight: 600; margin: 18px 0 12px; }
   border: 1px solid var(--paper-line); border-radius: 16px; overflow: hidden; text-align: left;
   box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.6); }
 .head { padding: 18px 20px 12px; border-bottom: 1px solid var(--paper-line); }
-.eyebrow, label { font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em;
+.eyebrow, label, .section { font-family: var(--font-mono); font-size: 11px; letter-spacing: .12em;
   text-transform: uppercase; color: var(--text-mute); }
 .head h3 { margin: 4px 0; font-size: 18px; }
 .hint { margin: 0; font-size: 13px; color: var(--text-mute); }
@@ -1073,8 +1081,34 @@ input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px sol
 .foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px;
   border-top: 1px solid var(--paper-line); }
 button { font: inherit; font-size: 13px; border-radius: 999px; padding: 8px 16px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
 .ghost { background: transparent; color: var(--text-dark); border: 1px solid var(--paper-line); }
 .solid { background: var(--accent); color: var(--ink); border: 1px solid var(--accent); font-weight: 600; }
+/* The Wi-Fi dialog: only its body scrolls; the foot (password, Join) never scrolls away. */
+.wifi-card { width: min(460px, 96vw); max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.wifi-card:focus { outline: none; }
+.wifi-card .head, .wifi-card .foot { flex: none; }
+.wifi-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--paper-line) transparent; }
+.wifi-body::-webkit-scrollbar { width: 8px; }
+.wifi-body::-webkit-scrollbar-track { background: transparent; }
+.wifi-body::-webkit-scrollbar-thumb { background: var(--paper-line); border-radius: 999px; }
+.section { margin: 16px 0 6px; }
+.section:first-child { margin-top: 0; }
+.nets { display: grid; gap: 8px; }
+.net { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%;
+  text-align: left; border-radius: 12px; padding: 10px 14px; background: var(--paper);
+  color: var(--text-dark); border: 1px solid var(--paper-line); }
+.net[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.net-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.net-desc { font-family: var(--font-mono); font-size: 12px; color: var(--text-mute); }
+.wifi-card .foot { flex-wrap: wrap; row-gap: 0; }
+.foot-info { flex: 1 0 100%; }
+.foot-info > * { margin: 0 0 10px; }
+.foot-info > p:empty { margin: 0; min-height: 0; }
+.signin-line { display: flex; align-items: center; gap: 10px; }
+.signin-line .hint { flex: 1; color: var(--text-dark); }
+.signin-line button { margin-left: auto; }
 </style>
 </head>
 <body>
@@ -1086,6 +1120,11 @@ button { font: inherit; font-size: 13px; border-radius: 999px; padding: 8px 16px
       <div>Last attempt <span id="last">—</span></div>
       <div>Network: <span id="net">…</span></div>
     </div>
+    <div class="actions">
+      <button type="button" class="ghost" id="wifi-open">Choose Wi-Fi network</button>
+      <button type="button" class="solid" id="signin-open" hidden>Open sign-in page</button>
+    </div>
+    <p class="hint" id="signin-msg" role="status"></p>
   </div>
 </main>
 <div class="scrim" id="pin-scrim">
@@ -1107,35 +1146,325 @@ button { font: inherit; font-size: 13px; border-radius: 999px; padding: 8px 16px
     </div>
   </form>
 </div>
+<div class="scrim" id="wifi-scrim">
+  <form class="card wifi-card" id="wifi-form" role="dialog" aria-modal="true" aria-label="Wi-Fi" tabindex="-1" novalidate>
+    <div class="head">
+      <div class="eyebrow">This laptop</div>
+      <h3>Wi-Fi</h3>
+      <p class="hint">Pick a Wi-Fi network to join.</p>
+    </div>
+    <div class="body wifi-body">
+      <div class="section">Wired</div>
+      <p class="hint" id="wired-line">Checking…</p>
+      <div class="section">Wi-Fi</div>
+      <p class="hint" id="wifi-state">Looking for Wi-Fi networks…</p>
+      <div class="nets" id="wifi-list" role="radiogroup" aria-label="Wi-Fi networks"></div>
+    </div>
+    <div class="foot">
+      <div class="foot-info">
+        <div id="wifi-pass-row" hidden>
+          <label for="wifi-pass">Password</label>
+          <input id="wifi-pass" type="password" autocomplete="new-password" spellcheck="false" maxlength="128">
+        </div>
+        <p class="err" id="wifi-err" role="alert"></p>
+        <p class="hint" id="wifi-note" role="status"></p>
+        <div class="signin-line" id="wifi-signin" hidden>
+          <p class="hint" id="wifi-signin-text"></p>
+          <button type="button" class="ghost" id="wifi-signin-open">Open sign-in page</button>
+        </div>
+      </div>
+      <button type="button" class="ghost" id="wifi-close">Close</button>
+      <button type="submit" class="solid" id="wifi-join" disabled>Join</button>
+    </div>
+  </form>
+</div>
 <script>
 const TOKEN = __TOKEN__;
 const KIOSK = __KIOSK_URL__;
 const POLL_MS = __POLL_MS__;
+const WIFI_LIST_MS = 15000;   // assumption: the list is read again 15 s after a read, as in the kiosk app
+const WIFI_READ_MS = 25000;   // assumption: a rescan takes up to ~20 s
+const WIFI_JOIN_MS = 65000;   // assumption: as the kiosk app's join
+const SIGNIN_MS = 15000;      // assumption: as the kiosk app's sign-in request
 const $ = (id) => document.getElementById(id);
 const two = (n) => String(n).padStart(2, '0');
 const hhmm = (ms) => { const d = new Date(ms); return two(d.getHours()) + ':' + two(d.getMinutes()); };
-function networkText(s) {
-  if (s && s.network === 'wifi' && s.wifi) return 'Wi-Fi: ' + s.wifi.ssid;
-  if (s && s.network === 'wired') return 'Wired network';
-  return 'No network';
+/* pure:start */
+function networkText(sys) {
+  let text;
+  if (sys && sys.network === 'wifi' && sys.wifi) text = 'Wi-Fi: ' + sys.wifi.ssid;
+  else if (sys && sys.network === 'wired') text = 'Wired network';
+  else return 'No network';
+  return sys.connectivity === 'portal' ? text + ' (sign-in needed)' : text;
 }
+function signinState(st) {
+  const sys = st && st.system;
+  if (!sys) return null;
+  if (sys.connectivity === 'portal') return 'notice';
+  if (sys.connectivity === 'limited') return 'button';
+  if (sys.connectivity === 'unknown' && sys.network !== 'none' && !st.cloud) return 'button';
+  return null;
+}
+function signinNotice(sys) {
+  const ssid = sys && sys.network === 'wifi' && sys.wifi ? sys.wifi.ssid : '';
+  return (ssid || 'This network') + ' needs you to sign in.';
+}
+function describe(n) {
+  return n.signal + '% signal · ' + (n.secure ? 'Secured' : 'Open') + (n.active ? ' · Connected' : '');
+}
+function wiredText(w) {
+  if (!w) return 'No wired adapter';
+  return (w.connected ? 'Connected' : 'Not connected') + ' (' + w.device + ')';
+}
+function joinErrorText(code, ssid) {
+  switch (code) {
+    case 'wrong_password': return "Couldn't join " + ssid + '. Check the password and try again.';
+    case 'password_required': return ssid + ' needs a password.';
+    case 'not_found': return ssid + ' is out of range.';
+    case 'unreachable': return "Couldn't reach the kiosk helper on this laptop. Try again.";
+    default: return "Couldn't join " + ssid + '.';
+  }
+}
+function mayForward(st, pinIsOpen, wifiHeld) {
+  return Boolean(st && st.ready) && !pinIsOpen && !wifiHeld;
+}
+/* pure:end */
+// Every SSID and message goes on the page with textContent: anyone nearby can
+// broadcast a Wi-Fi name that looks like HTML.
+let lastState = null;                                  // the last /v1/state answer
+let networks = null, wired = null, listFailed = false; // the dialog's last list read
+let shown = [], selected = null;                       // the list as drawn; the picked SSID
+let loading = null, again = false, listTimer = null;   // one list read at a time; one more if asked during it
+let joining = false, signing = false;
 const pinOpen = () => $('pin-scrim').classList.contains('open');
+const wifiOpen = () => $('wifi-scrim').classList.contains('open');
+const wifiHeld = () => (wifiOpen() && $('wifi-pass').value !== '') || joining || signing;
+
+// The helper, with a time limit. No answer (or none in time) is "unreachable";
+// a refusal is the helper's error code, else "failed".
+async function helper(method, path, body, ms) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  const headers = { 'X-Kiosk-Token': TOKEN };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  try {
+    const r = await fetch(path, { method, headers, cache: 'no-store', signal: ctl.signal,
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = await r.json().catch(() => null);
+    if (r.ok) return { ok: true, data };
+    return { ok: false, code: data && typeof data.error === 'string' ? data.error : 'failed' };
+  } catch (e) {
+    return { ok: false, code: 'unreachable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function poll() {
   try {
     const r = await fetch('/v1/state', { headers: { 'X-Kiosk-Token': TOKEN }, cache: 'no-store' });
     if (r.ok) {
       const st = await r.json();
+      lastState = st;
       $('last').textContent = st.last_attempt ? hhmm(st.last_attempt) : '—';
       $('net').textContent = networkText(st.system);
-      if (st.ready && !pinOpen()) { location.replace(KIOSK + '/#kh=' + TOKEN); return; }
+      renderSignin();
+      if (mayForward(st, pinOpen(), wifiHeld())) { location.replace(KIOSK + '/#kh=' + TOKEN); return; }
     }
   } catch (e) { /* this page's own server; try again */ }
   setTimeout(poll, POLL_MS);
 }
+
+// ── Sign-in page: the screen's button and the dialog's sign-in line ──
+function say(el, text, bad) { el.textContent = text; el.classList.toggle('bad', Boolean(bad)); }
+function renderSignin() {
+  const s = signinState(lastState);
+  const off = signing || joining;
+  $('signin-open').hidden = s === null;
+  $('signin-open').disabled = off;
+  $('wifi-signin').hidden = s === null;
+  $('wifi-signin-text').hidden = s !== 'notice';
+  $('wifi-signin-text').textContent = s === 'notice' ? signinNotice(lastState.system) : '';
+  $('wifi-signin-open').disabled = off;
+  if (s === null && !signing) say($('signin-msg'), '');   // nothing to sign in to: no old message
+}
+async function openSignin(fromDialog) {
+  if (signing || joining) return;
+  signing = true;
+  say($('signin-msg'), '');
+  if (fromDialog) { $('wifi-err').textContent = ''; $('wifi-note').textContent = ''; }
+  renderSignin();
+  const out = await helper('POST', '/v1/wifi/signin', {}, SIGNIN_MS);
+  signing = false;
+  const text = out.ok
+    ? "Opening the sign-in page. The kiosk comes back once you're signed in or you close that window."
+    : "Couldn't open the sign-in page. Try again.";
+  if (fromDialog && wifiOpen()) $(out.ok ? 'wifi-note' : 'wifi-err').textContent = text;
+  else say($('signin-msg'), text, !out.ok);
+  renderSignin();
+}
+
+// ── The Wi-Fi dialog ──
+function pick() { return (networks || []).find((n) => n.ssid === selected) || null; }
+function renderFoot() {
+  const n = pick();
+  $('wifi-pass-row').hidden = !(n && n.secure && !n.active);
+  $('wifi-pass').disabled = joining;
+  $('wifi-close').disabled = joining;
+  $('wifi-join').disabled = !n || n.active || joining;
+  $('wifi-join').textContent = joining ? 'Joining…' : 'Join';
+}
+function markSelected() {
+  const items = $('wifi-list').children;
+  const any = shown.some((n) => n.ssid === selected);
+  for (let i = 0; i < items.length; i++) {
+    const on = shown[i].ssid === selected;
+    items[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    items[i].tabIndex = on || (!any && i === 0) ? 0 : -1;   // one tab stop; arrows move within
+  }
+}
+function roveNets(e) {
+  if (!['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  const items = Array.from($('wifi-list').children);
+  const at = items.indexOf(e.currentTarget);
+  if (at < 0) return;
+  const dir = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+  const next = items[(at + dir + items.length) % items.length];
+  next.focus();
+  next.click();
+}
+function netButton(n) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'net';
+  b.setAttribute('role', 'radio');
+  const name = document.createElement('span');
+  name.className = 'net-name';
+  name.textContent = n.ssid;
+  const desc = document.createElement('span');
+  desc.className = 'net-desc';
+  desc.textContent = describe(n);
+  b.append(name, desc);
+  b.addEventListener('click', () => choose(n.ssid));
+  b.addEventListener('keydown', roveNets);
+  return b;
+}
+function renderList() {
+  $('wired-line').textContent = networks === null
+    ? (listFailed ? "Couldn't read the wired status." : 'Checking…')
+    : wiredText(wired);
+  const state = networks === null
+    ? (listFailed ? "Couldn't read the Wi-Fi networks. Trying again…" : 'Looking for Wi-Fi networks…')
+    : (networks.length === 0 ? 'No Wi-Fi networks found.' : '');
+  $('wifi-state').textContent = state;
+  $('wifi-state').hidden = !state;
+  const list = $('wifi-list');
+  const at = Array.prototype.indexOf.call(list.children, document.activeElement);
+  const keep = at >= 0 && shown[at] ? shown[at].ssid : null;   // keep the focus on the same network
+  shown = networks || [];
+  list.replaceChildren(...shown.map(netButton));
+  markSelected();
+  if (keep !== null) {
+    const j = shown.findIndex((n) => n.ssid === keep);
+    (j >= 0 ? list.children[j] : $('wifi-form')).focus({ preventScroll: true });
+  }
+  renderFoot();
+}
+function choose(ssid) {
+  selected = ssid;
+  $('wifi-pass').value = '';
+  $('wifi-err').textContent = '';
+  $('wifi-note').textContent = '';
+  markSelected();
+  renderFoot();
+}
+// One read at a time. A read asked for during one runs once after it.
+function load() {
+  if (loading) { again = true; return loading; }
+  loading = (async () => {
+    try {
+      do {
+        again = false;
+        const out = await helper('GET', '/v1/wifi', undefined, WIFI_READ_MS);
+        if (!wifiOpen()) return;
+        if (out.ok && out.data && Array.isArray(out.data.networks)) {
+          networks = out.data.networks;
+          wired = out.data.wired || null;
+          listFailed = false;
+        } else {
+          listFailed = true;
+        }
+        renderList();
+      } while (again && wifiOpen());
+    } finally {
+      loading = null;
+    }
+  })();
+  return loading;
+}
+// Read again WIFI_LIST_MS after each read settles, only while the dialog is open.
+function scheduleList() {
+  clearTimeout(listTimer);
+  listTimer = wifiOpen() ? setTimeout(tickList, WIFI_LIST_MS) : null;
+}
+function tickList() {
+  listTimer = null;
+  if (!wifiOpen()) return;
+  if (joining) { scheduleList(); return; }   // never during a join; the join reads it after
+  load().then(scheduleList);
+}
+function openWifi() {
+  if (wifiOpen() || pinOpen()) return;
+  networks = null; wired = null; listFailed = false; selected = null;
+  $('wifi-pass').value = '';
+  $('wifi-err').textContent = '';
+  $('wifi-note').textContent = '';
+  $('wifi-scrim').classList.add('open');
+  document.querySelector('main').inert = true;   // Tab stays in the dialog
+  renderList();
+  renderSignin();
+  $('wifi-form').focus();
+  load().then(scheduleList);
+}
+function closeWifi() {
+  if (!wifiOpen() || joining) return;
+  $('wifi-scrim').classList.remove('open');
+  document.querySelector('main').inert = false;
+  clearTimeout(listTimer);
+  listTimer = null;
+  $('wifi-pass').value = '';
+  $('wifi-open').focus();
+}
+async function join(e) {
+  e.preventDefault();
+  const n = pick();
+  if (!n || n.active || joining) return;
+  const ssid = n.ssid;
+  const password = n.secure ? $('wifi-pass').value : '';   // empty: a network the laptop already knows
+  joining = true;
+  $('wifi-err').textContent = '';
+  $('wifi-note').textContent = '';
+  renderFoot();
+  renderSignin();
+  const out = await helper('POST', '/v1/wifi/join', { ssid, password }, WIFI_JOIN_MS);
+  joining = false;
+  $('wifi-pass').value = '';   // never kept after its request, whatever the answer
+  if (out.ok) $('wifi-note').textContent = 'Connected to ' + ssid + '.';
+  else $('wifi-err').textContent = joinErrorText(out.code, ssid);
+  renderFoot();
+  renderSignin();
+  if (!wifiOpen()) return;
+  if (out.ok) load().then(scheduleList);
+  else if (!$('wifi-pass-row').hidden) $('wifi-pass').focus();
+}
+
+// ── PIN pad ──
 function openPin() { $('pin-scrim').classList.add('open'); $('pin').value = ''; $('pin-err').textContent = ''; $('pin').focus(); }
 function closePin() { $('pin-scrim').classList.remove('open'); }
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || e.repeat) return;
+  if (wifiOpen()) { closeWifi(); return; }   // closeWifi refuses during a join
   if (pinOpen()) closePin(); else openPin();
 });
 $('pin-cancel').addEventListener('click', closePin);
@@ -1153,6 +1482,13 @@ $('pin-form').addEventListener('submit', async (e) => {
   $('pin').value = '';
   $('pin-ok').disabled = false;
 });
+$('wifi-open').addEventListener('click', openWifi);
+$('wifi-close').addEventListener('click', closeWifi);
+$('wifi-scrim').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeWifi(); });
+$('wifi-form').addEventListener('submit', join);
+$('signin-open').addEventListener('click', () => openSignin(false));
+$('wifi-signin-open').addEventListener('click', () => openSignin(true));
+renderSignin();
 poll();
 </script>
 </body>
