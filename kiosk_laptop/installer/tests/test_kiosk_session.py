@@ -418,7 +418,8 @@ def test_wired_status_and_system_info(ks, monkeypatch, tmp_path):
     monkeypatch.setattr(ks, "POWER_SUPPLY", tmp_path / "none")
     assert ks.wired_status() == {"connected": True, "device": "enp0s31f6"}
     assert ks.system_info() == {"battery": None, "wifi": {"ssid": "CSG-Ops", "signal": 72},
-                                "wired": {"connected": True, "device": "enp0s31f6"}, "network": "wifi"}
+                                "wired": {"connected": True, "device": "enp0s31f6"}, "network": "wifi",
+                                "connectivity": "unknown"}
     monkeypatch.setattr(ks, "run_cmd", Tools(nmcli=lambda c, s: done(c, 1)))
     assert ks.system_info()["network"] == "none"
 
@@ -1297,3 +1298,58 @@ def test_helper_server_never_does_a_reverse_dns_lookup(ks, monkeypatch):
         assert server.host_header == f"127.0.0.1:{server.server_port}"
     finally:
         server.server_close()
+
+
+# ── Connectivity + join wakes the check ───────────────────────────────
+@pytest.mark.parametrize("rc,out,state", [
+    (0, "full\n", "full"), (0, "portal\n", "portal"), (0, "limited\n", "limited"),
+    (0, "none\n", "none"), (0, "unknown\n", "unknown"), (0, "sideways\n", "unknown"),
+    (0, "", "unknown"), (1, "", "unknown"), (127, "", "unknown"), (124, "", "unknown"),
+])
+def test_connectivity_reads_networkmanagers_state(ks, monkeypatch, rc, out, state):
+    tools = Tools(nmcli=lambda cmd, stdin: done(cmd, rc, out))
+    monkeypatch.setattr(ks, "run_cmd", tools)
+    assert ks.connectivity() == state
+    assert tools.calls[-1][0] == ["nmcli", "networking", "connectivity"]
+    assert ks.connectivity(check=True) == state
+    assert tools.calls[-1][0] == ["nmcli", "networking", "connectivity", "check"]
+
+
+def test_system_info_reports_connectivity(ks, monkeypatch, tmp_path):
+    def answer(cmd, stdin):
+        if cmd[:3] == ["nmcli", "networking", "connectivity"]:
+            return done(cmd, 0, "portal\n")
+        return nm(cmd, stdin)
+    monkeypatch.setattr(ks, "run_cmd", Tools(nmcli=answer))
+    monkeypatch.setattr(ks, "POWER_SUPPLY", tmp_path / "none")
+    assert ks.system_info()["connectivity"] == "portal"
+
+
+def test_a_successful_join_wakes_the_cloud_check(helper, ks, monkeypatch):
+    session, port = helper
+    monkeypatch.setattr(ks, "join_wifi", lambda ssid, pw: "wrong_password")
+    call(port, "POST", "/v1/wifi/join", token=TOKEN, body={"ssid": "Lobby", "password": "x"})
+    assert not session._wake.is_set()
+    monkeypatch.setattr(ks, "join_wifi", lambda ssid, pw: "ok")
+    assert call(port, "POST", "/v1/wifi/join", token=TOKEN, body={"ssid": "Lobby", "password": ""})[0] == 200
+    assert session._wake.is_set()
+
+
+def test_check_loop_runs_again_at_once_when_woken(ks, monkeypatch):
+    monkeypatch.setattr(ks, "CLOUD_CHECK_S", 60)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    runs = []
+    monkeypatch.setattr(s, "check_once", lambda: runs.append(time.monotonic()))
+    t = threading.Thread(target=s.check_loop, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 2
+    while len(runs) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    s.wake_check()
+    while len(runs) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(runs) == 2
+    s.exit.set()
+    s.wake_check()
+    t.join(2)
+    assert not t.is_alive()

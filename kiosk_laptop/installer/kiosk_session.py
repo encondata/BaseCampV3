@@ -78,6 +78,8 @@ FAST_EXIT_LIMIT = 5         # assumption: this many fast exits in a row end the 
 CONFIG_MAX_BYTES = 65536    # assumption: /config.js is well under 1 KB
 JOIN_WAIT_S = 45            # assumption: nmcli --wait
 JOIN_TIMEOUT_S = 60         # assumption
+CONNECTIVITY_STATES = ("full", "portal", "limited", "none", "unknown")
+CONNECTIVITY_CHECK_TIMEOUT_S = 25   # assumption: NetworkManager's own probe gives up well inside this
 MAX_BODY = 4096             # assumption
 MAX_PASSWORD = 128          # assumption
 LOG_MAX_BYTES = 1_048_576   # as update.log
@@ -444,6 +446,15 @@ def wired_status() -> dict | None:
     return found
 
 
+def connectivity(check: bool = False) -> str:
+    """NetworkManager's connectivity state, always one of CONNECTIVITY_STATES.
+    check=True makes it probe now instead of answering from its last probe."""
+    r = run_cmd(["nmcli", "networking", "connectivity"] + (["check"] if check else []),
+                **({"timeout": CONNECTIVITY_CHECK_TIMEOUT_S} if check else {}))
+    words = r.stdout.split() if r.returncode == 0 and r.stdout else []
+    return words[0] if words and words[0] in CONNECTIVITY_STATES else "unknown"
+
+
 def system_info() -> dict:
     nets = wifi_networks(rescan=False)
     active = next((n for n in nets if n["active"]), None)
@@ -451,7 +462,7 @@ def system_info() -> dict:
     network = "wifi" if active else "wired" if wired and wired["connected"] else "none"
     return {"battery": battery(),
             "wifi": {"ssid": active["ssid"], "signal": active["signal"]} if active else None,
-            "wired": wired, "network": network}
+            "wired": wired, "network": network, "connectivity": connectivity()}
 
 
 def _no_controls(v: str) -> bool:
@@ -581,6 +592,7 @@ class Session:
         self.token = token
         self.api_url = api_url.rstrip("/")
         self.exit = threading.Event()
+        self._wake = threading.Event()  # set: the check loop runs again at once
         self.cloud_ok = False          # the cloud answered once this session
         self.edge_ok = False           # the edge answered at the last check
         self.last_attempt_ms: int | None = None
@@ -692,7 +704,11 @@ class Session:
     def check_loop(self) -> None:
         while not self.exit.is_set():
             self.check_once()
-            self.exit.wait(CLOUD_CHECK_S)
+            self._wake.wait(CLOUD_CHECK_S)
+            self._wake.clear()
+
+    def wake_check(self) -> None:
+        self._wake.set()
 
 
 # ── Helper HTTP server ────────────────────────────────────────────────
@@ -877,6 +893,7 @@ class Handler(BaseHTTPRequestHandler):
             log(f"join Wi-Fi {ssid!r}: {code}")
             self.session.forget_system()
             if code == "ok":
+                self.session.wake_check()
                 self._json(200, {"ok": True})
             else:
                 self._json(422, {"error": code})
