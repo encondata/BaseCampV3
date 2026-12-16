@@ -42,11 +42,12 @@ def _rule(name, *, status="rfid_4_into_cage", match="asset", priority=10,
 
 
 async def _asset_scan(db, asset, *, status="rfid_4_into_cage",
-                      device="dock-1"):
+                      device="dock-1", initiative_id=None):
     s = ProcessedScan(scanned_value="V", scan_type="rfid", status=status,
                       scanned_at=datetime.now(UTC),
                       processed_at=datetime.now(UTC), device_id=device,
-                      match_type="asset", asset_id=asset.id)
+                      match_type="asset", asset_id=asset.id,
+                      initiative_id=initiative_id)
     db.add(s)
     await db.flush()
     return s
@@ -321,3 +322,60 @@ async def test_container_match_logs_the_container(db):
         "match_type": "container", "matched_on": "rfid_tag", "scan_type": "rfid",
         "scanned_value": "E280AAA", "id": str(c.id), "name": "Crate 9",
         "rfid_tag": "E280AAA"}}]
+
+
+async def _two_moves(db, *, named_status="planned", named_archived=False,
+                     on_named=True):
+    a = Asset(status="unknown")
+    named = Initiative(name="Named", initiative_type="move",
+                       status=named_status,
+                       archived_at=datetime.now(UTC) if named_archived else None)
+    live = Initiative(name="Live", initiative_type="move",
+                      status="in_progress", scheduled_start=datetime.now(UTC))
+    db.add_all([a, named, live])
+    await db.flush()
+    n_row = InitiativeAsset(initiative_id=named.id, asset_id=a.id,
+                            status="loaded_in_system") if on_named else None
+    l_row = InitiativeAsset(initiative_id=live.id, asset_id=a.id,
+                            status="loaded_in_system")
+    db.add_all([r for r in (n_row, l_row) if r is not None])
+    db.add(_rule("Roster", actions=(
+        ("set_initiative_asset_status", {"status": "rfid_4_into_cage"}),)))
+    await db.flush()
+    return a, named, n_row, l_row
+
+
+async def test_scan_naming_a_planned_move_updates_that_move(db):
+    a, p, p_row, l_row = await _two_moves(db)
+    scan = await _asset_scan(db, a, initiative_id=p.id)
+    assert await apply_rules(db, scan) == 1
+    assert p_row.status == "rfid_4_into_cage"
+    assert l_row.status == "loaded_in_system"
+
+
+async def test_scan_naming_a_move_the_asset_is_not_on_skips(db):
+    a, o, _, l_row = await _two_moves(db, on_named=False)
+    scan = await _asset_scan(db, a, initiative_id=o.id)
+    await apply_rules(db, scan)
+    ex = (await db.scalars(select(StatusRuleExecution))).one()
+    assert ex.actions_applied[1:] == [
+        {"action_type": "set_initiative_asset_status",
+         "applied": False, "reason": "asset_not_on_scan_move"}]
+    assert l_row.status == "loaded_in_system"
+
+
+async def test_scan_naming_no_move_still_guesses_in_progress(db):
+    a, _, n_row, l_row = await _two_moves(db)
+    scan = await _asset_scan(db, a)
+    assert await apply_rules(db, scan) == 1
+    assert l_row.status == "rfid_4_into_cage"
+    assert n_row.status == "loaded_in_system"
+
+
+async def test_named_move_ignores_archived_and_status(db):
+    a, o, o_row, l_row = await _two_moves(
+        db, named_status="on_hold", named_archived=True)
+    scan = await _asset_scan(db, a, initiative_id=o.id)
+    assert await apply_rules(db, scan) == 1
+    assert o_row.status == "rfid_4_into_cage"
+    assert l_row.status == "loaded_in_system"

@@ -19,6 +19,7 @@ type View = 'details' | 'raw';
  *  the engine's own code. */
 export const SKIP_REASONS = new Map([
   ['no_active_initiative', "The asset isn't on a move that's in progress"],
+  ['asset_not_on_scan_move', "The asset isn't on the move this scan was for"],
   ['no_scan_location', 'The scan had no site or location'],
   ['no_asset', "The scan didn't match an asset"],
   ['no_container', 'No container to act on'],

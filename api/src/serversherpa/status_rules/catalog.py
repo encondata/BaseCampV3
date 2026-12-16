@@ -174,9 +174,15 @@ async def _set_asset_status(db, ctx, params) -> ActionOutcome:
     return ActionOutcome(True)
 
 
+def _no_move_row(ctx) -> ActionOutcome:
+    """Why a move-side action has no roster row to act on."""
+    return ActionOutcome(False, "asset_not_on_scan_move"
+                         if ctx.scan_named_move else "no_active_initiative")
+
+
 async def _set_initiative_asset_status(db, ctx, params) -> ActionOutcome:
     if ctx.initiative_asset is None:
-        return ActionOutcome(False, "no_active_initiative")
+        return _no_move_row(ctx)
     ctx.initiative_asset.status = params["status"]
     _touch(ctx.initiative_asset)
     return ActionOutcome(True)
@@ -217,7 +223,7 @@ async def _set_asset_location_from_initiative(db, ctx, params) -> ActionOutcome:
     if ctx.asset is None:
         return ActionOutcome(False, "no_asset")
     if ctx.initiative_asset is None or ctx.initiative is None:
-        return ActionOutcome(False, "no_active_initiative")
+        return _no_move_row(ctx)
     side = params["side"]
     rack = getattr(ctx.initiative_asset, f"{side}_rack")
     ru = _ru_str(getattr(ctx.initiative_asset, f"{side}_ru"))
@@ -236,7 +242,7 @@ async def _set_asset_location_from_initiative(db, ctx, params) -> ActionOutcome:
 
 async def _set_initiative_asset_verified(db, ctx, params) -> ActionOutcome:
     if ctx.initiative_asset is None:
-        return ActionOutcome(False, "no_active_initiative")
+        return _no_move_row(ctx)
     setattr(ctx.initiative_asset, f"{params['side']}_verified",
             bool(params["value"]))
     _touch(ctx.initiative_asset)

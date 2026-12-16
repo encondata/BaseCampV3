@@ -480,6 +480,22 @@ it('opening a row lists every action by name, Applied or Skipped, and why in pla
   ]);
 });
 
+it('a scan for a move the asset is not on says so in plain words', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    id: 10, scanned_value: 'WRONGMOVE', match: MATCH,
+    actions_applied: [
+      { action_type: 'set_initiative_asset_status', applied: false, reason: 'asset_not_on_scan_move' },
+    ],
+  })]);
+
+  render(<Held />);
+  await openRow(user, 'WRONGMOVE');
+
+  expect(await screen.findByText("The asset isn't on the move this scan was for")).not.toBeNull();
+});
+
 it('opening a row shows what the scan matched and how, in its own table', async () => {
   const user = userEvent.setup();
   api.listStatusRules.mockResolvedValue(RULES);

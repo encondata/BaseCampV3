@@ -1,6 +1,7 @@
 """Evaluation context for one processed scan: the scan row plus the
 matched entity and the initiative it acts in: for an asset match the
-active-initiative pair (initiative_asset and initiative); for an off-move
+pair (initiative_asset and initiative) of the move the scan names, else
+the in-progress one; for an off-move
 sighting, of an asset, a container or a person, the move the station
 uploaded it for (initiative alone, None when it named none).
 For asset matches, container is the asset's containing container; for
@@ -25,6 +26,9 @@ class Context:
     person: Any = None
     initiative_asset: Any = None
     initiative: Any = None
+    # True when the move came from scan.initiative_id (the scan names its
+    # move): initiative_asset None then means the asset is not on it.
+    scan_named_move: bool = False
     rule_id: uuid.UUID | None = None
     rule_name: str | None = None
 
