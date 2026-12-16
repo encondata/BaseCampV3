@@ -14,7 +14,7 @@ from serversherpa.api.routes import (
     devices, devtools, health, initiatives, kiosk, kiosk_biometric, kiosk_push, kiosk_rolodex,
     labels, learn, learning, matching_rules, me,
     move_setup,
-    notes, notifications, plans, reports, router_agent, scans, search, sites, spec_lookup,
+    notes, notifications, plans, reports, router_agent, scan_reprocess, scans, search, sites, spec_lookup,
     blocked_addresses, stakeholders, status_provenance, status_rules, status_values, system,
     time as time_routes, time_bulk as time_bulk_routes, trucks, users, warehouse,
     wiki, workers,
@@ -168,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(cleanup.router)
     app.include_router(health.router)
     app.include_router(matching_rules.router)
+    app.include_router(scan_reprocess.router)
     app.include_router(audit.router)
     app.include_router(system.router)
     if with_learning:
