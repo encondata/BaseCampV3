@@ -1,8 +1,10 @@
 /** Executions tab — per-fire status-rule execution log. Read-only: a
  *  rule-filtered, paged history of every time the scan matcher evaluated
- *  a rule, whether its conditions matched, which actions fired (or were
- *  skipped, and why), and any error. Ordering and paging are server-driven —
- *  this tab renders whatever page `listStatusRuleExecutions` returns.
+ *  a rule, whether its conditions matched, how many actions fired, and any
+ *  error. A row's chevron opens it (ExecutionDetail): what the scan matched,
+ *  every action by name with Applied or Skipped and why, and the raw record.
+ *  Ordering and paging are server-driven — this tab renders whatever page
+ *  `listStatusRuleExecutions` returns.
  *
  *  The rule filter (the house ComboBox) is the page's to hold, since the page
  *  keeps it in the URL: `ruleId` is the rule listed ('' = every rule's) and
@@ -13,11 +15,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAuth } from '../../auth/AuthContext';
 import {
-  ApiError, listStatusRuleExecutions, listStatusRules,
-  type StatusRule, type StatusRuleExecution,
+  ApiError, getStatusRuleSchema, listStatusRuleExecutions, listStatusRules,
+  type RuleSchemaAction, type StatusRule, type StatusRuleExecution,
 } from '../../lib/api';
 import { ColHead, listGridStyle, listScale, titleFor, type ColumnDef } from '../../lib/listTools';
 import ComboBox, { type ComboOption } from '../ComboBox';
+import ExecutionDetail from './ExecutionDetail';
 import { fullDateTime } from '../../lib/format';
 import '../../styles/status-rules.css';
 
@@ -28,7 +31,7 @@ const PAGE = 100;
 // headers render as plain ColHead spans (no onToggleSort).
 // Fit: default columns + trailing ≤ LIST_FIT.page (1172px — .portal-page at a
 // 1512px window, nav expanded — ExecutionsTab sits directly in .portal-page,
-// under the tab bar, with no extra card).
+// under the tab bar, with no extra card). The trailing track is the chevron.
 const COLUMNS: ColumnDef[] = [
   { key: 'time', label: 'Time', width: '160px', default: true },
   { key: 'rule', label: 'Rule', width: '1.2fr', default: true, min: 140 },
@@ -37,6 +40,7 @@ const COLUMNS: ColumnDef[] = [
   { key: 'actions', label: 'Actions', width: '1fr', default: true },
   { key: 'duration', label: 'Duration', width: '90px', default: true },
 ];
+const TRAILING = ['30px'];
 
 const msgFor = (err: unknown): string =>
   (err instanceof ApiError ? `Request failed (${err.code}).` : "Couldn't load executions.");
@@ -53,22 +57,6 @@ function actionsSummary(applied: StatusRuleExecution['actions_applied']): string
   return skipped > 0 ? `${appliedCount} applied · skipped ${skipped}` : `${appliedCount} applied`;
 }
 
-/** Why an action was not applied, for the reasons that have words of their own; any other
- *  reason shows as the engine's code. */
-const REASON_LABELS = new Map([
-  ['notified_within_hour', 'Notified within the hour'],
-]);
-
-/** The actions cell's tooltip: what the scan matched and how, then what each action did, as
- *  the engine recorded them, with the reasons that have words of their own in those words. */
-function actionsTooltip(exec: StatusRuleExecution): string {
-  return JSON.stringify({
-    match: exec.match,
-    actions: exec.actions_applied.map((a) => (a.reason === undefined
-      ? a : { ...a, reason: REASON_LABELS.get(a.reason) ?? a.reason })),
-  }, null, 2);
-}
-
 export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
   onCount: (n: number | null) => void;
   /** The rule whose executions are listed; '' lists every rule's. */
@@ -82,6 +70,17 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
   const [done, setDone] = useState(true);
   const [error, setError] = useState('');
   const [loadingMore, setLoadingMore] = useState(false);
+  const [openId, setOpenId] = useState<number | null>(null);
+  // The schema's actions, for the names an opened row shows. Without them (still loading, or
+  // the request failed) an action reads as its key; the log itself never waits on them.
+  const [actions, setActions] = useState<RuleSchemaAction[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getStatusRuleSchema()
+      .then((schema) => { if (alive) setActions(schema.actions); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   // Bumped on every first-page load (a new rule included) / load-more so a
   // slow, superseded response can be detected and ignored (see ProcessLogs'
   // `alive` flag for the effect-cleanup equivalent of this guard).
@@ -117,7 +116,7 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
     ...(rules ?? []).map((r) => ({ value: r.id, label: r.name })),
   ], [rules]);
 
-  const grid = listGridStyle(COLUMNS, [], undefined, listGridScale);
+  const grid = listGridStyle(COLUMNS, TRAILING, undefined, listGridScale);
   const rowStyle = { gridTemplateColumns: grid.gridTemplateColumns, minWidth: grid.minWidth };
 
   const loadMore = async () => {
@@ -165,6 +164,7 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
         <div className="dir-list list-scroll">
           <div className="list-head" style={rowStyle}>
             {COLUMNS.map((c) => <ColHead key={c.key} col={c} />)}
+            <span className="col-head" aria-hidden="true" />
           </div>
 
           {rows.length === 0 && (
@@ -175,15 +175,17 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
 
           {rows.map((exec) => {
             const result = resultChip(exec);
-            const actionsTitle = actionsTooltip(exec);
+            const open = openId === exec.id;
             const time = fullDateTime(exec.executed_at);
             const scanValue = exec.scanned_value ?? '—';
             const scanStatus = exec.scan_status ?? '—';
             const actionsText = actionsSummary(exec.actions_applied);
             const duration = `${exec.duration_ms}ms`;
             return (
-              <div key={exec.id} className="dir-row" style={{ minWidth: rowStyle.minWidth }}>
-                <div className="row-main" style={{ ...rowStyle, cursor: 'default' }}>
+              <div key={exec.id} className={`dir-row ${open ? 'open' : ''}`}
+                   style={{ minWidth: rowStyle.minWidth }}>
+                <div className="row-main" style={rowStyle} aria-expanded={open}
+                     onClick={() => setOpenId(open ? null : exec.id)}>
                   <div className="cell mono cell-line" title={titleFor(time)}>{time}</div>
                   <div className="cell cell-line" title={titleFor(exec.rule_name)}>{exec.rule_name}</div>
                   <div className="cell">
@@ -197,14 +199,25 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
                   <div className="cell">
                     <span className={result.cls}>{result.label}</span>
                   </div>
-                  <div className="cell cell-line" title={actionsTitle}>
+                  <div className="cell cell-line" title={titleFor(actionsText)}>
                     {actionsText}
                   </div>
                   <div className="cell mono cell-line" title={titleFor(duration)}>{duration}</div>
+                  <div className="cell chevron-cell">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+                         strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+                  </div>
                 </div>
                 {exec.error != null && (
                   <div className="cell-sub" style={{ padding: '0 20px 10px' }}>{exec.error}</div>
                 )}
+                <div className="detail">
+                  <div className="detail-clip">
+                    <div className="detail-inner">
+                      {open && <ExecutionDetail exec={exec} actions={actions} />}
+                    </div>
+                  </div>
+                </div>
               </div>
             );
           })}

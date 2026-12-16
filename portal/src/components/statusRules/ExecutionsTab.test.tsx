@@ -7,8 +7,9 @@
  * that rule's executions from offset 0 — on a pick, and whenever the rule it
  * is given changes — "Load more" pagination (append + hide on a short page,
  * keeping the rule), the in-flight guard against a double-click on "Load
- * more", ignoring a stale (superseded) filter response, and the reasons an
- * action was not applied (a repeat reads "Notified within the hour").
+ * more", ignoring a stale (superseded) filter response, and an opened row:
+ * the Matched and Actions tables (each action by name, Applied or Skipped and
+ * why in plain words) and the Raw view of the whole stored execution.
  */
 
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -28,6 +29,7 @@ vi.mock('../../auth/AuthContext', () => ({
 const api = vi.hoisted(() => ({
   listStatusRules: vi.fn(),
   listStatusRuleExecutions: vi.fn(),
+  getStatusRuleSchema: vi.fn(),
 }));
 
 vi.mock('../../lib/api', async (importActual) => ({
@@ -71,6 +73,7 @@ function mkExec(overrides: Partial<StatusRuleExecution> = {}): StatusRuleExecuti
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.getStatusRuleSchema.mockResolvedValue(SCHEMA);
   Element.prototype.scrollIntoView = vi.fn();   // jsdom has none; ComboBox scrolls its active option
 });
 
@@ -413,60 +416,186 @@ it('ignores a stale filter response that resolves after a newer one', async () =
   expect(screen.getByText('NEWER')).not.toBeNull();
 });
 
-// ── why an action was not applied ───────────────────────────────────
+// ── an opened row: what the scan matched, what each action did, the raw record ──────────
 
-/** The tooltip on an actions cell (its summary text finds the cell). */
-const tooltip = (summary: string) => screen.getByText(summary).getAttribute('title') ?? '';
+const SCHEMA = {
+  trigger_statuses: [], match_types: [], operators: [], condition_fields: [], sites: [],
+  actions: [
+    { key: 'set_asset_status', label: 'Set asset status', params: [] },
+    { key: 'set_initiative_asset_status', label: 'Set move asset status', params: [] },
+    { key: 'set_asset_location_from_scan', label: 'Set asset location from the scan', params: [] },
+    { key: 'notify', label: 'Send a notification', params: [] },
+  ],
+};
 
-it('a repeat reads "Notified within the hour" in the actions tooltip, and other reasons stay as they are', async () => {
+const MATCH = {
+  match_type: 'asset', matched_on: 'rfid_tag', scan_type: 'rfid',
+  scanned_value: '000000000000000000100573', id: 'asset-7', name: 'test-server-07',
+  serial_number: 'SN-07', asset_id: '117754', rfid_tag: '000000000000000000100573',
+};
+
+const SKIPPED = mkExec({
+  id: 9, scanned_value: 'SKIPPY', match: MATCH,
+  actions_applied: [
+    { action_type: 'set_initiative_asset_status', applied: false, reason: 'no_active_initiative' },
+    { action_type: 'set_asset_location_from_scan', applied: false, reason: 'no_scan_location' },
+    { action_type: 'set_asset_status', applied: true },
+  ],
+});
+
+/** Open a row by clicking its scanned value. */
+async function openRow(user: User, value: string) {
+  await user.click(await screen.findByText(value));
+}
+
+const table = (name: string) => screen.getByRole('table', { name });
+const bodyRows = (name: string) =>
+  Array.from(table(name).querySelectorAll('tbody tr')).map((tr) =>
+    Array.from(tr.querySelectorAll('td')).map((td) => td.textContent));
+
+it('a closed row shows no detail, and the actions cell carries no JSON tooltip', async () => {
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([SKIPPED]);
+
+  render(<Held />);
+  await screen.findByText('SKIPPY');
+
+  expect(screen.queryByRole('table', { name: 'Actions' })).toBeNull();
+  expect(screen.getByText('1 applied · skipped 2').getAttribute('title')).toBe('1 applied · skipped 2');
+});
+
+it('opening a row lists every action by name, Applied or Skipped, and why in plain words', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([SKIPPED]);
+
+  render(<Held />);
+  await openRow(user, 'SKIPPY');
+
+  expect(await screen.findByRole('table', { name: 'Actions' })).not.toBeNull();
+  expect(bodyRows('Actions')).toEqual([
+    ['1', 'Set move asset status', 'Skipped', "The asset isn't on a move that's in progress"],
+    ['2', 'Set asset location from the scan', 'Skipped', 'The scan had no site or location'],
+    ['3', 'Set asset status', 'Applied', '—'],
+  ]);
+});
+
+it('opening a row shows what the scan matched and how, in its own table', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([SKIPPED]);
+
+  render(<Held />);
+  await openRow(user, 'SKIPPY');
+
+  expect(bodyRows('Matched')).toEqual([
+    ['Asset', 'RFID tag', 'test-server-07', 'SN-07', '117754', '000000000000000000100573'],
+  ]);
+});
+
+it('an execution logged before matches were recorded says so instead of a Matched table', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({ scanned_value: 'OLDIE', match: null })]);
+
+  render(<Held />);
+  await openRow(user, 'OLDIE');
+
+  expect(await screen.findByText('Not recorded for this execution.')).not.toBeNull();
+  expect(screen.queryByRole('table', { name: 'Matched' })).toBeNull();
+});
+
+it('a run whose conditions were not met says no actions ran', async () => {
+  const user = userEvent.setup();
   api.listStatusRules.mockResolvedValue(RULES);
   api.listStatusRuleExecutions.mockResolvedValue([
-    mkExec({
-      id: 4, scanned_value: 'REPEAT',
-      actions_applied: [
-        { action_type: 'notify', applied: false, reason: 'notified_within_hour' },
-        { action_type: 'set_asset_status', applied: false, reason: 'no_asset' },
-        { action_type: 'set_asset_status', applied: true },
-      ],
-    }),
+    mkExec({ scanned_value: 'NOPE', conditions_met: false, actions_applied: [] }),
   ]);
 
   render(<Held />);
-  await screen.findByText('REPEAT');
+  await openRow(user, 'NOPE');
 
-  const title = tooltip('1 applied · skipped 2');
-  expect(JSON.parse(title).actions).toEqual([
-    { action_type: 'notify', applied: false, reason: 'Notified within the hour' },
-    { action_type: 'set_asset_status', applied: false, reason: 'no_asset' },
-    { action_type: 'set_asset_status', applied: true },
+  expect(await screen.findByText("The rule's conditions weren't met, so no actions ran.")).not.toBeNull();
+});
+
+it('a reason or action with no words of its own reads as the engine wrote it', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    scanned_value: 'ODD',
+    actions_applied: [{ action_type: 'brand_new_action', applied: false, reason: 'brand_new_reason' }],
+  })]);
+
+  render(<Held />);
+  await openRow(user, 'ODD');
+
+  expect(await screen.findByRole('table', { name: 'Actions' })).not.toBeNull();
+  expect(bodyRows('Actions')).toEqual([['1', 'brand_new_action', 'Skipped', 'brand_new_reason']]);
+});
+
+it('without the schema, actions read as their keys and the log still loads', async () => {
+  const user = userEvent.setup();
+  api.getStatusRuleSchema.mockRejectedValue(new Error('down'));
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([SKIPPED]);
+
+  render(<Held />);
+  await openRow(user, 'SKIPPY');
+
+  expect(bodyRows('Actions').map((r) => r[1])).toEqual([
+    'set_initiative_asset_status', 'set_asset_location_from_scan', 'set_asset_status',
   ]);
-  expect(title).not.toContain('notified_within_hour');
 });
 
-it('an action with no reason shows in the tooltip exactly as it came', async () => {
+it('a repeat notification reads "Notified within the hour"', async () => {
+  const user = userEvent.setup();
   api.listStatusRules.mockResolvedValue(RULES);
-  const actions = [{ action_type: 'set_asset_status', applied: true }];
-  api.listStatusRuleExecutions.mockResolvedValue([mkExec({ scanned_value: 'PLAIN', actions_applied: actions })]);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    scanned_value: 'REPEAT',
+    actions_applied: [{ action_type: 'notify', applied: false, reason: 'notified_within_hour' }],
+  })]);
 
   render(<Held />);
-  await screen.findByText('PLAIN');
+  await openRow(user, 'REPEAT');
 
-  expect(tooltip('1 applied')).toBe(JSON.stringify({ match: null, actions }, null, 2));
+  expect(await screen.findByRole('table', { name: 'Actions' })).not.toBeNull();
+  expect(bodyRows('Actions')).toEqual([['1', 'Send a notification', 'Skipped', 'Notified within the hour']]);
 });
 
-it('the actions tooltip leads with what the scan matched and how', async () => {
+it('Raw shows the whole execution as the engine stored it, codes and all, with Copy', async () => {
+  const user = userEvent.setup();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   api.listStatusRules.mockResolvedValue(RULES);
-  const match = {
-    match_type: 'asset', matched_on: 'rfid_tag', scan_type: 'rfid',
-    scanned_value: '000000000000000000100222', id: 'asset-1', name: 'lvn-c1n07',
-    serial_number: 'FJ67144', asset_id: '100222', rfid_tag: '000000000000000000100222',
-  };
-  api.listStatusRuleExecutions.mockResolvedValue([mkExec({ scanned_value: 'TAGGED', match })]);
+  api.listStatusRuleExecutions.mockResolvedValue([SKIPPED]);
 
   render(<Held />);
-  await screen.findByText('TAGGED');
+  await openRow(user, 'SKIPPY');
+  await user.click(await screen.findByRole('tab', { name: 'Raw' }));
 
-  const parsed = JSON.parse(tooltip('1 applied'));
-  expect(Object.keys(parsed)).toEqual(['match', 'actions']);
-  expect(parsed.match).toEqual(match);
+  const pre = screen.getByLabelText('Execution as JSON');
+  expect(JSON.parse(pre.textContent ?? '')).toEqual(SKIPPED);
+  expect(screen.queryByRole('table', { name: 'Actions' })).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: 'Copy' }));
+  expect(writeText).toHaveBeenCalledWith(JSON.stringify(SKIPPED, null, 2));
+  expect(await screen.findByRole('button', { name: 'Copied' })).not.toBeNull();
+});
+
+it('clicking an open row closes it, and opening another closes the first', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([SKIPPED, mkExec({ id: 10, scanned_value: 'OTHER' })]);
+
+  render(<Held />);
+  await openRow(user, 'SKIPPY');
+  const first = screen.getByText('SKIPPY').closest('.dir-row') as HTMLElement;
+  expect(first.classList.contains('open')).toBe(true);
+
+  await openRow(user, 'OTHER');
+  expect(first.classList.contains('open')).toBe(false);
+  expect((screen.getByText('OTHER').closest('.dir-row') as HTMLElement).classList.contains('open')).toBe(true);
+
+  await openRow(user, 'OTHER');
+  expect(screen.queryByRole('table', { name: 'Actions' })).toBeNull();
 });
