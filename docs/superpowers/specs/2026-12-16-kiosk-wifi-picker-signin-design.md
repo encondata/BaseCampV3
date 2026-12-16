@@ -41,6 +41,18 @@ sign in or accept terms after you join).
 - **Jimmy picked approach A:** the sign-in page opens in a separate window over
   the kiosk, with a close button in its title bar. It closes on its own once the
   network lets traffic through, and the kiosk carries on.
+- **Jimmy picked lock level A for the sign-in window:** the same level as the
+  kiosk today, a barrier and not a vault. The kiosk's PIN is the same on every
+  laptop, and its own Chrome doesn't block developer tools.
+  - While it's open, the sign-in window is an ordinary browser window. A
+    determined person could use it to get out: a new browser window, the
+    browser's settings, or a download's folder.
+  - If Ubuntu won't put it in front of the full-screen kiosk, the kiosk window
+    may close behind it, and the desktop's dock and top bar are clickable until
+    it closes.
+  - Lock level B was turned down as several times the work: the kiosk would have
+    watched the window to close extra windows and block settings pages,
+    developer tools and downloads, with a full-screen cover over the desktop.
 - **My call, stated to Jimmy, not objected to:** the sign-in also goes into the
   kiosk app's existing Network dialog, because hotel-style networks often ask
   again after a day while the kiosk is already running.
@@ -67,6 +79,10 @@ sign in or accept terms after you join).
      button.
    - The startup screen's status line also says so:
      `Network: Wi-Fi: <name> (sign-in needed)`.
+   - While a sign-in is needed, the startup screen also shows an
+     **Open sign-in page** button next to **Choose Wi-Fi network**. A laptop
+     that boots on a saved network that needs a sign-in then has a control
+     right there.
 3. **Sign-in window:**
    - **Open sign-in page** opens a separate browser window over the kiosk,
      showing the network's sign-in page.
@@ -89,12 +105,21 @@ sign in or accept terms after you join).
 - Forgetting a saved network, or choosing between saved ones.
 - Proxy settings, and wired networks that need a sign-in through 802.1X.
 - Windows and macOS laptops, and the Android and iOS apps.
+- **Locking the sign-in window down** (lock level A, above). Not included:
+  - closing extra windows or tabs it opens;
+  - blocking its settings pages, developer tools or downloads;
+  - Chrome policies;
+  - a cover over the desktop behind it.
+- **Switching off Ubuntu's own "Hotspot Login" window.** It may still pop up
+  when the network asks for a sign-in. It's one more way to sign in, and the
+  kiosk carries on either way.
 
 ## Anti-goals
 
-- **No new way out.** Nothing new may give a way to the desktop or a general
-  browser without the PIN, beyond what the network's own sign-in page links to.
-  While the window is open, that is the accepted cost of approach A.
+- **No new way out while no sign-in window is open.** The Wi-Fi dialog itself
+  gives no way to the desktop or a browser. While the sign-in window is open,
+  that browser window is the accepted cost of lock level A, and so is the
+  desktop behind it if the stacking fallback is used.
 - **The kiosk never sits behind a window with no visible way to close it.**
 - **The Wi-Fi password** is never logged, echoed back, or sent anywhere but
   `nmcli`'s stdin, as today.
@@ -150,9 +175,16 @@ sign in or accept terms after you join).
     which reports `full`, `portal`, `limited`, `none` or `unknown`. Ubuntu
     Desktop ships NetworkManager's connectivity check switched on.
   - `portal` means a sign-in is needed.
-  - When the state is `limited`, or `unknown` while the laptop is connected and
-    the cloud hasn't answered, still offer **Open sign-in page**, as a plain
-    button without the notice. Some sign-in pages fool the check.
+  - **On the startup screen:** when the state is `limited`, or `unknown` while
+    the laptop is connected and the cloud hasn't answered, still offer
+    **Open sign-in page**, as a plain button without the notice. Some sign-in
+    pages fool the check.
+  - **In the kiosk app:**
+    - the Network dialog shows the notice on `portal` and the plain button on
+      `limited`;
+    - `unknown` offers nothing there;
+    - no new background cloud check is added (the helper stops checking the
+      cloud once it has answered).
 - **New helper data:**
   - `GET /v1/system` adds `"connectivity": "full" | "portal" | "limited" | "none" | "unknown"`
     and `"signin_open": bool`.
@@ -184,7 +216,9 @@ sign in or accept terms after you join).
 - **Window stacking:** how to make sure the sign-in window shows above the
   full-screen kiosk window under GNOME (mutter), verified on a real laptop.
   - If mutter keeps it behind, the fallback is that the watcher closes the kiosk
-    Chrome while the sign-in window is open and reopens it afterwards.
+    Chrome while the sign-in window is open and reopens it afterwards. Jimmy
+    accepted that the desktop can be reached behind the window then (lock level
+    A).
   - Either way, the startup screen or the kiosk must come back once the window
     closes.
 - **How often to check while the window is open,** marked `# assumption` like
@@ -198,10 +232,14 @@ sign in or accept terms after you join).
 
 - The **Choose Wi-Fi network** button is always on the startup screen, not only
   with no network, so a laptop on the wrong network can change it.
+- While a sign-in is needed, the startup screen shows **Open sign-in page** next
+  to that button.
 - The sign-in window has no time limit of its own. It closes when the network
   lets traffic through, when the person closes it, or on a PIN exit.
 - The sign-in is offered in both places: the startup screen and the kiosk app's
-  Network dialog.
+  Network dialog. The dialog shows the notice on `portal` and the plain button
+  on `limited`.
+- Ubuntu's own "Hotspot Login" window is left alone.
 
 ## Testing
 
