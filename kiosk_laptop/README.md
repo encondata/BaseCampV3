@@ -306,6 +306,10 @@ the kiosk opens in a Chrome app window there.
 - At sign-in a **Connecting to ServerSherpa…** screen shows until the cloud
   answers. It tries every 15 seconds and never gives up, and it shows the time
   of the last try and the network (Wi-Fi name, wired, or no network).
+  A **Choose Wi-Fi network** button on that screen lists the Wi-Fi networks
+  and joins one. When the network has a sign-in page, an **Open sign-in page**
+  button opens it in its own window. The kiosk window closes while that window
+  is open and comes back once you're signed in or you close it.
 - Then Chrome opens the kiosk full screen (`--kiosk`): no address bar, no
   tabs, and F11 does nothing. If Chrome closes (Alt+F4, a crash), it opens
   again within a few seconds.
@@ -319,7 +323,9 @@ the kiosk opens in a Chrome app window there.
 - **Start Kiosk** on the desktop, signing in again, or a reboot brings the
   kiosk back.
 - The kiosk's top bar shows the battery and the Wi-Fi network. Tap the
-  network to see the wired connection or join a Wi-Fi network.
+  network to see the wired connection or join a Wi-Fi network. When the
+  network asks you to sign in, the network button says so and the Network
+  dialog offers **Open sign-in page**.
 
 How it works:
 - `kiosk_session.py` is installed next to `launch.sh`, and `launch.sh` runs
@@ -331,6 +337,11 @@ How it works:
 - The kiosk Chrome has its own profile: `~/.local/share/serversherpa-kiosk/chrome`,
   or `~/snap/chromium/common/serversherpa-kiosk` for snap Chromium. The first
   time, sign in to the kiosk again and pick the label printer once.
+- For a network with a sign-in page, the helper opens a separate Chrome window
+  on a throw-away profile: `~/.local/share/serversherpa-kiosk/chrome-signin`,
+  or `~/snap/chromium/common/serversherpa-kiosk-signin` for snap Chromium. It
+  closes the kiosk window until that window closes, and closes the window
+  itself once NetworkManager reports full connectivity.
 - The shortcut values from before the lock are saved in
   `~/.local/state/serversherpa-kiosk/desktop-lock.json`. The session's log is
   `session.log`, next to it.

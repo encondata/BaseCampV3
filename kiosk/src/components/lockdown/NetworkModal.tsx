@@ -5,11 +5,15 @@
  *  An empty one uses a network the laptop already knows.
  *  The list is read again WIFI_LIST_MS after the last read settles (a slow
  *  rescan never overlaps the next), never during a join, and not while the
- *  page is hidden (it reads at once when the page is back). */
+ *  page is hidden (it reads at once when the page is back).
+ *  The sign-in notice names the network the tray shows (signinSsid), as the
+ *  startup screen does, so it is right before the list has loaded. */
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 
-import { getWifiNetworks, HelperError, joinWifi, type WifiNetwork, type Wired } from '../../lib/hostHelper';
+import {
+  getWifiNetworks, HelperError, joinWifi, openSignin, type Connectivity, type WifiNetwork, type Wired,
+} from '../../lib/hostHelper';
 import { ChoiceCard } from '../printers/ChoiceCard';
 
 export const WIFI_LIST_MS = 15_000;   // assumption
@@ -38,15 +42,21 @@ function joinErrorText(code: string, ssid: string): string {
   }
 }
 
-export default function NetworkModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+export default function NetworkModal({ onClose, onChanged, connectivity, signinSsid }: {
+  onClose: () => void; onChanged: () => void; connectivity?: Connectivity;
+  /** The connected Wi-Fi network's name (system.wifi), when the laptop is on Wi-Fi. */
+  signinSsid?: string;
+}) {
   const [networks, setNetworks] = useState<WifiNetwork[] | null>(null);
   const [wired, setWired] = useState<Wired | null>(null);
   const [listFailed, setListFailed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [signinBusy, setSigninBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [signinMsg, setSigninMsg] = useState(false);   // the error or note shown is the sign-in request's
   const live = useRef(true);
   const loading = useRef(false);
   const again = useRef(false);       // a read was asked for while one ran: one more after it
@@ -106,23 +116,56 @@ export default function NetworkModal({ onClose, onChanged }: { onClose: () => vo
     return () => document.removeEventListener('keydown', onKey);
   }, [busy, onClose]);
 
+  // The sign-in's message goes with its button once the network no longer needs a sign-in.
+  const offersSignin = connectivity === 'portal' || connectivity === 'limited';
+  useEffect(() => {
+    if (offersSignin || !signinMsg) return;
+    setSigninMsg(false);
+    setError(null);
+    setNote(null);
+  }, [offersSignin, signinMsg]);
+
   const pick = networks?.find((n) => n.ssid === selected) ?? null;
 
   const choose = (ssid: string) => {
+    if (ssid === selected) return;   // the picked one again: keep what was typed
     setSelected(ssid);
     setPassword('');
     setError(null);
     setNote(null);
+    setSigninMsg(false);
+  };
+
+  const signin = () => {
+    if (busy || signinBusy) return;
+    setSigninBusy(true);
+    setError(null);
+    setNote(null);
+    openSignin().then(
+      () => {
+        if (!live.current) return;
+        setSigninBusy(false);
+        setSigninMsg(true);
+        setNote("Opening the sign-in page. The kiosk comes back once you're signed in or you close that window.");
+      },
+      () => {
+        if (!live.current) return;
+        setSigninBusy(false);
+        setSigninMsg(true);
+        setError("Couldn't open the sign-in page. Try again.");
+      },
+    );
   };
 
   const join = (e: FormEvent) => {
     e.preventDefault();
-    if (!pick || pick.active || busy) return;
+    if (!pick || pick.active || busy || signinBusy) return;
     const ssid = pick.ssid;
     joining.current = true;
     setBusy(true);
     setError(null);
     setNote(null);
+    setSigninMsg(false);
     joinWifi(ssid, pick.secure ? password : '').then(
       () => {
         joining.current = false;
@@ -187,11 +230,21 @@ export default function NetworkModal({ onClose, onChanged }: { onClose: () => vo
                        onChange={(e) => setPassword(e.target.value)} />
               </div>
             )}
+            {connectivity === 'portal' && (
+              <p className="page-hint">{signinSsid || 'This network'} needs you to sign in.</p>
+            )}
+            {offersSignin && (
+              <div>
+                <button type="button" className="mini-btn" disabled={busy || signinBusy} onClick={signin}>
+                  Open sign-in page
+                </button>
+              </div>
+            )}
             {error && <p className="form-error" role="alert">{error}</p>}
             {note && <p className="form-notice" role="status">{note}</p>}
           </div>
           <button type="button" className="mini-btn" disabled={busy} onClick={onClose}>Close</button>
-          <button type="submit" className="btn-solid" disabled={!pick || pick.active || busy}>
+          <button type="submit" className="btn-solid" disabled={!pick || pick.active || busy || signinBusy}>
             {busy ? 'Joining…' : 'Join'}
           </button>
         </div>

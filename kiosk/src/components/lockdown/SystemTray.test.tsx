@@ -8,6 +8,7 @@ const helper = vi.hoisted(() => ({
   getHostSystem: vi.fn(),
   getWifiNetworks: vi.fn(),
   joinWifi: vi.fn(),
+  openSignin: vi.fn(),
 }));
 vi.mock('../../lib/hostHelper', async (orig) => ({
   ...(await orig<typeof import('../../lib/hostHelper')>()),
@@ -15,6 +16,7 @@ vi.mock('../../lib/hostHelper', async (orig) => ({
   getHostSystem: helper.getHostSystem,
   getWifiNetworks: helper.getWifiNetworks,
   joinWifi: helper.joinWifi,
+  openSignin: helper.openSignin,
 }));
 
 import { HelperError } from '../../lib/hostHelper';
@@ -40,6 +42,7 @@ beforeEach(() => {
   helper.getHostSystem.mockReset().mockResolvedValue(SYSTEM);
   helper.getWifiNetworks.mockReset().mockResolvedValue(NETWORKS);
   helper.joinWifi.mockReset();
+  helper.openSignin.mockReset();
   document.body.innerHTML = '<div class="portal-shell kiosk-shell"></div>';
 });
 afterEach(() => { cleanup(); });
@@ -103,4 +106,36 @@ it('renders nothing off a Linux laptop', () => {
 
 it('signal bars', () => {
   expect([0, 1, 33, 34, 66, 67, 100].map(signalBars)).toEqual([0, 1, 1, 2, 2, 3, 3]);
+});
+
+it('marks the network button when a sign-in is needed', async () => {
+  helper.getHostSystem.mockResolvedValue({ ...SYSTEM, wifi: { ssid: 'Lobby', signal: 60 }, connectivity: 'portal' });
+  renderTray();
+  const btn = await screen.findByRole('button', { name: 'Network: Lobby (sign-in needed)' });
+  expect(btn.getAttribute('title')!.endsWith(' (sign-in needed)')).toBe(true);
+});
+
+it('no mark without connectivity', async () => {
+  helper.getHostSystem.mockResolvedValue({ ...SYSTEM, wifi: { ssid: 'Lobby', signal: 60 } });
+  renderTray();
+  expect(await screen.findByRole('button', { name: 'Network: Lobby' })).toBeTruthy();
+});
+
+it('keeps the sign-in mark whole: only the network name is cut short', async () => {
+  helper.getHostSystem.mockResolvedValue({ ...SYSTEM, wifi: { ssid: 'Lobby', signal: 60 }, connectivity: 'portal' });
+  renderTray();
+  const btn = await screen.findByRole('button', { name: 'Network: Lobby (sign-in needed)' });
+  const mark = btn.querySelector('.kiosk-sys-mark');
+  expect(mark?.textContent).toBe(' (sign-in needed)');
+  const name = Array.from(btn.querySelectorAll(':scope > span')).filter((el) => el !== mark);
+  expect(name.map((el) => el.textContent)).toEqual(['Lobby']);
+});
+
+it('passes the sign-in need on to the Network dialog', async () => {
+  helper.getHostSystem.mockResolvedValue({ ...SYSTEM, wifi: { ssid: 'Lobby', signal: 60 }, connectivity: 'portal' });
+  renderTray();
+  await userEvent.click(await screen.findByRole('button', { name: 'Network: Lobby (sign-in needed)' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Network' });
+  expect(within(dialog).getByRole('button', { name: 'Open sign-in page' })).toBeTruthy();
+  expect(within(dialog).getByText('Lobby needs you to sign in.')).toBeTruthy();   // the tray's name, not the list's
 });

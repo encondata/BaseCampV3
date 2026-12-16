@@ -37,11 +37,15 @@ export function lockdownAvailable(): boolean {
 }
 
 export interface Wired { connected: boolean; device: string }
+export type Connectivity = 'full' | 'portal' | 'limited' | 'none' | 'unknown';
 export interface HostSystem {
   battery: { percent: number; charging: boolean } | null;
   wifi: { ssid: string; signal: number } | null;
   wired: Wired | null;
   network: 'wifi' | 'wired' | 'none';
+  /** Optional: an older helper sends neither of these two. */
+  connectivity?: Connectivity;
+  signin_open?: boolean;
 }
 export interface WifiNetwork { ssid: string; signal: number; secure: boolean; active: boolean }
 
@@ -82,4 +86,5 @@ export const getHostSystem = () => call<HostSystem>('/v1/system');
 export const getWifiNetworks = () => call<{ networks: WifiNetwork[]; wired: Wired | null }>('/v1/wifi', {}, 25_000);
 export const joinWifi = (ssid: string, password: string) =>
   call<{ ok: true }>('/v1/wifi/join', { method: 'POST', body: { ssid, password } }, 65_000);
+export const openSignin = () => call<{ ok: true }>('/v1/wifi/signin', { method: 'POST', body: {} }, 15_000);
 export const exitKiosk = (pin: string) => call<{ ok: true }>('/v1/exit', { method: 'POST', body: { pin } });

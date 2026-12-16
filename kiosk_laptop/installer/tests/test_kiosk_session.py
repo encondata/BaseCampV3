@@ -4,13 +4,17 @@ goes through run_cmd, which these tests replace."""
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 SESSION_PY = Path(__file__).resolve().parents[1] / "kiosk_session.py"
+SIGNIN_THREAD_STOP_S = 10.0
 
 
 def load(name="kiosk_session_under_test"):
@@ -20,8 +24,21 @@ def load(name="kiosk_session_under_test"):
     return mod
 
 
+def signin_threads() -> list:
+    """The sign-in window's threads still running: its watcher ("signin"),
+    its probe ("signin-probe") and the check after a window closed by hand
+    ("signin-recheck")."""
+    return [t for t in threading.enumerate() if t.name.startswith("signin")]
+
+
 @pytest.fixture
 def ks(tmp_path, monkeypatch):
+    """The module, loaded fresh, with HOME and the state folder in tmp_path.
+    It asks for monkeypatch, so its teardown runs first: every Session the
+    test made is stopped and its sign-in threads have ended while the test's
+    fakes (close_chrome, connectivity, …) and HOME are still in place. A
+    failed assertion half-way through a sign-in test can't leave a thread
+    that later probes the real network or clears the real HOME's profile."""
     (tmp_path / "home").mkdir()
     (tmp_path / "kiosk").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -30,7 +47,21 @@ def ks(tmp_path, monkeypatch):
     mod = load()
     # Never the real edge: by default its /config.js says the lockdown is there.
     mod.fetch_text = lambda url, timeout=5: CAPABLE_JS
-    return mod
+    sessions = []
+    made = mod.Session.__init__
+
+    def tracked(self, *args, **kwargs):
+        made(self, *args, **kwargs)
+        sessions.append(self)
+    mod.Session.__init__ = tracked
+    yield mod
+    for s in sessions:
+        s.stop()
+    end = time.monotonic() + SIGNIN_THREAD_STOP_S
+    for t in signin_threads():
+        t.join(max(0.0, end - time.monotonic()))
+    left = [t.name for t in signin_threads()]
+    assert not left, f"sign-in threads still running after the test: {left}"
 
 
 CAPABLE_JS = ('window.__KIOSK_CONFIG__ = { apiUrl: window.location.origin, portalUrl: "https://p.test", '
@@ -54,9 +85,11 @@ class Tools:
         self.down = False          # gsettings itself failing (D-Bus not ready, timeout)
         self.nmcli = nmcli or (lambda cmd, stdin: done(cmd, 1))
         self.calls = []
+        self.timeouts = []         # each call's timeout, in step with calls
 
     def __call__(self, cmd, *, stdin=None, timeout=10):
         self.calls.append((list(cmd), stdin))
+        self.timeouts.append(timeout)
         if cmd[0] == "gsettings":
             verb, schema, key = cmd[1], cmd[2], cmd[3]
             if self.down:
@@ -418,7 +451,8 @@ def test_wired_status_and_system_info(ks, monkeypatch, tmp_path):
     monkeypatch.setattr(ks, "POWER_SUPPLY", tmp_path / "none")
     assert ks.wired_status() == {"connected": True, "device": "enp0s31f6"}
     assert ks.system_info() == {"battery": None, "wifi": {"ssid": "CSG-Ops", "signal": 72},
-                                "wired": {"connected": True, "device": "enp0s31f6"}, "network": "wifi"}
+                                "wired": {"connected": True, "device": "enp0s31f6"}, "network": "wifi",
+                                "connectivity": "unknown"}
     monkeypatch.setattr(ks, "run_cmd", Tools(nmcli=lambda c, s: done(c, 1)))
     assert ks.system_info()["network"] == "none"
 
@@ -479,7 +513,6 @@ def test_ensure_start_icon_writes_marks_executable_and_trusted(ks, monkeypatch, 
 # ── Task 3: helper server, waiting page, cloud check, watcher ─────────
 import http.client
 import socket
-import threading
 
 KIOSK = "http://localhost:8090"
 TOKEN = "t" * 43
@@ -533,7 +566,7 @@ def test_v1_needs_the_token_and_a_known_origin(helper):
     assert call(port, "GET", "/v1/system", origin="http://evil.test", token=TOKEN)[0] == 403
     assert call(port, "GET", "/v1/system", origin="http://10.10.48.57:8090", token=TOKEN)[0] == 403
     status, hdrs, raw = call(port, "GET", "/v1/system", origin=KIOSK, token=TOKEN)
-    assert status == 200 and json.loads(raw) == SYS
+    assert status == 200 and json.loads(raw) == {**SYS, "signin_open": False}
     assert hdrs["access-control-allow-origin"] == KIOSK
     status, hdrs, _ = call(port, "GET", "/v1/system", origin=f"http://127.0.0.1:{port}", token=TOKEN)
     assert status == 200 and "access-control-allow-origin" not in hdrs   # same origin: no CORS
@@ -560,11 +593,68 @@ def test_waiting_page(helper):
     assert call(port, "GET", "/waiting", origin="http://evil.test")[0] == 403
 
 
+def test_waiting_page_has_the_wifi_dialog_and_signin_button(helper):
+    _, port = helper
+    page = call(port, "GET", "/waiting")[2].decode()
+    for want in ('id="wifi-open"', "Choose Wi-Fi network", 'id="wifi-scrim"', 'id="signin-open"',
+                 "Open sign-in page", "/v1/wifi/join", "/v1/wifi/signin", 'maxlength="128"',
+                 "Pick a Wi-Fi network to join.", "/* pure:start */", "/* pure:end */"):
+        assert want in page
+    assert "innerHTML" not in page and "insertAdjacentHTML" not in page and "outerHTML" not in page
+
+
+NODE_CHECKS = r"""
+const eq = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a) + ' !== ' + JSON.stringify(b)); };
+const W = (c) => ({ network: 'wifi', wifi: { ssid: 'Lobby', signal: 50 }, connectivity: c });
+eq(networkText(W('portal')), 'Wi-Fi: Lobby (sign-in needed)');
+eq(networkText(W('full')), 'Wi-Fi: Lobby');
+eq(networkText({ network: 'wired', connectivity: 'portal' }), 'Wired network (sign-in needed)');
+eq(networkText({ network: 'none', connectivity: 'portal' }), 'No network');
+eq(networkText(null), 'No network');
+eq(signinState({ cloud: false, system: W('portal') }), 'notice');
+eq(signinState({ cloud: true, system: W('limited') }), 'button');
+eq(signinState({ cloud: false, system: W('unknown') }), 'button');
+eq(signinState({ cloud: true, system: W('unknown') }), null);
+eq(signinState({ cloud: false, system: { network: 'none', connectivity: 'unknown' } }), null);
+eq(signinState({ cloud: false, system: W('full') }), null);
+eq(signinState({ cloud: false, system: { network: 'wifi', wifi: { ssid: 'Lobby', signal: 50 } } }), null);
+eq(signinState(null), null);
+eq(signinNotice(W('portal')), 'Lobby needs you to sign in.');
+eq(signinNotice({ network: 'wired', connectivity: 'portal' }), 'This network needs you to sign in.');
+eq(describe({ ssid: 'A', signal: 72, secure: true, active: true }), '72% signal · Secured · Connected');
+eq(describe({ ssid: 'B', signal: 5, secure: false, active: false }), '5% signal · Open');
+eq(wiredText(null), 'No wired adapter');
+eq(wiredText({ connected: true, device: 'enp1' }), 'Connected (enp1)');
+eq(wiredText({ connected: false, device: 'enp1' }), 'Not connected (enp1)');
+eq(joinErrorText('wrong_password', 'Lobby'), "Couldn't join Lobby. Check the password and try again.");
+eq(joinErrorText('password_required', 'Lobby'), 'Lobby needs a password.');
+eq(joinErrorText('not_found', 'Lobby'), 'Lobby is out of range.');
+eq(joinErrorText('unreachable', 'Lobby'), "Couldn't reach the kiosk helper on this laptop. Try again.");
+eq(joinErrorText('failed', 'Lobby'), "Couldn't join Lobby.");
+eq(mayForward({ ready: true }, false, false), true);
+eq(mayForward({ ready: true }, true, false), false);
+eq(mayForward({ ready: true }, false, true), false);
+eq(mayForward({ ready: false }, false, false), false);
+"""
+
+
+def test_waiting_page_helpers(ks, tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node isn't installed")
+    page = ks.WAITING_HTML
+    block = page[page.index("/* pure:start */"):page.index("/* pure:end */")]
+    script = tmp_path / "check.js"
+    script.write_text(block + "\n" + NODE_CHECKS, encoding="utf-8")
+    r = subprocess.run([node, str(script)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+
+
 def test_state_is_ready_once_cloud_and_edge_answer(helper, ks, monkeypatch):
     session, port = helper
     monkeypatch.setattr(ks, "url_answers", lambda url, timeout=5: True)
     out = json.loads(call(port, "GET", "/v1/state", token=TOKEN)[2])
-    assert out == {"ready": False, "cloud": False, "last_attempt": None, "system": SYS}
+    assert out == {"ready": False, "cloud": False, "last_attempt": None, "system": {**SYS, "signin_open": False}}
     session.cloud_ok = session.edge_ok = True
     session.last_attempt_ms = 1762851900000
     out = json.loads(call(port, "GET", "/v1/state", token=TOKEN)[2])
@@ -616,8 +706,12 @@ def test_check_once_tries_the_cloud_until_it_answers_then_only_the_edge(ks, monk
 
 
 class FakeProc:
+    # Above Linux's PID_MAX_LIMIT (2**22): never a real process group, should
+    # a real close_chrome ever reach one.
+    PID = 2**30
+
     def __init__(self, life):
-        self.life, self.returncode, self.pid = life, None, 999999
+        self.life, self.returncode, self.pid = life, None, FakeProc.PID
 
     def poll(self):
         if self.life <= 0:
@@ -667,14 +761,16 @@ def test_run_order_lock_watch_close_restore(ks, monkeypatch):
     monkeypatch.setattr(ks, "lock_desktop", lambda: events.append("lock") or 1)
     monkeypatch.setattr(ks, "restore_desktop", lambda: events.append("restore") or True)
     monkeypatch.setattr(ks, "close_chrome", lambda p: events.append("close"))
+    monkeypatch.setattr(ks.Session, "close_signin", lambda self: events.append("close_signin"))
 
     def fake_watch(session, browser):
         events.append("watch")
         assert session.waiting_url.endswith("/waiting")
+        assert session.browser == "/usr/bin/google-chrome"
         session.exit.set()
     monkeypatch.setattr(ks, "watch", fake_watch)
     assert ks.run("/usr/bin/google-chrome") == 0
-    assert events == ["icon", "lock", "watch", "close", "restore"]
+    assert events == ["icon", "lock", "watch", "close_signin", "close", "restore"]
 
 
 def test_a_second_session_exits_quietly_when_the_port_is_taken(ks, monkeypatch):
@@ -684,6 +780,8 @@ def test_a_second_session_exits_quietly_when_the_port_is_taken(ks, monkeypatch):
     try:
         monkeypatch.setattr(ks, "HELPER_PORT", blocker.getsockname()[1])
         monkeypatch.setattr(ks, "lock_desktop", lambda: pytest.fail("a second session must not lock"))
+        monkeypatch.setattr(ks, "stop_kiosk_chrome",
+                            lambda p: pytest.fail("a second session must not touch the first one's windows"))
         assert ks.run("/usr/bin/google-chrome") == 0
     finally:
         blocker.close()
@@ -707,7 +805,6 @@ def test_chrome_keeps_the_users_language(ks, monkeypatch):
 
 # ── Task 3, fix round 1 ───────────────────────────────────────────────
 import signal
-import time
 
 TCP_HEAD = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 
@@ -833,23 +930,23 @@ def test_system_serves_the_cached_value_while_a_refresh_runs(ks, monkeypatch):
         return {"n": n[0]}
     monkeypatch.setattr(ks, "system_info", info)
     s = ks.Session(TOKEN, "http://cloud.test")
-    assert s.system() == {"n": 1}
+    assert s.system() == {"n": 1, "signin_open": False}
     monkeypatch.setattr(ks, "SYSTEM_CACHE_S", 0)
     out = []
     t = threading.Thread(target=lambda: out.append(s.system()))
     t.start()
     assert started.wait(2)
     t0 = time.monotonic()
-    assert s.system() == {"n": 1}                           # stale, but not blocked
+    assert s.system() == {"n": 1, "signin_open": False}     # stale, but not blocked
     s.cloud_ok = True
     monkeypatch.setattr(ks, "url_answers", lambda url, timeout=5: True)
     assert s.ready_now() is True                            # the edge probe doesn't wait either
     assert time.monotonic() - t0 < 1
     gate.set()
     t.join(5)
-    assert out == [{"n": 2}]
+    assert out == [{"n": 2, "signin_open": False}]
     monkeypatch.setattr(ks, "SYSTEM_CACHE_S", 60)
-    assert s.system() == {"n": 2}
+    assert s.system() == {"n": 2, "signin_open": False}
 
 
 def test_system_first_callers_share_one_refresh(ks, monkeypatch):
@@ -865,7 +962,7 @@ def test_system_first_callers_share_one_refresh(ks, monkeypatch):
     gate.set()
     for t in threads:
         t.join(5)
-    assert out == [{"ok": 1}] * 3 and len(calls) == 1
+    assert out == [{"ok": 1, "signin_open": False}] * 3 and len(calls) == 1
 
 
 def test_forget_system_drops_a_refresh_already_running(ks, monkeypatch):
@@ -887,7 +984,7 @@ def test_forget_system_drops_a_refresh_already_running(ks, monkeypatch):
     s.forget_system()                     # a Wi-Fi join just finished
     gate.set()
     t.join(5)
-    assert s.system() == {"n": 2}         # the pre-join answer wasn't kept
+    assert s.system() == {"n": 2, "signin_open": False}   # the pre-join answer wasn't kept
 
 
 def test_options_needs_the_right_host_and_a_v1_path(helper):
@@ -1279,10 +1376,11 @@ def test_stop_chrome_cli_closes_the_kiosk_profile(ks, monkeypatch):
     seen = []
     monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: seen.append(profile))
     assert ks.main(["stop-chrome", "--browser", "/usr/bin/google-chrome"]) == 0
-    assert seen == [ks.profile_dir("/usr/bin/google-chrome")]
+    assert seen == [ks.profile_dir("/usr/bin/google-chrome"), ks.signin_profile_dir("/usr/bin/google-chrome")]
     seen.clear()
-    assert ks.main(["stop-chrome"]) == 0           # no browser known: both kiosk profiles
-    assert set(seen) == {ks.profile_dir("/usr/bin/google-chrome"), ks.profile_dir("/snap/bin/chromium")}
+    assert ks.main(["stop-chrome"]) == 0           # no browser known: both kiosk profiles and both sign-in ones
+    assert sorted(seen) == sorted({ks.profile_dir(b) for b in ("/usr/bin/google-chrome", "/snap/bin/chromium")}
+                                  | {ks.signin_profile_dir(b) for b in ("/usr/bin/google-chrome", "/snap/bin/chromium")})
     assert ks.main(["stop-chrome", "--browser"]) == 2
 
 
@@ -1297,3 +1395,647 @@ def test_helper_server_never_does_a_reverse_dns_lookup(ks, monkeypatch):
         assert server.host_header == f"127.0.0.1:{server.server_port}"
     finally:
         server.server_close()
+
+
+# ── Connectivity + join wakes the check ───────────────────────────────
+@pytest.mark.parametrize("rc,out,state", [
+    (0, "full\n", "full"), (0, "portal\n", "portal"), (0, "limited\n", "limited"),
+    (0, "none\n", "none"), (0, "unknown\n", "unknown"), (0, "sideways\n", "unknown"),
+    (0, "", "unknown"), (1, "", "unknown"), (127, "", "unknown"), (124, "", "unknown"),
+])
+def test_connectivity_reads_networkmanagers_state(ks, monkeypatch, rc, out, state):
+    tools = Tools(nmcli=lambda cmd, stdin: done(cmd, rc, out))
+    monkeypatch.setattr(ks, "run_cmd", tools)
+    assert ks.connectivity() == state
+    assert tools.calls[-1][0] == ["nmcli", "networking", "connectivity"]
+    assert tools.timeouts[-1] == 10                 # run_cmd's default: the last known state is instant
+    assert ks.connectivity(check=True) == state
+    assert tools.calls[-1][0] == ["nmcli", "networking", "connectivity", "check"]
+    assert tools.timeouts[-1] == ks.CONNECTIVITY_CHECK_TIMEOUT_S == 25   # a fresh probe gets longer
+
+
+def test_system_info_reports_connectivity(ks, monkeypatch, tmp_path):
+    def answer(cmd, stdin):
+        if cmd[:3] == ["nmcli", "networking", "connectivity"]:
+            return done(cmd, 0, "portal\n")
+        return nm(cmd, stdin)
+    monkeypatch.setattr(ks, "run_cmd", Tools(nmcli=answer))
+    monkeypatch.setattr(ks, "POWER_SUPPLY", tmp_path / "none")
+    assert ks.system_info()["connectivity"] == "portal"
+
+
+def test_a_successful_join_wakes_the_cloud_check(helper, ks, monkeypatch):
+    session, port = helper
+    monkeypatch.setattr(ks, "join_wifi", lambda ssid, pw: "wrong_password")
+    call(port, "POST", "/v1/wifi/join", token=TOKEN, body={"ssid": "Lobby", "password": "x"})
+    assert not session._wake.is_set()
+    monkeypatch.setattr(ks, "join_wifi", lambda ssid, pw: "ok")
+    assert call(port, "POST", "/v1/wifi/join", token=TOKEN, body={"ssid": "Lobby", "password": ""})[0] == 200
+    assert session._wake.is_set()
+
+
+def test_check_loop_runs_again_at_once_when_woken(ks, monkeypatch):
+    monkeypatch.setattr(ks, "CLOUD_CHECK_S", 60)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    runs = []
+    monkeypatch.setattr(s, "check_once", lambda: runs.append(time.monotonic()))
+    t = threading.Thread(target=s.check_loop, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 2
+    while len(runs) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    s.wake_check()
+    while len(runs) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(runs) == 2
+    s.exit.set()
+    s.wake_check()
+    t.join(2)
+    assert not t.is_alive()
+
+
+# ── The network sign-in window ────────────────────────────────────────
+def test_signin_profile_sits_next_to_the_kiosk_profile(ks, tmp_path):
+    home = tmp_path / "home"
+    assert ks.signin_profile_dir("google-chrome") == home / ".local" / "share" / "serversherpa-kiosk" / "chrome-signin"
+    assert ks.signin_profile_dir("/snap/bin/chromium") == home / "snap" / "chromium" / "common" / "serversherpa-kiosk-signin"
+
+
+def test_launch_signin_starts_an_app_window_on_a_fresh_profile(ks, monkeypatch, tmp_path):
+    profile = tmp_path / "p-signin"
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default" / "Cookies").write_text("old")
+    got = {}
+    monkeypatch.setattr(ks.subprocess, "Popen", lambda args, **kw: got.update(args=args, kw=kw) or "proc")
+    assert ks.launch_signin("/usr/bin/google-chrome", profile) == "proc"
+    assert got["args"] == ["/usr/bin/google-chrome", *ks.SIGNIN_FLAGS, f"--user-data-dir={profile}",
+                           "--app=http://connectivity-check.ubuntu.com/"]
+    assert "--kiosk" not in got["args"] and got["kw"]["start_new_session"] is True
+    # it covers the desktop, so a sign-in page isn't lost behind it (its title bar can still close it)
+    assert "--start-maximized" in got["args"]
+    assert profile.is_dir() and not (profile / "Default" / "Cookies").exists()
+
+
+def test_open_signin_opens_one_window_and_reports_it(ks, monkeypatch):
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)
+    monkeypatch.setattr(ks, "system_info", lambda: dict(SYS))
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)     # never a real signal to FakeProc's pid
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)
+    monkeypatch.setattr(ks, "connectivity", lambda check=False: "portal")
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    launched = []
+    def launch(browser, profile):
+        launched.append((browser, profile))
+        return FakeProc(10**9)
+    assert s.system()["signin_open"] is False
+    assert s.open_signin(launch=launch) is True
+    try:
+        assert s.open_signin(launch=launch) is True
+        assert launched == [("/usr/bin/google-chrome", ks.signin_profile_dir("/usr/bin/google-chrome"))]
+        assert s.signin_open is True and s.system()["signin_open"] is True
+    finally:
+        s.stop()                                   # whatever failed above, the watcher ends here
+        assert _wait(lambda: not s.signin_open)    # …before the fixture's HOME and fakes go
+
+
+def test_open_signin_fails_without_a_browser_or_when_it_cant_start(ks):
+    s = ks.Session(TOKEN, "http://cloud.test")
+    assert s.open_signin(launch=lambda b, p: FakeProc(10**9)) is False      # no browser yet
+    s.browser = "/usr/bin/google-chrome"
+    def broken(b, p):
+        raise FileNotFoundError(2, "No such file or directory")
+    assert s.open_signin(launch=broken) is False
+    assert s.signin_open is False
+
+
+def _wait(cond, within=3.0):
+    end = time.monotonic() + within
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_signin_closes_once_the_network_lets_traffic_through(ks, monkeypatch):
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    states = iter(["portal", "portal", "full"])
+    checks = []
+    opens = []
+    def conn(check=False):
+        checks.append(check)
+        opens.append(s.signin_open)
+        return next(states, "full")
+    monkeypatch.setattr(ks, "connectivity", conn)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)   # no /proc scan
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    profile = ks.signin_profile_dir(s.browser)
+    proc = FakeProc(10**9)
+    def launch(b, p):
+        p.mkdir(parents=True, exist_ok=True)
+        return proc
+    assert s.open_signin(launch=launch)
+    assert _wait(lambda: not s.signin_open)
+    assert _wait(lambda: not signin_threads())
+    assert closed == [proc] and checks == [True, True, True] and not profile.exists()   # no check after full
+    assert opens == [True, True, True]         # open through both portal answers
+    assert s._wake.wait(1)                     # set just after signin_open goes False
+
+
+def test_signin_ends_when_the_person_closes_the_window(ks, monkeypatch):
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    monkeypatch.setattr(ks, "connectivity", lambda check=False: "portal")
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)   # no /proc scan
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    def launch(b, p):
+        p.mkdir(parents=True, exist_ok=True)
+        return FakeProc(3)
+    assert s.open_signin(launch=launch)
+    assert _wait(lambda: not s.signin_open)
+    assert not ks.signin_profile_dir(s.browser).exists()
+
+
+def test_signin_endpoint(helper, ks, monkeypatch):
+    session, port = helper
+    monkeypatch.setattr(session, "open_signin", lambda: True)
+    status, _, raw = call(port, "POST", "/v1/wifi/signin", origin=KIOSK, token=TOKEN, body={})
+    assert status == 200 and json.loads(raw) == {"ok": True}
+    monkeypatch.setattr(session, "open_signin", lambda: False)
+    status, _, raw = call(port, "POST", "/v1/wifi/signin", token=TOKEN, body={})
+    assert status == 422 and json.loads(raw) == {"error": "failed"}
+    assert call(port, "POST", "/v1/wifi/signin", origin=KIOSK, body={})[0] == 403
+    assert call(port, "POST", "/v1/wifi/signin", origin="http://evil.test", token=TOKEN, body={})[0] == 403
+
+
+def test_watch_keeps_the_kiosk_closed_while_the_signin_window_is_open(ks, monkeypatch):
+    monkeypatch.setattr(ks, "WATCH_S", 0.01)
+    monkeypatch.setattr(ks, "RELAUNCH_DELAY_S", 0.01)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.waiting_url = "http://127.0.0.1:8092/waiting"
+    launched = []
+    def launch(browser, url):
+        launched.append(url)
+        if len(launched) > ks.FAST_EXIT_LIMIT + 1:
+            s.exit.set()
+        s._signin = FakeProc(10**9)          # a sign-in window opens while this kiosk window is up
+        threading.Timer(0.05, lambda: setattr(s, "_signin", None)).start()   # …and closes again
+        return FakeProc(10**9)
+    ks.watch(s, "/usr/bin/google-chrome", launch=launch)   # never raises ChromeKeepsClosing
+    assert len(launched) == ks.FAST_EXIT_LIMIT + 2
+    assert set(launched) == {"http://127.0.0.1:8092/waiting"}
+    assert len(closed) >= ks.FAST_EXIT_LIMIT + 1
+
+
+def test_stop_ends_the_check_loop_at_once(ks, monkeypatch):
+    """The session's exit (PIN, signal, no lockdown) also wakes the check
+    loop, so it doesn't sleep out its CLOUD_CHECK_S."""
+    monkeypatch.setattr(ks, "CLOUD_CHECK_S", 60)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    ran = threading.Event()
+    monkeypatch.setattr(s, "check_once", ran.set)
+    t = threading.Thread(target=s.check_loop, daemon=True)
+    t.start()
+    assert ran.wait(2)
+    t0 = time.monotonic()
+    s.stop()
+    t.join(1)
+    assert not t.is_alive() and s.exit.is_set() and time.monotonic() - t0 < 1
+
+
+def test_the_signin_window_closes_when_the_session_exits(ks, monkeypatch):
+    """A PIN exit or a sign-out while the sign-in window is open closes it
+    (run's finally then finds nothing open)."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)
+    checks = []
+    monkeypatch.setattr(ks, "connectivity", lambda check=False: checks.append(check) or "portal")
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)   # no /proc scan
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    assert s.open_signin(launch=lambda b, p: proc)
+    s.stop()
+    assert _wait(lambda: not s.signin_open, within=1.0)
+    assert _wait(lambda: not signin_threads())
+    assert closed == [proc] and checks == []        # no check after exit
+    assert s.open_signin(launch=lambda b, p: pytest.fail("no new window once the session exits")) is False
+
+
+# ── Sign-in window, fix round 1 ───────────────────────────────────────
+def test_a_window_closed_by_hand_is_noticed_while_a_probe_is_still_running(ks, monkeypatch):
+    """NetworkManager's probe can take up to 25 s on a network that drops
+    traffic; the window's own check doesn't wait for it."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    probing, release = threading.Event(), threading.Event()
+    calls = []
+    def conn(check=False):
+        calls.append((threading.current_thread().name, check))
+        probing.set()
+        release.wait(5)                       # the probe hangs
+        return "portal"
+    monkeypatch.setattr(ks, "connectivity", conn)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)   # no /proc scan
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    try:
+        assert s.open_signin(launch=lambda b, p: proc)
+        assert probing.wait(2)
+        proc.life = 0                         # the person closes the window
+        assert _wait(lambda: not s.signin_open, within=1.0)
+        assert not release.is_set() and closed == [proc]   # the probe is still running
+    finally:
+        release.set()
+    assert _wait(lambda: not signin_threads())
+    # its window is gone: that probe was the last; the one call after it is
+    # the fresh check made because the window was closed by hand
+    assert calls == [("signin-probe", True), ("signin-recheck", True)]
+    assert closed == [proc]
+
+
+def test_system_adds_signin_open_without_changing_the_cache(ks, monkeypatch):
+    monkeypatch.setattr(ks, "system_info", lambda: dict(SYS))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s._signin = FakeProc(10**9)
+    assert s.system()["signin_open"] is True
+    assert "signin_open" not in s._system[1]
+    s._signin = None
+    assert s.system()["signin_open"] is False      # live, while the rest is cached
+
+
+def test_the_signin_watcher_always_ends_by_closing_the_window(ks, monkeypatch):
+    """An unexpected error in the window's watcher still closes it, so the
+    kiosk isn't kept closed for the rest of the session."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)   # no /proc scan
+
+    class Broken(FakeProc):
+        def poll(self):
+            raise OSError(12, "Cannot allocate memory")
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = Broken(10**9)
+    assert s.open_signin(launch=lambda b, p: proc)
+    assert _wait(lambda: not s.signin_open)
+    assert closed == [proc]
+    assert "Cannot allocate memory" in (ks.state_dir() / "session.log").read_text()
+    s.stop()
+
+
+def test_a_probe_that_cant_run_counts_as_not_signed_in_yet(ks, monkeypatch):
+    """nmcli failing to start (an OSError past run_cmd) neither closes the
+    window nor stops the probing: the next probe that says full closes it."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    answers = [OSError(11, "Resource temporarily unavailable"), "portal", "full"]
+    opens = []
+    def conn(check=False):
+        opens.append(s.signin_open)
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(ks, "connectivity", conn)
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)   # no /proc scan
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    assert s.open_signin(launch=lambda b, p: proc)
+    assert _wait(lambda: not s.signin_open)
+    assert opens == [True, True, True] and answers == [] and closed == [proc]
+    assert "Resource temporarily unavailable" in (ks.state_dir() / "session.log").read_text()
+
+
+def test_close_signin_also_closes_stragglers_on_the_signin_profile(ks, monkeypatch):
+    """The launched PID gone isn't enough: anything still on the sign-in
+    profile is closed before the profile goes and the kiosk comes back."""
+    order = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: order.append("close"))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: order.append(("stop", profile, profile.exists())))
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    profile = ks.signin_profile_dir(s.browser)
+    (profile / "Default").mkdir(parents=True)
+    s._signin = FakeProc(10**9)
+    s.close_signin()
+    # the window, then what's left on its profile (still there), then the profile
+    assert order == ["close", ("stop", profile, True)] and not profile.exists() and not s.signin_open
+
+
+def test_run_clears_a_signin_window_left_by_an_earlier_session(ks, monkeypatch):
+    """A sign-in window from a SIGKILLed session would sit behind the new
+    kiosk, its sign-in cookies on disk: closed and removed before the
+    watcher starts."""
+    events = []
+    monkeypatch.setattr(ks, "HELPER_PORT", 0)
+    monkeypatch.setattr(ks.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(ks, "url_answers", lambda url, timeout=5: False)
+    monkeypatch.setattr(ks, "ensure_start_icon", lambda: None)
+    monkeypatch.setattr(ks, "lock_desktop", lambda: 1)
+    monkeypatch.setattr(ks, "restore_desktop", lambda: True)
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: events.append(("stop", profile, profile.exists())))
+    browser = "/usr/bin/google-chrome"
+    left = ks.signin_profile_dir(browser)
+    (left / "Default").mkdir(parents=True)
+    (left / "Default" / "Cookies").write_text("portal session")
+
+    def fake_watch(session, b):
+        events.append(("watch", left.exists()))
+        session.exit.set()
+    monkeypatch.setattr(ks, "watch", fake_watch)
+    assert ks.run(browser) == 0
+    assert events == [("stop", left, True), ("watch", False)]
+
+
+# ── Final review fix wave ─────────────────────────────────────────────
+def test_a_window_closed_by_hand_has_networkmanager_check_again(ks, monkeypatch):
+    """R-N1: closed by hand before a probe saw "full", NetworkManager's
+    cached state can say "portal" for minutes. After the kiosk is back, a
+    thread of its own asks for a fresh check, then the system info is read
+    afresh and the cloud checked again."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 60)       # no window probe here
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)
+    checking, release = threading.Event(), threading.Event()
+    seen = []
+    def conn(check=False):
+        seen.append((threading.current_thread().name, check, s.signin_open))
+        s._system = (time.monotonic(), {"connectivity": "portal"})   # a /v1/system read cached meanwhile
+        s._wake.clear()
+        checking.set()
+        release.wait(5)
+        return "full"
+    monkeypatch.setattr(ks, "connectivity", conn)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    proc = FakeProc(10**9)
+    try:
+        assert s.open_signin(launch=lambda b, p: proc)
+        proc.life = 0                                  # the person closes the window
+        assert checking.wait(2)
+        assert not s.signin_open                       # the kiosk is back while the check runs
+        assert s._system is not None and not s._wake.is_set()
+    finally:
+        release.set()
+    assert _wait(lambda: s._system is None and s._wake.is_set())
+    assert seen == [("signin-recheck", True, False)]
+
+
+def test_open_signin_closes_the_window_when_its_watcher_cant_start(ks, monkeypatch):
+    """H-F3: a window with no watcher would never be noticed closing, and
+    the kiosk would stay closed for the rest of the session. It closes, the
+    profile goes and the endpoint answers 422."""
+    closed = []
+    monkeypatch.setattr(ks, "close_chrome", lambda p: closed.append(p))
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)
+
+    class NoSigninThread(threading.Thread):
+        def start(self):
+            if self.name == "signin":
+                raise RuntimeError("can't start new thread")
+            super().start()
+    monkeypatch.setattr(ks.threading, "Thread", NoSigninThread)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    profile = ks.signin_profile_dir(s.browser)
+    proc = FakeProc(10**9)
+    def launch(b, p):
+        p.mkdir(parents=True, exist_ok=True)
+        return proc
+    assert s.open_signin(launch=launch) is False
+    assert closed == [proc] and not s.signin_open and not profile.exists()
+    assert "can't start new thread" in (ks.state_dir() / "session.log").read_text()
+
+
+def test_the_signin_probe_survives_any_error_and_logs_a_run_of_failures_once(ks, monkeypatch):
+    """R-L6 + R-L9: any exception (odd nmcli output too) counts as not
+    signed in yet; only the first failure in a row is logged, and again
+    after a probe that ran."""
+    monkeypatch.setattr(ks, "SIGNIN_CHECK_S", 0.01)
+    monkeypatch.setattr(ks, "SIGNIN_POLL_S", 0.01)
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda profile: None)
+    answers = [OSError(11, "Resource temporarily unavailable"), OSError(11, "Resource temporarily unavailable"),
+               UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), "portal",
+               ValueError("odd nmcli output"), "full"]
+    def conn(check=False):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(ks, "connectivity", conn)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.browser = "/usr/bin/google-chrome"
+    assert s.open_signin(launch=lambda b, p: FakeProc(10**9))
+    assert _wait(lambda: not s.signin_open)             # closed by the "full" at the end
+    assert answers == []
+    lines = [ln for ln in (ks.state_dir() / "session.log").read_text().splitlines()
+             if "the network check couldn't run" in ln]
+    assert len(lines) == 2
+    assert "Resource temporarily unavailable" in lines[0] and "odd nmcli output" in lines[1]
+
+
+def test_a_leftover_chrome_is_logged_with_its_profile(ks, tmp_path):
+    """R-L7: the same cleanup closes a leftover sign-in window; the log
+    names the profile it found it on."""
+    prof = "/p/serversherpa-kiosk-signin"
+    root = fake_procs(tmp_path, {401: ["chrome", f"--user-data-dir={prof}"]})
+    ks.stop_kiosk_chrome(Path(prof), proc_root=str(root), kill=lambda pid, sig: shutil.rmtree(root / str(pid)))
+    log = (ks.state_dir() / "session.log").read_text()
+    assert f"a Chrome was left over on {prof} (1 process); closing it" in log
+    assert "kiosk Chrome" not in log
+
+
+def test_the_kiosk_window_comes_back_without_the_relaunch_delay_after_a_signin(ks, monkeypatch):
+    """R-L5: a kiosk window closed for the sign-in window isn't a crash; it
+    comes back as soon as the sign-in window is gone."""
+    monkeypatch.setattr(ks, "WATCH_S", 0.01)
+    monkeypatch.setattr(ks, "RELAUNCH_DELAY_S", 60)
+    monkeypatch.setattr(ks, "close_chrome", lambda p: None)
+    s = ks.Session(TOKEN, "http://cloud.test")
+    s.waiting_url = "http://127.0.0.1:8092/waiting"
+    launched = []
+    def launch(browser, url):
+        launched.append(time.monotonic())
+        if len(launched) == 1:
+            s._signin = FakeProc(10**9)         # a sign-in window opens while the kiosk window is up
+            threading.Timer(0.05, lambda: setattr(s, "_signin", None)).start()   # …and closes
+        else:
+            s.exit.set()
+        return FakeProc(10**9)
+    t0 = time.monotonic()
+    ks.watch(s, "/usr/bin/google-chrome", launch=launch)
+    assert len(launched) == 2 and launched[1] - t0 < 5
+
+
+def test_launch_signin_closes_what_is_left_on_the_profile_before_removing_it(ks, monkeypatch, tmp_path):
+    """R-L5: a Chrome still on the sign-in profile is closed while the
+    profile is still there, then the profile goes, then the window opens."""
+    profile = tmp_path / "p-signin"
+    (profile / "Default").mkdir(parents=True)
+    order = []
+    monkeypatch.setattr(ks, "stop_kiosk_chrome", lambda p: order.append(("stop", p, (p / "Default").exists())))
+    monkeypatch.setattr(ks.subprocess, "Popen",
+                        lambda args, **kw: order.append(("popen", profile.is_dir(), (profile / "Default").exists()))
+                        or "proc")
+    assert ks.launch_signin("/usr/bin/google-chrome", profile) == "proc"
+    assert order == [("stop", profile, True), ("popen", True, False)]
+
+
+# The startup page's CSS, read as text (no layout engine here).
+def css_rule(page, selector):
+    import re
+    m = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", page)
+    return m.group(1) if m else None
+
+
+def test_startup_page_failure_note_is_red(ks):
+    """R-L10: #signin-msg is a .hint; the red must outrank .hint's muted
+    color, not tie with it and lose on order."""
+    page = ks.WAITING_HTML
+    assert "var(--c-red)" in (css_rule(page, ".hint.bad") or "")
+    assert css_rule(page, ".bad") is None
+
+
+def test_startup_page_wifi_footer_wraps_a_long_name(ks):
+    """R-L16: a 32-character name with no spaces wraps inside the notice
+    instead of pushing it past the card's edge."""
+    page = ks.WAITING_HTML
+    foot = css_rule(page, ".foot-info") or ""
+    assert "min-width: 0" in foot and "overflow-wrap: anywhere" in foot
+    assert "min-width: 0" in (css_rule(page, ".signin-line .hint") or "")
+
+
+# The startup page in jsdom (the kiosk app's copy). fetch is a stand-in:
+# /v1/state and /v1/wifi answer at once; any POST waits until the scenario
+# lets it answer (held[path]()). Nothing reaches a network.
+KIOSK_JSDOM = SESSION_PY.parents[2] / "kiosk" / "node_modules" / "jsdom"
+PAGE_HARNESS = r"""
+const { JSDOM } = require(process.argv[2]);
+const html = require('fs').readFileSync(process.argv[3], 'utf8');
+const sent = [];
+const held = {};
+const STATE = { ready: false, cloud: false, last_attempt: null,
+  system: { battery: null, wired: null, network: 'wifi', wifi: { ssid: 'Lobby', signal: 40 },
+            connectivity: 'limited', signin_open: false } };
+const NETS = { wired: null, networks: [
+  { ssid: 'Lobby', signal: 40, secure: false, active: false },
+  { ssid: 'Warehouse', signal: 51, secure: true, active: false } ] };
+const answer = (body) => ({ ok: true, status: 200, json: async () => body });
+const dom = new JSDOM(html, { url: 'http://127.0.0.1:8092/waiting', runScripts: 'dangerously',
+  beforeParse(w) {
+    w.fetch = (path, opts = {}) => {
+      sent.push((opts.method || 'GET') + ' ' + path);
+      if (path === '/v1/state') return Promise.resolve(answer(STATE));
+      if (path === '/v1/wifi') return Promise.resolve(answer(NETS));
+      return new Promise((resolve) => { held[path] = () => resolve(answer({ ok: true })); });
+    };
+  } });
+const w = dom.window, d = w.document, $ = (id) => d.getElementById(id);
+const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
+const check = (cond, what) => { if (!cond) throw new Error(what); };
+const key = (k) => d.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
+const net = (ssid) => Array.from($('wifi-list').children).find((b) => b.querySelector('.net-name').textContent === ssid);
+(async () => {
+  try {
+    await settle();
+__SCENARIO__
+  } catch (e) {
+    console.error(e && e.stack ? e.stack : String(e));
+    process.exitCode = 1;
+  } finally {
+    w.close();
+  }
+})();
+"""
+
+
+def run_page(ks, tmp_path, scenario):
+    node = shutil.which("node")
+    if not node or not KIOSK_JSDOM.is_dir():
+        pytest.skip("node or the kiosk app's jsdom isn't installed")
+    page = tmp_path / "waiting.html"
+    page.write_text(ks.waiting_page(TOKEN), encoding="utf-8")
+    script = tmp_path / "page.js"
+    script.write_text(PAGE_HARNESS.replace("__SCENARIO__", scenario), encoding="utf-8")
+    r = subprocess.run([node, str(script), str(KIOSK_JSDOM), str(page)], capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 0, r.stderr
+
+
+def test_startup_page_join_waits_for_a_signin_request(ks, tmp_path):
+    """R-L11: as in the kiosk app's Network dialog, Join is off (and a
+    submit does nothing) while the sign-in request runs."""
+    run_page(ks, tmp_path, r"""
+    $('wifi-open').click();
+    await settle();
+    net('Lobby').click();
+    check(!$('wifi-join').disabled, 'Join is on once a network is picked');
+    $('wifi-signin-open').click();
+    await settle();
+    check(held['/v1/wifi/signin'], 'the sign-in request is under way');
+    check($('wifi-join').disabled, 'Join is off while the sign-in request runs');
+    $('wifi-form').dispatchEvent(new w.Event('submit', { cancelable: true }));
+    await settle();
+    check(!sent.includes('POST /v1/wifi/join'), 'no join during the sign-in request');
+    held['/v1/wifi/signin']();
+    await settle();
+    check(!$('wifi-join').disabled, 'Join is on again once it answers');
+""")
+
+
+def test_startup_page_picking_the_selected_network_keeps_the_password(ks, tmp_path):
+    """R-L19: picking the network that is already picked changes nothing."""
+    run_page(ks, tmp_path, r"""
+    $('wifi-open').click();
+    await settle();
+    net('Warehouse').click();
+    $('wifi-pass').value = 'typed';
+    net('Warehouse').click();
+    check($('wifi-pass').value === 'typed', 'the typed password stays');
+    check(net('Warehouse').getAttribute('aria-checked') === 'true', 'still picked');
+    net('Lobby').click();
+    check($('wifi-pass').value === '', 'another network clears it');
+""")
+
+
+def test_startup_page_pin_pad_keeps_tab_out_of_the_screen(ks, tmp_path):
+    """R-L17: the screen behind the PIN pad is inert while it is open, as
+    behind the Wi-Fi dialog; closing either frees it."""
+    run_page(ks, tmp_path, r"""
+    const main = d.querySelector('main');
+    key('Escape');
+    check($('pin-scrim').classList.contains('open'), 'Esc opens the PIN pad');
+    check(main.inert === true, 'the screen is inert behind the PIN pad');
+    key('Escape');
+    check(!$('pin-scrim').classList.contains('open') && main.inert === false, 'Esc closes it; the screen is back');
+    key('Escape');
+    $('pin-cancel').click();
+    check(main.inert === false, 'Cancel frees it too');
+    $('wifi-open').click();
+    await settle();
+    check(main.inert === true, 'the screen is inert behind the Wi-Fi dialog');
+    key('Escape');
+    check(!$('wifi-scrim').classList.contains('open') && main.inert === false, 'Esc closes the Wi-Fi dialog');
+""")
