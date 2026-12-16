@@ -478,7 +478,13 @@
   padding: clamp(24px, 3.2vw, 44px);
 }
 
-.portal-page .eyebrow {
+/* page header type. A window portaled straight into the shell, outside any
+   page (the kiosk's tray Network window, its PIN pad, its Scan type dialog),
+   shares it; :where() keeps that selector at the page one's weight, so the
+   rules that refine a header in a modal (.rgm-head-text, ...) win the same
+   way they do on a page */
+.portal-page .eyebrow,
+:where(.portal-shell) > .modal-scrim .eyebrow {
   font-family: var(--font-mono);
   font-size: 10.5px;
   letter-spacing: 0.3em;
@@ -488,7 +494,8 @@
   align-items: center;
   gap: 12px;
 }
-.portal-page .eyebrow::after {
+.portal-page .eyebrow::after,
+:where(.portal-shell) > .modal-scrim .eyebrow::after {
   content: '';
   height: 1px;
   flex: 1;
@@ -500,7 +507,8 @@
   font-weight: 600;
   letter-spacing: -0.02em;
 }
-.portal-page .page-hint {
+.portal-page .page-hint,
+:where(.portal-shell) > .modal-scrim .page-hint {
   margin: 8px 0 0;
   font-weight: 300;
   font-size: 14.5px;

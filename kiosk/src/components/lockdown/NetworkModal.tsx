@@ -224,10 +224,12 @@ export default function NetworkModal({ onClose, onChanged, connectivity, signinS
           <div className="kiosk-net-foot">
             {pick?.secure && !pick.active && (
               <div className="pf-form kiosk-wifi-pass">
-                <label htmlFor="kiosk-wifi-pass">Password</label>
-                <input id="kiosk-wifi-pass" type="password" autoComplete="new-password" spellCheck={false}
-                       maxLength={128} value={password} disabled={busy}
-                       onChange={(e) => setPassword(e.target.value)} />
+                <div className="full">
+                  <label htmlFor="kiosk-wifi-pass">Password</label>
+                  <input id="kiosk-wifi-pass" type="password" autoComplete="new-password" spellCheck={false}
+                         maxLength={128} value={password} disabled={busy}
+                         onChange={(e) => setPassword(e.target.value)} />
+                </div>
               </div>
             )}
             {connectivity === 'portal' && (

@@ -20,6 +20,7 @@ vi.mock('../../lib/hostHelper', async (orig) => ({
 }));
 
 import { HelperError } from '../../lib/hostHelper';
+import { styledBy } from './pageHeaderRules';
 import SystemTray, { signalBars } from './SystemTray';
 
 const SYSTEM = {
@@ -138,4 +139,18 @@ it('passes the sign-in need on to the Network dialog', async () => {
   const dialog = await screen.findByRole('dialog', { name: 'Network' });
   expect(within(dialog).getByRole('button', { name: 'Open sign-in page' })).toBeTruthy();
   expect(within(dialog).getByText('Lobby needs you to sign in.')).toBeTruthy();   // the tray's name, not the list's
+});
+
+// jsdom loads no CSS: styledBy reads the page-header rules and matches the window's own elements
+// against them. The window is portaled straight into the shell, outside any .portal-page.
+it("the Network window's eyebrow and hints get the page header's styles", async () => {
+  renderTray();
+  await userEvent.click(await screen.findByRole('button', { name: 'Network: CSG-Ops' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Network' });
+  expect(dialog.closest('.portal-page')).toBeNull();
+  const eyebrow = within(dialog).getByText('This laptop');
+  expect(styledBy(eyebrow, '.portal-page .eyebrow')).toBe(true);
+  expect(styledBy(eyebrow, '.portal-page .eyebrow::after')).toBe(true);   // its trailing rule line
+  expect(styledBy(within(dialog).getByText('Pick a Wi-Fi network to join.'), '.portal-page .page-hint')).toBe(true);
+  expect(styledBy(await within(dialog).findByText('Not connected (enp0s31f6)'), '.portal-page .page-hint')).toBe(true);
 });

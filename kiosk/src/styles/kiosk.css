@@ -1490,6 +1490,34 @@ a.kiosk-crumb:focus-visible { opacity: 1; outline: 2px solid var(--accent); outl
 .kiosk-shell .modal-card.reports-modal-card.rgm-card.zp-station-card > .modal-body { overflow: auto; min-height: 0; }
 .kiosk-shell .modal-card.reports-modal-card.rgm-card.zp-station-card > .modal-head { flex: none; }
 
+/* The pinned-footer cards above scroll their .modal-body, not the card, so
+   chrome.css's themed bar (on .modal-card) misses it: the same slim bar
+   here, not the browser's light one. The body has square corners, so it
+   stays out of chrome.css's rounded-scroll-box list. */
+.kiosk-shell .modal-card.reports-modal-card.rgm-card:is(.zp-align-card, .zp-setup-card, .zp-reset-card, .confirm-card, .zp-station-card) > .modal-body::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+.kiosk-shell .modal-card.reports-modal-card.rgm-card:is(.zp-align-card, .zp-setup-card, .zp-reset-card, .confirm-card, .zp-station-card) > .modal-body::-webkit-scrollbar-track,
+.kiosk-shell .modal-card.reports-modal-card.rgm-card:is(.zp-align-card, .zp-setup-card, .zp-reset-card, .confirm-card, .zp-station-card) > .modal-body::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.kiosk-shell .modal-card.reports-modal-card.rgm-card:is(.zp-align-card, .zp-setup-card, .zp-reset-card, .confirm-card, .zp-station-card) > .modal-body::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--muted, #51606f) 45%, transparent);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+.kiosk-shell .modal-card.reports-modal-card.rgm-card:is(.zp-align-card, .zp-setup-card, .zp-reset-card, .confirm-card, .zp-station-card) > .modal-body::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--muted, #51606f) 65%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .kiosk-shell .modal-card.reports-modal-card.rgm-card:is(.zp-align-card, .zp-setup-card, .zp-reset-card, .confirm-card, .zp-station-card) > .modal-body {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted, #51606f) 45%, transparent) transparent;
+  }
+}
+
 /* ── Change environment (Settings › This Kiosk, laptop) ─────────────
    Clear Setup's modal shell. The card itself scrolls (its scrollbar is
    chrome.css's rounded one); the header and the buttons stick to its top
@@ -1613,9 +1641,15 @@ a.kiosk-crumb:focus-visible { opacity: 1; outline: 2px solid var(--accent); outl
    left of Close/Join, which stay put. */
 .kiosk-net-foot { margin-right: auto; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .kiosk-net-foot .form-error, .kiosk-net-foot .form-notice { margin: 0; }
-/* The sign-in notice, as the startup screen's. */
-.kiosk-net-foot .page-hint { margin: 0; font-size: 13px; color: var(--text-dark); }
-.kiosk-wifi-pass { max-width: 260px; }
+/* The sign-in notice, as the startup screen's: the shell-window hint rule
+   (portal-theme.css) sets the rest of its type, so the weight and line
+   height are the dialog's own again. */
+.kiosk-net-foot .page-hint {
+  margin: 0; font-size: 13px; color: var(--text-dark); font-weight: inherit; line-height: inherit;
+}
+/* The password: its label over an input 260px wide (narrower only when the
+   footer is), whatever the message lines beside it. */
+.kiosk-wifi-pass { width: 260px; max-width: 100%; }
 
 /* ── Troubleshooting guides (wiki document renderer) ─────────────────
    Everything follows the theme tokens; only the barcode panel is forced

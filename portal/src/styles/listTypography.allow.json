@@ -96,7 +96,7 @@
   },
   {
     "file": "styles/portal-theme.css",
-    "selector": ".portal-page .eyebrow",
+    "selector": ".portal-page .eyebrow, :where(.portal-shell) > .modal-scrim .eyebrow",
     "reason": "not list content: eyebrow label (out of scope per spec)"
   },
   {
