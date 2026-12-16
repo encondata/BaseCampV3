@@ -11,10 +11,10 @@ from sqlalchemy import select
 
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
-    Asset, ProcessedScan, RawScan, StatusRule, StatusRuleAction,
-    StatusRuleExecution, SystemProcess,
+    Asset, Initiative, ProcessedScan, RawScan, ScanReprocessJob, StatusRule,
+    StatusRuleAction, StatusRuleExecution, SystemProcess,
 )
-from serversherpa.scans import worker
+from serversherpa.scans import active, worker
 from serversherpa.status_rules.engine import invalidate_cache
 
 
@@ -290,3 +290,78 @@ async def test_rule_error_keeps_the_trace_with_the_error(db):
         assert t["outcome"] == "error" and t["matched"] is True
         assert t["matched_on"] == "serial_number"      # how far the matcher got
         assert t["error"] and "status rule failed" in t["reason"]
+
+
+async def _job_status(job_id):
+    async with get_sessionmaker()() as check:
+        return await check.get(ScanReprocessJob, job_id)
+
+
+async def _until_job(job_id, wanted, tries=100):
+    row = None
+    for _ in range(tries):
+        row = await _job_status(job_id)
+        if row.status in wanted:
+            break
+        await asyncio.sleep(0.05)
+    return row
+
+
+async def _move_with_job(db, *, status, mode="dry_run"):
+    move = Initiative(name="Move R", initiative_type="move",
+                      status="in_progress")
+    db.add(move)
+    await db.flush()
+    job = ScanReprocessJob(initiative_id=move.id, mode=mode, status=status,
+                           started_at=(datetime.now(UTC)
+                                       if status == "running" else None))
+    db.add(job)
+    await db.commit()
+    return job.id
+
+
+async def test_run_forever_runs_a_queued_reprocess_job(db):
+    job_id = await _move_with_job(db, status="queued")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        row = await _until_job(job_id, ("done", "failed"))
+        assert row.status == "done", row.error
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_run_forever_fails_jobs_left_running(db):
+    job_id = await _move_with_job(db, status="running")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        row = await _until_job(job_id, ("failed", "done"))
+        assert row.status == "failed"
+        assert row.error == "The scan worker stopped before it finished"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_standby_worker_claims_no_job(db, monkeypatch):
+    class Standby(active.ActiveLock):
+        held = False
+        reason = "taken"
+
+        async def acquire(self):
+            return False
+
+        async def check(self):
+            return False
+
+    monkeypatch.setattr(active, "ActiveLock", Standby)
+    queued = await _move_with_job(db, status="queued")
+    running = await _move_with_job(db, status="running")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.5)
+        assert (await _job_status(queued)).status == "queued"
+        assert (await _job_status(running)).status == "running"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

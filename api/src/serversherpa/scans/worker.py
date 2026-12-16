@@ -15,7 +15,14 @@ an asset's (and its container's) current status before changing it, so
 `plan_groups` first works out what each scan touches and puts scans that
 share an asset, container or person in one group; a group runs one scan
 at a time in raw id order, groups run side by side. The result is the
-same as running the batch one scan at a time in arrival order."""
+same as running the batch one scan at a time in arrival order.
+
+Reprocess jobs (scans/reprocess.py, the developer tool that replays a
+move's last 24 hours of scans) run here too, between batches: the worker
+holding the lock claims one queued job per loop and runs it to the end
+before the next pass. Standby and paused workers claim none. Each time the
+worker takes the lock it first fails any job still marked running, since
+the only worker that could have been running it is gone."""
 
 import asyncio
 import logging
@@ -27,7 +34,7 @@ from serversherpa.config import get_settings
 from serversherpa.db.models import (
     Asset, ContainerAsset, ProcessedScan, RawScan, StatusRuleExecution,
 )
-from serversherpa.scans import active
+from serversherpa.scans import active, reprocess
 from serversherpa.scans.matching import Match, match_scan, trace_record
 from serversherpa.scans.wake import WakeListener
 from serversherpa.status_rules.engine import RuleExecutionError, apply_rules
@@ -337,6 +344,7 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
         # The rate window opens with the first pass that handles a scan after
         # the last rate line, so idle time before a burst is not counted.
         window_start: float | None = None
+        was_holding = False
         while True:
             # read-only mode's "also pause background services": idle (still
             # heart-beating as paused) until the flag clears — no work lost.
@@ -358,9 +366,28 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
                 logger.info("scan-matching worker %s", _STATE_WORDS[reason])
                 state = reason
             if not holding:
+                was_holding = False
                 # Standby: claim nothing, ignore wake-up signals, try again
                 # next poll.
                 await asyncio.sleep(poll_seconds)
+                continue
+            if not was_holding:
+                # Newly the lock holder: a job still running was left by a
+                # worker that is gone, so fail it. Only the holder may do
+                # this; a standby worker would fail the active one's job.
+                try:
+                    await reprocess.fail_stale_jobs(maker)
+                except Exception:
+                    logger.exception("could not fail stale reprocess jobs")
+            was_holding = True
+            # A queued reprocess job runs before the next scan pass.
+            try:
+                job_id = await reprocess.claim_next_job(maker)
+            except Exception:
+                logger.exception("could not claim a reprocess job")
+                job_id = None
+            if job_id is not None:
+                await reprocess.run_job(maker, job_id)
                 continue
             # Cleared before the pass: a scan saved during it still ends
             # the wait after it.
