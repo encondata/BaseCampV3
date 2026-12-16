@@ -54,6 +54,29 @@ async def test_retention_row_cap(db):
     assert newest == "m24"
 
 
+async def test_retention_trims_every_process_via_skip_scan(db):
+    await _set_logging(db, local_max_rows_per_process=4)
+    await _fill(db, "ret-first", 9)
+    await _fill(db, "ret-mid", 7)
+    await _fill(db, "ret-zlast", 6)                   # sorts last
+    await log_service.enforce_retention(db)
+    assert await _count(db, "ret-first") == 4
+    assert await _count(db, "ret-mid") == 4
+    assert await _count(db, "ret-zlast") == 4
+
+
+def test_retention_due_on_first_call():
+    assert log_service._retention_due(1000.0, None) is True
+
+
+def test_retention_not_due_before_five_minutes():
+    assert log_service._retention_due(1299.0, 1000.0) is False
+
+
+def test_retention_due_at_five_minutes():
+    assert log_service._retention_due(1300.0, 1000.0) is True
+
+
 async def test_retention_age_cap(db):
     await _set_logging(db, local_max_age_days=7)
     await _fill(db, "ret-age", 3, age_days=10)
