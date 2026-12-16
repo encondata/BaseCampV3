@@ -4,9 +4,8 @@ Grows a section per entity as they land (users today; clients, projects,
 sites, assets later). Results are scoped by the caller's roles.
 """
 
-import sqlalchemy as sa
 from fastapi import APIRouter, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import Text, cast, func, or_, select
 
 from serversherpa.access.scope import scope_conditions
 from serversherpa.api.deps import CurrentUser, DbSession
@@ -25,6 +24,7 @@ from serversherpa.db.models import (
     UserAccount,
 )
 from serversherpa.db.ordering import natural
+from serversherpa.services.asset_lookup import MIN_TRIGRAM_CHARS
 from serversherpa.services.move_password import KIOSK_MOVE_SOURCE
 
 router = APIRouter(prefix="/search", tags=["search"])
@@ -32,21 +32,31 @@ router = APIRouter(prefix="/search", tags=["search"])
 LIMIT_PER_KIND = 8
 
 
-def asset_match(needle: str):
+def _text_if_indexable(column, term_len: int):
+    """CITEXT column cast to text so the `col::text` trigram index applies, but
+    only for terms long enough to have trigrams. Shorter terms keep the plain
+    column (a seq scan is cheapest); the different SQL text also gives each
+    shape its own prepared statement, so a cached generic plan cannot force
+    the trigram index onto a 1-2 character term."""
+    return cast(column, Text) if term_len >= MIN_TRIGRAM_CHARS else column
+
+
+def asset_match(needle: str, term_len: int):
     """Asset serial / name / RFID substring match. These columns are CITEXT and
-    the trigram indexes are on `col::text`, so each side is cast to text."""
+    the trigram indexes are on `col::text`, so the column (not the pattern) is
+    cast to text. `term_len` is the length of the search term inside `needle`."""
     return or_(
-        sa.cast(Asset.serial_number, sa.Text).ilike(needle),
-        sa.cast(Asset.name, sa.Text).ilike(needle),
-        sa.cast(Asset.rfid_tag, sa.Text).ilike(needle),
+        _text_if_indexable(Asset.serial_number, term_len).ilike(needle),
+        _text_if_indexable(Asset.name, term_len).ilike(needle),
+        _text_if_indexable(Asset.rfid_tag, term_len).ilike(needle),
     )
 
 
-def container_match(needle: str):
+def container_match(needle: str, term_len: int):
     """Container name / RFID substring match (cast for the trigram indexes)."""
     return or_(
-        sa.cast(Container.name, sa.Text).ilike(needle),
-        sa.cast(Container.rfid_tag, sa.Text).ilike(needle),
+        _text_if_indexable(Container.name, term_len).ilike(needle),
+        _text_if_indexable(Container.rfid_tag, term_len).ilike(needle),
     )
 
 
@@ -56,7 +66,8 @@ async def global_search(
     db: DbSession,
     q: str = Query(min_length=1, max_length=120),
 ) -> SearchOut:
-    needle = f"%{q.strip()}%"
+    term = q.strip()
+    needle = f"%{term}%"
     results: list[SearchResult] = []
 
     # people with accounts — gated on users:view
@@ -114,7 +125,7 @@ async def global_search(
 
     # assets — serial / name / rfid; row-scoped for client actors
     if user.access.can("assets", "view"):
-        query = select(Asset).where(asset_match(needle))
+        query = select(Asset).where(asset_match(needle, len(term)))
         cond = scope_conditions("assets", user.access, user.person.id)
         if cond is not None:
             query = query.where(cond)
@@ -148,7 +159,7 @@ async def global_search(
 
     # containers — name / rfid; internal-only resource, no row scoping
     if user.access.can("containers", "view"):
-        query = select(Container).where(container_match(needle))
+        query = select(Container).where(container_match(needle, len(term)))
         containers = (await db.scalars(
             query.order_by(natural(Container.name)).limit(LIMIT_PER_KIND))).all()
         results.extend(

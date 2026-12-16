@@ -29,14 +29,14 @@ down_revision: str | None = "0134"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# (name, table, column list) for the plain btree indexes.
+# (name, table, column list as written after USING btree) for the plain btree indexes.
 _BTREE = [
-    ("ix_log_entries_at", "log_entries", "at"),
-    ("ix_assets_name", "assets", "name"),
+    ("ix_log_entries_at", "log_entries", "(at)"),
+    ("ix_assets_name", "assets", "(name)"),
     ("ix_people_rfid_tag_lower", "people", "(lower(rfid_tag))"),
     ("ix_status_rule_executions_processed_scan_id", "status_rule_executions",
-     "processed_scan_id"),
-    ("ix_truck_containers_container_id", "truck_containers", "container_id"),
+     "(processed_scan_id)"),
+    ("ix_truck_containers_container_id", "truck_containers", "(container_id)"),
 ]
 
 # (name, table, column) for the GIN trigram indexes on the CITEXT columns.
@@ -48,7 +48,7 @@ _TRGM = [
     ("ix_containers_rfid_tag_trgm", "containers", "rfid_tag"),
 ]
 
-# name -> (table, definition after "ON <table> USING btree"), each covered by
+# (name, table, definition after "ON <table> USING btree") tuples, each covered by
 # a unique index that starts with the same column.
 _DROPPED = [
     ("raw_scans_scanned_at_idx", "raw_scans", "(scanned_at DESC)"),
@@ -62,7 +62,6 @@ _DROPPED = [
 
 def upgrade() -> None:
     for name, table, cols in _BTREE:
-        cols = cols if cols.startswith("(") else f"({cols})"
         op.execute(f"CREATE INDEX {name} ON {table} USING btree {cols}")
     for name, table, col in _TRGM:
         op.execute(f"CREATE INDEX {name} ON {table} USING gin "

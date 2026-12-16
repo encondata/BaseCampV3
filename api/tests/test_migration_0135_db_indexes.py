@@ -12,25 +12,32 @@ from tests.test_migration_0099_kiosk_config import _alembic
 
 THROWAWAY_DB = os.environ.get("SS_TEST_DB", "serversherpa_test") + "_m0135"
 
+# fragment after "CREATE INDEX <name> " as pg_indexes prints it
 ADDED = {
-    "ix_log_entries_at": "(at)",
-    "ix_assets_name": "(name)",
-    "ix_people_rfid_tag_lower": "lower(",
-    "ix_assets_name_trgm": "gin_trgm_ops",
-    "ix_assets_serial_number_trgm": "gin_trgm_ops",
-    "ix_assets_rfid_tag_trgm": "gin_trgm_ops",
-    "ix_containers_name_trgm": "gin_trgm_ops",
-    "ix_containers_rfid_tag_trgm": "gin_trgm_ops",
-    "ix_status_rule_executions_processed_scan_id": "(processed_scan_id)",
-    "ix_truck_containers_container_id": "(container_id)",
+    "ix_log_entries_at": "ON public.log_entries USING btree (at)",
+    "ix_assets_name": "ON public.assets USING btree (name)",
+    "ix_people_rfid_tag_lower": "ON public.people USING btree (lower(rfid_tag))",
+    "ix_assets_name_trgm": "ON public.assets USING gin (((name)::text) gin_trgm_ops)",
+    "ix_assets_serial_number_trgm":
+        "ON public.assets USING gin (((serial_number)::text) gin_trgm_ops)",
+    "ix_assets_rfid_tag_trgm": "ON public.assets USING gin (((rfid_tag)::text) gin_trgm_ops)",
+    "ix_containers_name_trgm": "ON public.containers USING gin (((name)::text) gin_trgm_ops)",
+    "ix_containers_rfid_tag_trgm":
+        "ON public.containers USING gin (((rfid_tag)::text) gin_trgm_ops)",
+    "ix_status_rule_executions_processed_scan_id":
+        "ON public.status_rule_executions USING btree (processed_scan_id)",
+    "ix_truck_containers_container_id":
+        "ON public.truck_containers USING btree (container_id)",
 }
 DROPPED = {
-    "raw_scans_scanned_at_idx": "(scanned_at DESC)",
-    "initiative_assets_initiative_idx": "(initiative_id)",
-    "initiative_people_initiative_idx": "(initiative_id)",
-    "initiative_links_parent_idx": "(parent_id)",
-    "device_dhcp_leases_device_idx": "(device_id)",
-    "site_survey_data_site_idx": "(site_id)",
+    "raw_scans_scanned_at_idx": "ON public.raw_scans USING btree (scanned_at DESC)",
+    "initiative_assets_initiative_idx":
+        "ON public.initiative_assets USING btree (initiative_id)",
+    "initiative_people_initiative_idx":
+        "ON public.initiative_people USING btree (initiative_id)",
+    "initiative_links_parent_idx": "ON public.initiative_links USING btree (parent_id)",
+    "device_dhcp_leases_device_idx": "ON public.device_dhcp_leases USING btree (device_id)",
+    "site_survey_data_site_idx": "ON public.site_survey_data USING btree (site_id)",
 }
 
 
@@ -58,7 +65,7 @@ async def _defs(db):
 async def test_added_indexes_exist_and_dropped_are_gone(db):
     defs = await _defs(db)
     for name, fragment in ADDED.items():
-        assert fragment in defs[name], name
+        assert defs[name].endswith(fragment), (name, defs[name])
     assert not set(DROPPED) & set(defs)
 
 
@@ -91,8 +98,8 @@ def test_downgrade_restores_the_old_indexes_and_upgrade_again(throwaway_url):
             "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'"
         ).fetchall())
     assert not set(ADDED) & set(defs)
-    for name, cols in DROPPED.items():
-        assert f"USING btree {cols}" in defs[name], name
+    for name, fragment in DROPPED.items():
+        assert defs[name].endswith(fragment), (name, defs[name])
     _alembic(throwaway_url, "upgrade", "head")
     with psycopg.connect(sync, autocommit=True) as conn:
         names = {r[0] for r in conn.execute("SELECT indexname FROM pg_indexes").fetchall()}
