@@ -19,5 +19,6 @@ async def test_raw_scans_has_the_paging_indexes(db):
 
 async def test_the_older_indexes_are_untouched(db):
     defs = await _index_defs(db)
-    assert {"raw_scans_scanned_at_idx", "raw_scans_scanned_value_idx",
-            "raw_scans_match_attempted_idx"} <= set(defs)
+    # raw_scans_scanned_at_idx is not listed: 0135 dropped it as a duplicate of
+    # raw_scans_scanned_at_id_idx.
+    assert {"raw_scans_scanned_value_idx", "raw_scans_match_attempted_idx"} <= set(defs)
