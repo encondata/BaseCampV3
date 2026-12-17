@@ -589,6 +589,9 @@ it('a row from a reprocess job carries a neutral Reprocess chip after its result
   const replayed = (await screen.findByText('REPLAYED')).closest('.row-main') as HTMLElement;
   const chips = [...replayed.querySelectorAll('.chip')].map((c) => [c.className, c.textContent]);
   expect(chips).toEqual([['chip c-green', 'Executed'], ['chip tag', 'Reprocess']]);
+  // either chip can be cut short in the 190px cell, so both name themselves on hover
+  expect([...replayed.querySelectorAll('.chip')].map((c) => c.getAttribute('title')))
+    .toEqual(['Executed', 'Run by Reprocess scans']);
 
   const live = screen.getByText('LIVE').closest('.row-main') as HTMLElement;
   expect(live.textContent).not.toContain('Reprocess');

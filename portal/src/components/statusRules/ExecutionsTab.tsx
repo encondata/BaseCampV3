@@ -198,8 +198,10 @@ export default function ExecutionsTab({ onCount, ruleId, onRuleChange }: {
                     )}
                   </div>
                   <div className="cell exec-result">
-                    <span className={result.cls}>{result.label}</span>
-                    {exec.reprocess_job_id && <span className="chip tag">Reprocess</span>}
+                    <span className={result.cls} title={result.label}>{result.label}</span>
+                    {exec.reprocess_job_id && (
+                      <span className="chip tag" title="Run by Reprocess scans">Reprocess</span>
+                    )}
                   </div>
                   <div className="cell cell-line" title={titleFor(actionsText)}>
                     {actionsText}

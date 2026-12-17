@@ -22,9 +22,9 @@ import {
   type ScanReprocessChange, type ScanReprocessJob, type ScanReprocessMode, type ScanReprocessMove,
   type ScanReprocessResults,
 } from '../lib/api';
+import { clockTime } from '../lib/format';
 import '../styles/directory.css';
 import '../styles/profile.css'; /* .btn-solid, .pf-error */
-import '../styles/reports.css'; /* the dialog's header */
 import '../styles/reprocess-scans.css';
 
 const POLL_MS = 2000;
@@ -40,6 +40,7 @@ const CHANGE_COLUMNS: DataTableColumn[] = [
   { key: 'move_status', label: 'Move status' },
   { key: 'asset_status', label: 'Asset status' },
   { key: 'location', label: 'Location' },
+  { key: 'verified', label: 'Verified' },
   { key: 'hand_edit', label: 'Hand edit', width: '120px' },
 ];
 
@@ -54,9 +55,13 @@ function pairText<T>(pair: [T | null, T | null], show: (v: T | null) => string):
   return `${show(pair[0])} → ${show(pair[1])}`;
 }
 
-/** Site and detail joined by a comma; "—" when neither is set. */
+const isSet = (v: string | null) => v != null && v !== '';
+
+/** Site and detail joined by a comma; "—" for a missing site, and alone
+ *  when neither is set. */
 function placeText(site: string | null, detail: string | null): string {
-  return [site, detail].filter((v) => v != null && v !== '').join(', ') || '—';
+  if (!isSet(detail)) return isSet(site) ? site as string : '—';
+  return `${isSet(site) ? site : '—'}, ${detail}`;
 }
 
 function locationCell(c: ScanReprocessChange): string {
@@ -65,10 +70,25 @@ function locationCell(c: ScanReprocessChange): string {
   return before === after ? '—' : `${before} → ${after}`;
 }
 
-function summary(mode: ScanReprocessMode, r: ScanReprocessResults): string {
-  const dry = mode === 'dry_run';
+/** The verified flags that changed, one line each ("Source: No → Yes");
+ *  "—" when neither did. A flag that was never set reads No. */
+function verifiedCell(c: ScanReprocessChange) {
+  const yesNo = (v: boolean | null) => (v ? 'Yes' : 'No');
+  const lines = ([['Source', c.source_verified], ['Destination', c.destination_verified]] as const)
+    .filter(([, pair]) => yesNo(pair[0]) !== yesNo(pair[1]))
+    .map(([side, pair]) => `${side}: ${yesNo(pair[0])} → ${yesNo(pair[1])}`);
+  if (lines.length === 0) return '—';
+  return <>{lines.map((line) => <div key={line}>{line}</div>)}</>;
+}
+
+/** Assets and containers the run changed (or would change). */
+const changeCount = (r: ScanReprocessResults) => r.assets_changed + r.containers_changed;
+
+function summary(job: ScanReprocessJob, r: ScanReprocessResults): string {
+  const dry = job.mode === 'dry_run';
+  const at = job.finished_at ? ` at ${clockTime(job.finished_at)}` : '';
   return [
-    dry ? 'Dry run' : 'Applied',
+    `${dry ? 'Dry run' : 'Applied'}${at}`,
     count(r.scans, 'scan'),
     `${count(r.assets_changed, 'asset')} ${dry ? 'would change' : 'changed'}`,
     `${r.assets_unchanged} unchanged`,
@@ -92,23 +112,29 @@ function Results({ job, statusLabel, onApply }: {
       pairText(c.move_status, statusLabel),
       pairText(c.asset_status, statusLabel),
       locationCell(c),
+      verifiedCell(c),
       c.hand_edit_overwritten ? <span key="h" className="chip c-amber">Overwritten</span> : '—',
     ],
   }));
   const skipped: DataTableRow[] = Object.entries(r.skipped).map(([reason, n]) => ({
     key: reason, cells: [SKIP_REASONS.get(reason) ?? reason, String(n)],
   }));
+  const dry = job.mode === 'dry_run';
+  // Containers changed are counted in the summary, not listed.
+  let empty = '';
+  if (changeCount(r) === 0) empty = dry ? 'Nothing would change.' : 'Nothing changed.';
+  else if (rows.length === 0) empty = dry ? 'No asset would change.' : 'No asset changed.';
   return (
     <>
       <div className="rs-bar">
-        <p className="rs-summary">{summary(job.mode, r)}</p>
+        <p className="rs-summary">{summary(job, r)}</p>
         {onApply && (
           <button type="button" className="btn-solid" onClick={onApply}>Apply to move…</button>
         )}
       </div>
       <div className="detail-block">
-        {rows.length === 0 ? (
-          <p className="page-hint">{job.mode === 'dry_run' ? 'Nothing would change.' : 'Nothing changed.'}</p>
+        {empty ? (
+          <p className="page-hint">{empty}</p>
         ) : (
           <>
             <p className="eyebrow-sm">Changes</p>
@@ -145,8 +171,9 @@ function ApplyModal({ move, results, onClose, onQueued }: {
   };
   return (
     <StandardModal eyebrow="Reprocess scans" title={`Apply to ${move}`} cardClass="rs-confirm-card"
-      description={`Replays ${count(results.scans, 'scan')} and changes ${count(results.assets_changed, 'asset')}. `
-        + "This can't be undone."}
+      description={`Replays ${count(results.scans, 'scan')} and changes ${count(results.assets_changed, 'asset')}`
+        + (results.containers_changed > 0 ? ` and ${count(results.containers_changed, 'container')}` : '')
+        + ". This can't be undone."}
       busy={busy} onClose={onClose}
       footer={(
         <>
@@ -164,6 +191,7 @@ export default function ReprocessScans() {
   const [moves, setMoves] = useState<ScanReprocessMove[] | null>(null);
   const [movesError, setMovesError] = useState('');
   const [labels, setLabels] = useState<Map<string, string>>(new Map());
+  const [moveLabels, setMoveLabels] = useState<Map<string, string>>(new Map());
   const [moveId, setMoveId] = useState('');
   const [job, setJob] = useState<ScanReprocessJob | null>(null);
   const [error, setError] = useState('');
@@ -183,12 +211,17 @@ export default function ReprocessScans() {
     listScanReprocessMoves()
       .then((list) => { if (alive) setMoves(list); })
       .catch(() => { if (alive) setMovesError("Couldn't load the moves."); });
-    // the asset vocabulary labels both the move status and the asset status;
-    // without it a status reads as its key
+    // the asset vocabulary labels both the move status and the asset status,
+    // the initiative vocabulary the move's own status in the picker;
+    // without them a status reads as its key
     listStatusValues()
       .then((values) => {
         if (alive) {
-          setLabels(new Map(values.filter((v) => v.record_type === 'asset').map((v) => [v.key, v.label])));
+          const vocab = (type: string) => new Map(
+            values.filter((v) => v.record_type === type).map((v) => [v.key, v.label]),
+          );
+          setLabels(vocab('asset'));
+          setMoveLabels(vocab('initiative'));
         }
       })
       .catch(() => {});
@@ -206,6 +239,8 @@ export default function ReprocessScans() {
           if (!alive || shownMove.current !== next.initiative_id) return;
           setJob(next);
           setPollError('');
+          // the job is over, so a message from before it (the 409) is stale
+          if (!isActive(next)) setError('');
         })
         .catch(() => {
           if (!alive) return;
@@ -250,8 +285,10 @@ export default function ReprocessScans() {
       return null;
     } catch (err) {
       if (err instanceof ApiError && err.code === 'reprocess_in_progress') {
-        setError(IN_PROGRESS);
-        void loadLatest(id);
+        if (shownMove.current === id) {
+          setError(IN_PROGRESS);
+          void loadLatest(id);
+        }
         return null;
       }
       return "Couldn't start the reprocess. Try again.";
@@ -259,10 +296,11 @@ export default function ReprocessScans() {
   };
 
   const runDry = async () => {
+    const id = moveId;
     setStarting(true);
     setError('');
     const err = await start('dry_run');
-    if (err) setError(err);
+    if (err && shownMove.current === id) setError(err);
     setStarting(false);
   };
 
@@ -272,15 +310,17 @@ export default function ReprocessScans() {
     return err;
   };
 
-  const options = useMemo<ComboOption[]>(() => (moves ?? []).map((m) => ({
-    value: m.initiative_id, label: `${m.name} · ${count(m.scans, 'scan')}`,
-  })), [moves]);
+  const options = useMemo<ComboOption[]>(() => (moves ?? []).map((m) => {
+    const status = m.status ? ` (${moveLabels.get(m.status) ?? m.status})` : '';
+    return { value: m.initiative_id, label: `${m.name}${status} · ${count(m.scans, 'scan')}` };
+  }), [moves, moveLabels]);
 
   const statusLabel = useCallback((v: string | null) => (v == null ? '—' : labels.get(v) ?? v), [labels]);
 
   const moveName = moves?.find((m) => m.initiative_id === moveId)?.name ?? job?.initiative_name ?? '';
   const active = isActive(job);
-  const canApply = job?.status === 'done' && job.mode === 'dry_run' && (job.results?.assets_changed ?? 0) > 0;
+  const canApply = job?.status === 'done' && job.mode === 'dry_run' && job.results != null
+    && changeCount(job.results) > 0;
 
   return (
     <div className="portal-page">
@@ -291,7 +331,8 @@ export default function ReprocessScans() {
           <p className="page-hint">
             Run a move&apos;s device scans from the last 24 hours through the current status rules again, oldest
             first. Portal status edits and off-move sightings aren&apos;t replayed, and no notifications are sent.
-            Rules with conditions are checked against today&apos;s statuses.
+            Rules with conditions are checked against today&apos;s statuses. Portal edits to these assets wait
+            until an Apply finishes.
           </p>
         </div>
       </div>

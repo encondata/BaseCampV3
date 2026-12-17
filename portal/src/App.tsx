@@ -323,13 +323,13 @@ export default function App() {
                 <Route path="/dev/matching-rules" element={
                   <ProtectedRoute resource="devtools"><MatchingRules /></ProtectedRoute>
                 } />
-                <Route path="/dev/reprocess-scans" element={
-                  <ProtectedRoute resource="devtools"><ReprocessScans /></ProtectedRoute>
-                } />
                 <Route path="/dev/matching-rules/versions/:id" element={
                   <ProtectedRoute resource="devtools">
                     <Suspense fallback={<div className="dir-empty">Loading…</div>}><MatchingRuleEditor /></Suspense>
                   </ProtectedRoute>
+                } />
+                <Route path="/dev/reprocess-scans" element={
+                  <ProtectedRoute resource="devtools"><ReprocessScans /></ProtectedRoute>
                 } />
                 <Route path="/me" element={<Profile />} />
                 <Route path="/me/preferences" element={<Profile />} />
