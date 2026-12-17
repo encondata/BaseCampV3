@@ -28,11 +28,12 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from serversherpa.config import get_settings
 from serversherpa.db.models import (
-    Asset, ContainerAsset, ProcessedScan, RawScan, StatusRuleExecution,
+    Asset, ContainerAsset, ProcessedScan, RawScan, ScanReprocessJob,
+    StatusRuleExecution,
 )
 from serversherpa.scans import active, reprocess
 from serversherpa.scans.matching import Match, match_scan, trace_record
@@ -40,6 +41,24 @@ from serversherpa.scans.wake import WakeListener
 from serversherpa.status_rules.engine import RuleExecutionError, apply_rules
 
 logger = logging.getLogger("serversherpa.scans.worker")
+
+
+async def _fail_job_left_running(maker, job_id, exc: Exception) -> None:
+    """Best effort, after `run_job` raised: mark the job failed if it is
+    still running, so its move isn't blocked until the worker restarts."""
+    text = (f"The scan worker couldn't finish the job: "
+            f"{str(exc) or type(exc).__name__}")[:2000]
+    try:
+        async with maker() as db:
+            await db.execute(
+                update(ScanReprocessJob)
+                .where(ScanReprocessJob.id == job_id,
+                       ScanReprocessJob.status == "running")
+                .values(status="failed", error=text,
+                        finished_at=datetime.now(UTC)))
+            await db.commit()
+    except Exception:
+        logger.exception("reprocess job %s: could not mark it failed", job_id)
 
 FRESH_LIMIT = 200   # first-attempt rows claimed per pass
 BATCH_LIMIT = 50    # retry-sweep rows claimed per pass
@@ -389,10 +408,11 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if job_id is not None:
                 try:
                     await reprocess.run_job(maker, job_id)
-                except Exception:
+                except Exception as exc:
                     # run_job records a failed replay itself; this is its
                     # own bookkeeping failing (a dropped connection).
                     logger.exception("reprocess job %s could not run", job_id)
+                    await _fail_job_left_running(maker, job_id, exc)
                 continue
             # Cleared before the pass: a scan saved during it still ends
             # the wait after it.

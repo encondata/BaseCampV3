@@ -2,6 +2,7 @@
 first, through the current status rules. A dry run reports and keeps
 nothing; an Apply keeps everything or, on a failure, nothing."""
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,9 +14,9 @@ from serversherpa.db.models import (
     ProcessedScan, ScanReprocessJob, Site, StatusRule, StatusRuleAction,
     StatusRuleExecution,
 )
-from serversherpa.scans import reprocess
+from serversherpa.scans import record_json, reprocess
 from serversherpa.status_rules.catalog import ACTIONS, ActionDef
-from serversherpa.status_rules.engine import invalidate_cache
+from serversherpa.status_rules.engine import RuleExecutionError, invalidate_cache
 
 A, B, C = "rfid_1_cage_exit", "rfid_2_loading_dock", "rfid_3_staging"
 
@@ -90,12 +91,20 @@ async def _run(db, move, mode):
 
 
 async def _abc(db, move, assets):
+    """Each asset scanned A, then B, then C, ten minutes apart. Inserted out
+    of order (C, A, B, last asset first), so only the replay's own ordering
+    puts them right."""
+    now = datetime.now(UTC)
     raw = 1
-    for a in assets:
-        for status, ago in ((A, 30), (B, 20), (C, 10)):
-            db.add(_scan(a, move, status, ago, raw_id=raw))
+    for i, a in reversed(list(enumerate(assets))):
+        for status, ago in ((C, 10), (A, 30), (B, 20)):
+            scan = _scan(a, move, status, ago, raw_id=raw)
+            # asset i's scans a second after asset i-1's
+            scan.scanned_at = scan.processed_at = (
+                now - timedelta(minutes=ago, seconds=-i))
+            db.add(scan)
+            await db.flush()
             raw += 1
-    await db.flush()
 
 
 async def _move_rows(move):
@@ -152,12 +161,29 @@ async def test_dry_run_reports_and_changes_nothing(db):
             AuditLog.action == "scans_reprocess"))).all() == []
 
 
-async def test_apply_replays_oldest_first_and_tags_executions(db):
+def _spy_order(monkeypatch) -> list:
+    """Record (asset id, status) for each scan the replay runs, in order."""
+    order = []
+    real = reprocess.apply_rules
+
+    async def spy(db, scan, **kw):
+        order.append((scan.asset_id, scan.status))
+        return await real(db, scan, **kw)
+
+    monkeypatch.setattr(reprocess, "apply_rules", spy)
+    return order
+
+
+async def test_apply_replays_oldest_first_and_tags_executions(db, monkeypatch):
     move, assets = await _scene(db)
     await _abc(db, move, assets)
+    order = _spy_order(monkeypatch)
     job = await _run(db, move, "apply")
 
     assert job.status == "done", job.error
+    # oldest first across the move, though inserted C, A, B, last asset first
+    a1, a2 = assets[0].id, assets[1].id
+    assert order == [(a1, A), (a2, A), (a1, B), (a2, B), (a1, C), (a2, C)]
     assert job.results["scans"] == 6
     assert job.results["executions"] == 6
     assert await _move_rows(move) == [
@@ -172,6 +198,73 @@ async def test_apply_replays_oldest_first_and_tags_executions(db):
         assert log.entity_id == str(move.id)
         assert log.changes == {"job_id": str(job.id), "scans": 6,
                                "assets_changed": 2}
+        # the Scan Raw view says which executions are replays
+        ps = (await check.scalars(select(ProcessedScan).where(
+            ProcessedScan.status == C).limit(1))).one()
+        record = await record_json.processed_scan_record(check, ps)
+        assert [r["reprocess_job_id"] for r in record["rules"]] == [job.id]
+
+
+async def test_same_scan_time_replays_in_processed_order(db, monkeypatch):
+    """Two scans with one scanned_at replay in the order they were
+    processed, whatever their ids or the order they were saved in."""
+    move, assets = await _scene(db, n_assets=1)
+    asset = assets[0]
+    first, second = _scan(asset, move, A, 10, raw_id=1), \
+        _scan(asset, move, B, 10, raw_id=2)
+    second.scanned_at = first.scanned_at
+    second.processed_at = first.processed_at + timedelta(seconds=1)
+    # ids in the opposite order, so an id tie-break alone would get it wrong
+    first.id = uuid.UUID(int=2)
+    second.id = uuid.UUID(int=1)
+    db.add(second)
+    await db.flush()
+    db.add(first)
+    await db.flush()
+    order = _spy_order(monkeypatch)
+    job = await _run(db, move, "apply")
+
+    assert job.status == "done", job.error
+    assert order == [(asset.id, A), (asset.id, B)]
+    assert await _move_rows(move) == [("test-server-01", B, B)]
+
+
+async def test_apply_keeps_nothing_when_the_job_was_failed_meanwhile(
+        db, monkeypatch):
+    """A worker that took the lock after this one lost it fails the job as
+    stale. The replay that finishes later keeps nothing and leaves the job
+    failed."""
+    move, assets = await _scene(db)
+    await _abc(db, move, assets)
+    real = reprocess._replay
+
+    async def replay_then_lose_the_lock(db, maker, job_id, *args):
+        results = await real(db, maker, job_id, *args)
+        assert await reprocess.fail_stale_jobs(maker) == 1
+        return results
+
+    monkeypatch.setattr(reprocess, "_replay", replay_then_lose_the_lock)
+    job = await _run(db, move, "apply")
+
+    assert job.status == "failed"
+    assert job.error == reprocess.STALE_ERROR
+    assert job.results is None
+    assert await _move_rows(move) == [
+        ("test-server-01", "loaded_in_system", "unknown"),
+        ("test-server-02", "loaded_in_system", "unknown")]
+    assert await _executions() == []
+    async with get_sessionmaker()() as check:
+        assert (await check.scalars(select(AuditLog).where(
+            AuditLog.action == "scans_reprocess"))).all() == []
+
+
+def test_error_text_names_a_cause_with_no_message():
+    exc = RuleExecutionError(None, "Set C", ValueError())
+    exc.__cause__ = ValueError()
+    at = datetime(2026, 12, 16, 14, 5, tzinfo=UTC)
+    text = reprocess._error_text(exc, {"value": "SN-1", "scanned_at": at})
+    assert text == "Rule 'Set C' failed on SN-1 at 2026-12-16 14:05 UTC: ValueError"
+    assert reprocess._error_text(RuntimeError(), {}) == "RuntimeError"
 
 
 async def test_progress_is_written_as_it_goes(db, monkeypatch):

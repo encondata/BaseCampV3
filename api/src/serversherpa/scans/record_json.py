@@ -136,7 +136,7 @@ async def _rules(db: AsyncSession, ps: ProcessedScan) -> list[dict]:
              "duration_ms": r.duration_ms,
              "actions": [a for a in (r.actions_applied or [])
                          if not (isinstance(a, dict) and "match" in a)],
-             "error": r.error}
+             "error": r.error, "reprocess_job_id": r.reprocess_job_id}
             for r in rows]
 
 

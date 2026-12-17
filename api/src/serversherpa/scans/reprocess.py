@@ -189,8 +189,8 @@ def _error_text(exc: Exception, current: dict) -> str:
         at = current["scanned_at"].astimezone(UTC).strftime("%Y-%m-%d %H:%M")
         cause = exc.__cause__ if exc.__cause__ is not None else exc
         return (f"Rule '{exc.rule_name}' failed on {current['value']} "
-                f"at {at} UTC: {cause}")
-    return str(exc)
+                f"at {at} UTC: {str(cause) or type(cause).__name__}")
+    return str(exc) or type(exc).__name__
 
 
 async def _mark_failed(maker, job_id: uuid.UUID, exc: Exception,
@@ -245,7 +245,20 @@ async def run_job(maker, job_id: uuid.UUID) -> None:
                         job.finished_at = datetime.now(UTC)
                         await save.commit()
                 else:
-                    job = await db.get(ScanReprocessJob, job_id)
+                    # Lock the job row before writing its result. If it is no
+                    # longer running (a worker that took the lock after this
+                    # one lost it failed it as stale), keep nothing.
+                    job = await db.scalar(
+                        select(ScanReprocessJob)
+                        .where(ScanReprocessJob.id == job_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True))
+                    if job is None or job.status != "running":
+                        await db.rollback()
+                        logger.warning(
+                            "reprocess job %s is no longer running; its "
+                            "apply was rolled back", job_id)
+                        return
                     job.results = results
                     job.status = "done"
                     job.scans_done = results["scans"]
