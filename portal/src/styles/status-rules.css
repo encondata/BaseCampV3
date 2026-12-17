@@ -39,6 +39,11 @@
   color: var(--text-dark);
 }
 
+/* the Result cell: the result chip, then a replay's Reprocess chip, which never shrinks
+ * (the result chip gives way; both carry a title) */
+.exec-result { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.exec-result .chip.tag { flex-shrink: 0; }
+
 /* An opened Executions row (ExecutionDetail): the Details | Raw switch, then the Matched and
  * Actions tables. Below their floors the tables scroll sideways with the slim themed bar, never
  * the browser's classic one. */

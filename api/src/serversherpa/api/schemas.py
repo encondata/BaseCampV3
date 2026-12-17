@@ -3633,6 +3633,35 @@ class StatusRuleExecutionItem(BaseModel):
     duration_ms: int
     scanned_value: str | None
     scan_status: str | None
+    reprocess_job_id: uuid.UUID | None = None
+
+
+class ScanReprocessIn(BaseModel):
+    initiative_id: uuid.UUID
+    mode: Literal["dry_run", "apply"]
+
+
+class ScanReprocessJobOut(BaseModel):
+    id: uuid.UUID
+    initiative_id: uuid.UUID
+    initiative_name: str
+    mode: str
+    status: str
+    scans_total: int
+    scans_done: int
+    results: dict | None
+    error: str | None
+    created_by_name: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class ScanReprocessMoveOut(BaseModel):
+    initiative_id: uuid.UUID
+    name: str
+    status: str
+    scans: int
 
 
 class StatusRuleExecStat(BaseModel):

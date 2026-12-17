@@ -30,6 +30,7 @@ import Dev from './pages/Dev';
 import MatchingRules from './pages/MatchingRules';
 import MoveDashboard from './pages/MoveDashboard';
 import DevDatabase from './pages/DevDatabase';
+import ReprocessScans from './pages/ReprocessScans';
 import External from './pages/External';
 import FixedReaders from './pages/FixedReaders';
 import GenerateLabels from './pages/GenerateLabels';
@@ -326,6 +327,9 @@ export default function App() {
                   <ProtectedRoute resource="devtools">
                     <Suspense fallback={<div className="dir-empty">Loading…</div>}><MatchingRuleEditor /></Suspense>
                   </ProtectedRoute>
+                } />
+                <Route path="/dev/reprocess-scans" element={
+                  <ProtectedRoute resource="devtools"><ReprocessScans /></ProtectedRoute>
                 } />
                 <Route path="/me" element={<Profile />} />
                 <Route path="/me/preferences" element={<Profile />} />

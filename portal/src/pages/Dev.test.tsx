@@ -42,7 +42,29 @@ it('lists Matching rules as a row of the standard list, and the row opens /dev/m
 it("the row's Actions menu opens /dev/matching-rules", async () => {
   const user = userEvent.setup();
   renderDev();
-  await user.click(screen.getByRole('button', { name: 'Actions' }));
+  const row = screen.getByText('Matching rules', { selector: '.cell-primary' }).closest('.dir-row') as HTMLElement;
+  await user.click(within(row).getByRole('button', { name: 'Actions' }));
   await user.click(screen.getByRole('menuitem', { name: 'Open' }));
   expect(screen.getByTestId('loc').textContent).toBe('/dev/matching-rules');
+});
+
+it('lists Reprocess scans after Matching rules, and the row opens /dev/reprocess-scans', async () => {
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter initialEntries={['/dev']}>
+      <Routes>
+        <Route path="/dev" element={<Dev />} />
+        <Route path="/dev/reprocess-scans" element={<Probe />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const names = [...document.querySelectorAll('.cell-primary')].map((c) => c.textContent);
+  expect(names.indexOf('Reprocess scans')).toBe(names.indexOf('Matching rules') + 1);
+  const row = screen.getByText('Reprocess scans', { selector: '.cell-primary' }).closest('.dir-row') as HTMLElement;
+  expect(within(row).getByText(
+    "Run a move's device scans from the last 24 hours through the status rules again, oldest first, "
+    + 'after reviewing what would change.',
+  )).toBeTruthy();
+  await user.click(row.querySelector('.row-main') as HTMLElement);
+  expect(screen.getByTestId('loc').textContent).toBe('/dev/reprocess-scans');
 });

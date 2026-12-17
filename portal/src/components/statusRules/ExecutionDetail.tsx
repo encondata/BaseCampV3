@@ -19,6 +19,7 @@ type View = 'details' | 'raw';
  *  the engine's own code. */
 export const SKIP_REASONS = new Map([
   ['no_active_initiative', "The asset isn't on a move that's in progress"],
+  ['asset_not_on_scan_move', "The asset isn't on the move this scan was for"],
   ['no_scan_location', 'The scan had no site or location'],
   ['no_asset', "The scan didn't match an asset"],
   ['no_container', 'No container to act on'],
@@ -28,6 +29,7 @@ export const SKIP_REASONS = new Map([
   ['not_in_container', "The asset isn't in a container"],
   ['nobody_to_tell', 'Nobody to notify'],
   ['notified_within_hour', 'Notified within the hour'],
+  ['not_sent_on_reprocess', 'Not sent during a reprocess'],
 ]);
 
 const MATCH_TYPES: Record<string, string> = {

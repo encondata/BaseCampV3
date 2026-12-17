@@ -291,8 +291,10 @@ async def test_worker_runs_the_asking_rules_for_a_sighting(db, seen):
         ("Asks", station.id)]
 
 
-async def test_worker_normal_scan_keeps_its_in_progress_move(db, seen):
-    station, elsewhere, _ = await _scene(db)
+async def test_worker_normal_scan_acts_in_the_move_it_names(db, seen):
+    # A normal read that names a move now acts in that move, not in the
+    # in-progress one the asset belongs to (reprocess-scans, Part 1).
+    station, _, _ = await _scene(db)
     db.add_all([_rule("Asks", priority=10, conditions=(ASKS,)),
                 _rule("Silent", priority=20)])
     raw = _raw(off_move=False, initiative_id=station.id)
@@ -309,7 +311,7 @@ async def test_worker_normal_scan_keeps_its_in_progress_move(db, seen):
                 for r in runs] == [("Asks", False, read.id),
                                    ("Silent", True, read.id)]
     assert [(c["rule_name"], c["initiative_id"]) for c in seen] == [
-        ("Silent", elsewhere.id)]
+        ("Silent", station.id)]
 
 
 async def test_worker_a_failing_off_move_rule_rolls_the_sighting_back(db):

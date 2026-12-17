@@ -288,6 +288,7 @@ async def list_executions(
         **_split_match(ex.actions_applied), "error": ex.error,
         "executed_at": ex.executed_at, "duration_ms": ex.duration_ms,
         "scanned_value": value, "scan_status": status,
+        "reprocess_job_id": ex.reprocess_job_id,
     } for ex, value, status in rows]
 
 

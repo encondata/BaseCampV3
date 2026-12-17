@@ -5334,6 +5334,8 @@ export interface StatusRuleExecution {
   actions_applied: { action_type: string; applied: boolean; reason?: string }[];
   error: string | null; executed_at: string; duration_ms: number;
   scanned_value: string | null; scan_status: string | null;
+  /** Set when the execution came from a Developer › Reprocess scans job. */
+  reprocess_job_id: string | null;
 }
 export interface StatusRuleExecStat {
   rule_id: string; run_count: number; met_count: number;
@@ -7649,6 +7651,91 @@ export const updateMatchingTestRow = (id: string, body: MatchingTestRowIn): Prom
 
 export const deleteMatchingTestRow = (id: string): Promise<void> =>
   matchingCall(`/test-rows/${encodeURIComponent(id)}`, 'DELETE');
+
+// ── reprocess scans (/devtools/scan-reprocess) ──
+// Developer › Reprocess scans: replay one move's last 24 hours of device
+// scans through the status rules, as a dry run or an Apply. The scan worker
+// runs the job; these calls queue it and read it back.
+
+export type ScanReprocessMode = 'dry_run' | 'apply';
+export type ScanReprocessStatus = 'queued' | 'running' | 'done' | 'failed';
+
+/** A move with device scans from the last 24 hours, for the picker. */
+export interface ScanReprocessMove {
+  initiative_id: string;
+  name: string;
+  status: string | null;
+  scans: number;
+}
+
+/** before → after; a status or site may be null on either side. */
+export type ScanReprocessPair<T = string> = [T | null, T | null];
+
+export interface ScanReprocessChange {
+  asset_id: string;
+  name: string | null;
+  serial_number: string | null;
+  move_status: ScanReprocessPair;
+  asset_status: ScanReprocessPair;
+  site: ScanReprocessPair;
+  location_detail: ScanReprocessPair;
+  source_verified: ScanReprocessPair<boolean>;
+  destination_verified: ScanReprocessPair<boolean>;
+  hand_edit_overwritten: boolean;
+}
+
+export interface ScanReprocessResults {
+  scans: number;
+  assets_touched: number;
+  assets_changed: number;
+  assets_unchanged: number;
+  hand_edits_overwritten: number;
+  containers_changed: number;
+  executions: number;
+  /** skipped actions, counted by the engine's reason code */
+  skipped: Record<string, number>;
+  changed: ScanReprocessChange[];
+}
+
+export interface ScanReprocessJob {
+  id: string;
+  initiative_id: string;
+  initiative_name: string;
+  mode: ScanReprocessMode;
+  status: ScanReprocessStatus;
+  scans_total: number;
+  scans_done: number;
+  results: ScanReprocessResults | null;
+  error: string | null;
+  created_by_name: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+const REPROCESS = '/devtools/scan-reprocess';
+
+async function reprocessCall<T>(path: string, method: string, body?: unknown): Promise<T> {
+  const resp = await apiFetch(`${REPROCESS}${path}`, body === undefined ? { method } : {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
+export const listScanReprocessMoves = (): Promise<ScanReprocessMove[]> =>
+  reprocessCall('/moves', 'GET');
+
+/** 409 `reprocess_in_progress` when the move already has a queued or running job. */
+export const createScanReprocess = (initiativeId: string, mode: ScanReprocessMode): Promise<ScanReprocessJob> =>
+  reprocessCall('', 'POST', { initiative_id: initiativeId, mode });
+
+export const getScanReprocess = (jobId: string): Promise<ScanReprocessJob> =>
+  reprocessCall(`/${encodeURIComponent(jobId)}`, 'GET');
+
+/** The move's latest job, or null when it never had one. */
+export const latestScanReprocess = (initiativeId: string): Promise<ScanReprocessJob | null> =>
+  reprocessCall(`?initiative_id=${encodeURIComponent(initiativeId)}`, 'GET');
 
 /* ── client groups (staff, global scope) ───────────────────────── */
 

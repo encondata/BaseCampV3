@@ -314,6 +314,7 @@ async def test_executions_list_and_filter(client, db, seeded_user):
     assert error_item["rule_id"] is None
     assert error_item["error"] == "boom"
     assert error_item["match"] is None
+    assert matched_item["reprocess_job_id"] is None
 
     resp = await client.get(
         "/status-rules/executions", headers=hdrs,
@@ -598,3 +599,21 @@ async def test_rule_schema_hides_developer_status_everywhere(client, db, seeded_
     assert all("in_transit" not in s and "racked" in s for s in await every_asset_list(admin))
     developer = await _make(db, client, "developer", "rules-dev2@test.example.com")
     assert all("in_transit" in s for s in await every_asset_list(developer))
+
+
+async def test_executions_carry_reprocess_job_id(client, db, seeded_user):
+    from serversherpa.db.models import Initiative, ScanReprocessJob
+    hdrs = await login_admin(client, db, seeded_user)
+    move = Initiative(name="Move R", initiative_type="move", status="in_progress")
+    db.add(move)
+    await db.flush()
+    job = ScanReprocessJob(initiative_id=move.id, mode="apply", status="done")
+    db.add(job)
+    await db.flush()
+    db.add(StatusRuleExecution(
+        rule_id=None, rule_name="Replayed", processed_scan_id=None,
+        conditions_met=True, actions_applied=[], error=None, duration_ms=1,
+        reprocess_job_id=job.id))
+    await db.commit()
+    items = (await client.get("/status-rules/executions", headers=hdrs)).json()
+    assert [i["reprocess_job_id"] for i in items] == [str(job.id)]

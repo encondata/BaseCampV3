@@ -1,0 +1,45 @@
+/* Developer › Reprocess scans (pages/ReprocessScans.tsx). Tokens only; the
+ * tables are DataTable, so their typography stays in directory.css. */
+
+/* the move picker: the house ComboBox at the toolbar's 34px control height,
+ * as the Executions tab's rule filter (.exec-rule-filter in status-rules.css) */
+.rs-move { flex: 0 1 auto; width: 360px; max-width: 100%; }
+.rs-move .org-select { height: 34px; padding-top: 0; padding-bottom: 0; }
+
+/* the run on screen: progress, its error, or its results */
+.rs-panel {
+  background: var(--surface);
+  border: 1px solid var(--paper-line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  min-width: 0;
+}
+.rs-panel > .page-hint,
+.rs-panel > .pf-error { margin: 0; }
+
+/* the summary line, and Apply to move… beside it so it never sits under a long table */
+.rs-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.rs-summary { margin: 0; color: var(--text-dark); }
+.rs-panel .detail-block > .page-hint { margin: 0; }
+
+/* a wide table scrolls sideways on the slim themed bar (as .exec-detail in status-rules.css) */
+.rs-panel .data-table-scroll::-webkit-scrollbar { height: 12px; }
+.rs-panel .data-table-scroll::-webkit-scrollbar-track { background: transparent; margin-inline: 16px; }
+.rs-panel .data-table-scroll::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--muted, #51606f) 45%, transparent);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+.rs-panel .data-table-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--muted, #51606f) 65%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .rs-panel .data-table-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--muted, #51606f) 45%, transparent) transparent;
+  }
+}
+
+/* ── the Apply confirm: sized to its header and buttons ─────────── */
+.modal-card.reports-modal-card.rgm-card.rs-confirm-card { width: min(560px, 96vw); max-width: 96vw; }

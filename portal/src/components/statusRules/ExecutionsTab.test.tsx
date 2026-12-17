@@ -66,7 +66,7 @@ function mkExec(overrides: Partial<StatusRuleExecution> = {}): StatusRuleExecuti
     processed_scan_id: 'scan-1', conditions_met: true, match: null,
     actions_applied: [{ action_type: 'set_asset_status', applied: true }],
     error: null, executed_at: '2026-08-30T12:00:00Z', duration_ms: 42,
-    scanned_value: 'ABC123', scan_status: 'in_transit',
+    scanned_value: 'ABC123', scan_status: 'in_transit', reprocess_job_id: null,
     ...overrides,
   };
 }
@@ -480,6 +480,22 @@ it('opening a row lists every action by name, Applied or Skipped, and why in pla
   ]);
 });
 
+it('a scan for a move the asset is not on says so in plain words', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    id: 10, scanned_value: 'WRONGMOVE', match: MATCH,
+    actions_applied: [
+      { action_type: 'set_initiative_asset_status', applied: false, reason: 'asset_not_on_scan_move' },
+    ],
+  })]);
+
+  render(<Held />);
+  await openRow(user, 'WRONGMOVE');
+
+  expect(await screen.findByText("The asset isn't on the move this scan was for")).not.toBeNull();
+});
+
 it('opening a row shows what the scan matched and how, in its own table', async () => {
   const user = userEvent.setup();
   api.listStatusRules.mockResolvedValue(RULES);
@@ -545,6 +561,40 @@ it('without the schema, actions read as their keys and the log still loads', asy
   expect(bodyRows('Actions').map((r) => r[1])).toEqual([
     'set_initiative_asset_status', 'set_asset_location_from_scan', 'set_asset_status',
   ]);
+});
+
+it('a skip during a reprocess reads "Not sent during a reprocess"', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    scanned_value: 'REPLAYED', reprocess_job_id: 'job-1',
+    actions_applied: [{ action_type: 'notify', applied: false, reason: 'not_sent_on_reprocess' }],
+  })]);
+
+  render(<Held />);
+  await openRow(user, 'REPLAYED');
+
+  expect(await screen.findByRole('table', { name: 'Actions' })).not.toBeNull();
+  expect(bodyRows('Actions')).toEqual([['1', 'Send a notification', 'Skipped', 'Not sent during a reprocess']]);
+});
+
+it('a row from a reprocess job carries a neutral Reprocess chip after its result chip', async () => {
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([
+    mkExec({ id: 2, scanned_value: 'REPLAYED', reprocess_job_id: 'job-1' }),
+    mkExec({ id: 1, scanned_value: 'LIVE' }),
+  ]);
+
+  render(<Held />);
+  const replayed = (await screen.findByText('REPLAYED')).closest('.row-main') as HTMLElement;
+  const chips = [...replayed.querySelectorAll('.chip')].map((c) => [c.className, c.textContent]);
+  expect(chips).toEqual([['chip c-green', 'Executed'], ['chip tag', 'Reprocess']]);
+  // either chip can be cut short in the 190px cell, so both name themselves on hover
+  expect([...replayed.querySelectorAll('.chip')].map((c) => c.getAttribute('title')))
+    .toEqual(['Executed', 'Run by Reprocess scans']);
+
+  const live = screen.getByText('LIVE').closest('.row-main') as HTMLElement;
+  expect(live.textContent).not.toContain('Reprocess');
 });
 
 it('a repeat notification reads "Notified within the hour"', async () => {

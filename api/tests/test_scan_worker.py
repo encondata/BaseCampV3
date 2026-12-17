@@ -11,10 +11,10 @@ from sqlalchemy import select
 
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
-    Asset, ProcessedScan, RawScan, StatusRule, StatusRuleAction,
-    StatusRuleExecution, SystemProcess,
+    Asset, Initiative, ProcessedScan, RawScan, ScanReprocessJob, StatusRule,
+    StatusRuleAction, StatusRuleExecution, SystemProcess,
 )
-from serversherpa.scans import worker
+from serversherpa.scans import active, worker
 from serversherpa.status_rules.engine import invalidate_cache
 
 
@@ -290,3 +290,184 @@ async def test_rule_error_keeps_the_trace_with_the_error(db):
         assert t["outcome"] == "error" and t["matched"] is True
         assert t["matched_on"] == "serial_number"      # how far the matcher got
         assert t["error"] and "status rule failed" in t["reason"]
+
+
+async def _job_status(job_id):
+    async with get_sessionmaker()() as check:
+        return await check.get(ScanReprocessJob, job_id)
+
+
+async def _until_job(job_id, wanted, tries=100):
+    row = None
+    for _ in range(tries):
+        row = await _job_status(job_id)
+        if row.status in wanted:
+            break
+        await asyncio.sleep(0.05)
+    return row
+
+
+async def _move_with_job(db, *, status, mode="dry_run"):
+    move = Initiative(name="Move R", initiative_type="move",
+                      status="in_progress")
+    db.add(move)
+    await db.flush()
+    job = ScanReprocessJob(initiative_id=move.id, mode=mode, status=status,
+                           started_at=(datetime.now(UTC)
+                                       if status == "running" else None))
+    db.add(job)
+    await db.commit()
+    return job.id
+
+
+async def test_run_forever_runs_a_queued_reprocess_job(db):
+    job_id = await _move_with_job(db, status="queued")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        row = await _until_job(job_id, ("done", "failed"))
+        assert row.status == "done", row.error
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_run_forever_fails_jobs_left_running(db):
+    job_id = await _move_with_job(db, status="running")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        row = await _until_job(job_id, ("failed", "done"))
+        assert row.status == "failed"
+        assert row.error == "The scan worker stopped before it finished"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_standby_worker_claims_no_job(db, monkeypatch):
+    class Standby(active.ActiveLock):
+        held = False
+        reason = "taken"
+
+        async def acquire(self):
+            return False
+
+        async def check(self):
+            return False
+
+    monkeypatch.setattr(active, "ActiveLock", Standby)
+    queued = await _move_with_job(db, status="queued")
+    running = await _move_with_job(db, status="running")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.5)
+        assert (await _job_status(queued)).status == "queued"
+        assert (await _job_status(running)).status == "running"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_failing_reprocess_job_does_not_stop_the_loop(db, monkeypatch):
+    from serversherpa.scans import reprocess
+    calls = []
+
+    async def boom(maker, job_id):
+        calls.append(job_id)
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(reprocess, "run_job", boom)
+    await _move_with_job(db, status="queued")
+    db.add_all([Asset(serial_number="SN-AFTER"), _raw("SN-AFTER")])
+    await db.commit()
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            left = await db.scalar(select(RawScan.id))
+            if calls and left is None:
+                break
+        assert len(calls) == 1
+        assert left is None          # the loop went on and matched the scan
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_job_left_running_by_a_failing_run_job_is_marked_failed(
+        db, monkeypatch):
+    """run_job's own bookkeeping failing leaves the job running; the worker
+    marks it failed so its move isn't blocked until a restart."""
+    from serversherpa.scans import reprocess
+
+    async def boom(maker, job_id):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(reprocess, "run_job", boom)
+    job_id = await _move_with_job(db, status="queued")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        row = await _until_job(job_id, ("failed", "done"))
+        assert row.status == "failed"
+        assert row.error == ("The scan worker couldn't finish the job: "
+                             "database went away")
+        assert row.finished_at is not None
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_worker_runs_no_batch_mid_job(db, monkeypatch):
+    """While a reprocess job runs, a raw scan already waiting stays
+    unprocessed; the worker matches it once the job is done."""
+    from serversherpa.scans import reprocess
+    real = reprocess.run_job
+    seen = []
+
+    async def slow_job(maker, job_id):
+        for _ in range(5):            # the job takes a while
+            await asyncio.sleep(0.05)
+            async with maker() as check:
+                seen.append(await check.scalar(select(RawScan.id)))
+        await real(maker, job_id)
+
+    monkeypatch.setattr(reprocess, "run_job", slow_job)
+    job_id = await _move_with_job(db, status="queued")
+    db.add_all([Asset(serial_number="SN-WAIT"), _raw("SN-WAIT")])
+    await db.commit()
+    raw_id = await db.scalar(select(RawScan.id))
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        row = await _until_job(job_id, ("done", "failed"))
+        assert row.status == "done", row.error
+        assert seen == [raw_id] * 5   # no batch ran while the job did
+        left = raw_id
+        for _ in range(100):
+            left = await db.scalar(select(RawScan.id))
+            if left is None:
+                break
+            await asyncio.sleep(0.05)
+        assert left is None           # matched after the job
+        assert await db.scalar(select(ProcessedScan.id).where(
+            ProcessedScan.raw_scan_id == raw_id)) is not None
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_paused_worker_claims_no_job(db, monkeypatch):
+    from serversherpa.system import admin_config
+
+    async def paused(maker, state):
+        return True
+
+    monkeypatch.setattr(admin_config, "poll_workers_paused", paused)
+    queued = await _move_with_job(db, status="queued")
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        await asyncio.sleep(0.5)
+        assert (await _job_status(queued)).status == "queued"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
