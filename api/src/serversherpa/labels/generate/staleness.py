@@ -1,7 +1,8 @@
 """Whether a generated label still matches its server and its template.
 
 A label is out of date when it was printed from an earlier version of its
-template, or when a value it was printed from is different now: a new rack,
+template (whether or not that template is still in use: the label still
+prints), or when a value it was printed from is different now: a new rack,
 another RU, a new name, a moved date. That is worked out when labels are
 read, from the version and the values stored on the label
 (`generated_labels.values`) and fresh values built the way the runner
@@ -23,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from serversherpa.db.models import GeneratedLabel, Initiative, LabelTemplate
 from serversherpa.labels.fields import FT_PREFIX, design_field_keys
 from serversherpa.labels.generate.roster import MoveInputs, load_move, load_roster, row_values
-from serversherpa.labels.generate.select import usable_template_ids
 from serversherpa.labels.kiosk_templates import design_schema
 from serversherpa.labels.tokens import TOKEN_RE
 
@@ -81,11 +81,11 @@ async def out_of_date_ids(db: AsyncSession, labels: Sequence[GeneratedLabel]) ->
     generated. One roster query per move and entity kind, for the entities
     asked about only.
 
-    Left out, because generating again could not replace them: a label with
-    no move, or whose server or crate is no longer on the move (or is
-    archived), and one from an earlier version of a template no run can use
-    for it any more (select.usable_template_ids, or it has another type or
-    DPI now)."""
+    A template that is off, or that no run can use for another reason, is no
+    exception: its labels still print, and a run with another template of
+    the type replaces them. Left out are a label with no move, and one whose
+    server or crate is no longer on the move (or is archived): nothing can
+    be generated for it."""
     groups: dict[tuple[uuid.UUID, str], list[GeneratedLabel]] = {}
     for label in labels:
         if label.initiative_id is not None:
@@ -95,9 +95,6 @@ async def out_of_date_ids(db: AsyncSession, labels: Sequence[GeneratedLabel]) ->
 
     templates = {t.id: t for t in await db.scalars(select(LabelTemplate).where(
         LabelTemplate.id.in_({label.template_id for label in labels})))}
-    newer = {label.template_id for label in labels if label.template_id in templates
-             and label.template_version != templates[label.template_id].version}
-    usable = await usable_template_ids(db, newer) if newer else set()
     printed = {t.id: printed_from(t) for t in templates.values()}
     moves: dict[uuid.UUID, MoveInputs] = {}
     out: set[uuid.UUID] = set()
@@ -110,13 +107,12 @@ async def out_of_date_ids(db: AsyncSession, labels: Sequence[GeneratedLabel]) ->
         for label in group:
             row = rows.get(label.entity_id)
             template = templates.get(label.template_id)
-            if row is None or template is None:     # None: deleted just now
+            # a template is deleted together with its labels, so none means
+            # both went after `labels` was read
+            if row is None or template is None:
                 continue
-            if label.template_version != template.version:
-                if (template.id in usable and template.label_type == label.label_type
-                        and template.dpi_key == label.dpi_key):
-                    out.add(label.id)
-            elif is_out_of_date(label.values, row_values(template, row, moves[initiative_id]),
-                                printed[template.id]):
+            if label.template_version != template.version or is_out_of_date(
+                    label.values, row_values(template, row, moves[initiative_id]),
+                    printed[template.id]):
                 out.add(label.id)
     return out

@@ -440,23 +440,61 @@ async def test_renaming_a_builder_template_changes_no_label(
     assert (await _generate(db, move, seeded_user)).generated == 0
 
 
+async def _in_both_bundles(client, hdrs, move) -> set[uuid.UUID]:
+    """The out-of-date labels, which the portal and the kiosk must agree on."""
+    portal = await _bundle(client, hdrs, move)
+    kiosk = await _bundle(client, hdrs, move, url="/kiosk/labels/bundle")
+    assert {k: v["stale"] for k, v in kiosk.items()} == {k: v["stale"] for k, v in portal.items()}
+    return {entity_id for entity_id, item in portal.items() if item["stale"]}
+
+
+async def _another_template_clears_them(client, db, seeded_user, hdrs, move, kind):
+    """The labels' own template is off; another one of the type is active."""
+    await _template(db, kind)
+    run = await _generate(db, move, seeded_user)
+    assert (run.generated, run.skipped) == (2, 0)
+    assert await _in_both_bundles(client, hdrs, move) == set()
+    assert await _preview(client, hdrs, move) == (2, 0)
+    assert (await _generate(db, move, seeded_user)).skipped == 2
+
+
+@pytest.mark.parametrize(("kind", "edit"), [
+    ("older", {"name": "Rack label OLD"}),
+    ("builder", {"design": _design(("asset_id", "destination_rack"))}),
+    ("builder", {"size_key": "6x4"}),
+], ids=["older renamed", "builder redesigned", "builder resized"])
+async def test_a_template_edited_while_it_is_off_marks_its_labels(
+        client, db, seeded_user, hdrs, designer, kind, edit):
+    """The portal renames and resizes a template only while it is off. No
+    run can use it then, but its labels still print, so a server that moved
+    has to show."""
+    move, (first, second), _ = await _move(db)
+    template = await _template(db, kind)
+    await _generate(db, move, seeded_user)
+    top = f"/labels/templates/{template.parent_id or template.id}"
+    assert (await client.post(f"{top}/deactivate", headers=designer)).status_code == 204
+    await _patch(client, designer, top, **edit)
+    await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack="C9")
+
+    assert "B1" in (await _bundle(client, hdrs, move))[first.asset_id]["code"]
+    assert await _in_both_bundles(client, hdrs, move) == {first.asset_id, second.asset_id}
+    assert await _preview(client, hdrs, move) == (0, 2)
+
+    await _another_template_clears_them(client, db, seeded_user, hdrs, move, kind)
+    assert "C9" in (await _bundle(client, hdrs, move))[first.asset_id]["code"]
+
+
 @pytest.mark.parametrize(("kind", "state"), [
     *((kind, state) for kind in ("builder", "older")
       for state in ("off", "another type", "type off", "DPI off")),
     ("older", "another DPI"),           # a builder's DPI version keeps its own
 ])
-async def test_a_template_no_run_can_use_does_not_mark_its_earlier_labels(
+async def test_an_earlier_version_is_out_of_date_whatever_the_template_is_now(
         client, db, seeded_user, hdrs, kind, state):
-    """Generating again could not replace them, so they are not called out
-    of date for being from an earlier version. They are once it can."""
+    """Also when no run can use the template any more."""
     move, rows, _ = await _move(db)
     template = await _template(db, kind)
     await _generate(db, move, seeded_user)
-    template.version += 1
-    await db.commit()
-    every = {row.asset_id for row in rows}
-    assert await _stale(client, hdrs, move) == every
-
     changed, field, value = {
         "off": (template, "is_active", False),
         "another type": (template, "label_type", "front"),
@@ -464,14 +502,14 @@ async def test_a_template_no_run_can_use_does_not_mark_its_earlier_labels(
         "type off": (await db.get(LabelVocab, ("type", "top")), "is_active", False),
         "DPI off": (await db.get(LabelVocab, ("dpi", "203")), "is_active", False),
     }[state]
-    before = getattr(changed, field)
     setattr(changed, field, value)
     await db.commit()
-    assert await _stale(client, hdrs, move) == set()
+    assert await _in_both_bundles(client, hdrs, move) == set()
 
-    setattr(changed, field, before)
+    template.version += 1
     await db.commit()
-    assert await _stale(client, hdrs, move) == every
+
+    assert await _in_both_bundles(client, hdrs, move) == {row.asset_id for row in rows}
 
 
 @both_kinds
@@ -484,11 +522,35 @@ async def test_a_template_turned_off_still_shows_a_changed_server(
     await _generate(db, move, seeded_user)
     top = f"/labels/templates/{template.parent_id or template.id}"
     assert (await client.post(f"{top}/deactivate", headers=designer)).status_code == 204
-    assert await _stale(client, hdrs, move) == set()
+    assert await _in_both_bundles(client, hdrs, move) == set()
 
     await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack="C9")
 
-    assert await _stale(client, hdrs, move) == {first.asset_id}
+    assert await _in_both_bundles(client, hdrs, move) == {first.asset_id}
+    await _another_template_clears_them(client, db, seeded_user, hdrs, move, kind)
+    assert "C9" in (await _bundle(client, hdrs, move))[first.asset_id]["code"]
+
+
+@both_kinds
+async def test_a_deleted_template_takes_its_labels_with_it(
+        client, db, seeded_user, hdrs, designer, kind):
+    """So no label is ever without a template, except for a request that
+    read the labels just before the delete: it leaves them out."""
+    move, _, _ = await _move(db)
+    template = await _template(db, kind)
+    top = await db.get(LabelTemplate, template.parent_id or template.id)
+    await _generate(db, move, seeded_user)
+    async with get_sessionmaker()() as reading:
+        labels = (await reading.scalars(select(GeneratedLabel))).all()
+        assert len(labels) == 2
+        resp = await client.request("DELETE", f"/labels/templates/{top.id}", headers=designer,
+                                    json={"typed_name": top.name})
+        assert resp.status_code == 204, resp.text
+        assert await out_of_date_ids(reading, labels) == set()
+
+    assert await _bundle(client, hdrs, move) == {}
+    assert await _bundle(client, hdrs, move, url="/kiosk/labels/bundle") == {}
+    assert await _preview(client, hdrs, move) == (0, 0)
 
 
 # ── a scan ───────────────────────────────────────────────────────────
