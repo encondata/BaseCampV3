@@ -35,6 +35,7 @@ from serversherpa.db.models import (
 )
 from serversherpa.db.ordering import natural
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
+from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.parsing import (
     MAX_BYTES, build_template_csv, build_template_xlsx, template_columns,
 )
@@ -1433,8 +1434,9 @@ async def commit_move_asset_import_job(
     # ({} when none): choices inherited or left from an earlier attempt must
     # never apply to a conflict that first appears at commit time (that row
     # is skipped without a fresh decision). Reassign, never mutate in place.
-    # check_client_id lets the worker repeat the stale-client guard.
-    job.options = {**(job.options or {}), "client_choices": stored,
+    # check_client_id lets the worker repeat the stale-client guard. The
+    # import is a new run: the check's re-queue count does not carry over.
+    job.options = {**without_worker_keys(job.options), "client_choices": stored,
                    "check_client_id": check_client}
     job.phase = "commit"
     job.committed_by = actor.person.id      # not always the uploader: the worker tells both
@@ -1497,9 +1499,8 @@ async def reprocess_move_asset_import_job(
         kind=parent.kind, initiative_id=parent.initiative_id,
         created_by=actor.person.id, filename=parent.filename,
         file_key=parent.file_key,
-        options={**{k: v for k, v in (parent.options or {}).items()
-                    if k not in ("client_choices", "check_client_id",
-                                 "generated_serials")},
+        options={**{k: v for k, v in without_worker_keys(parent.options).items()
+                    if k not in ("client_choices", "check_client_id")},
                  "only_rows": review_rows,
                  "reprocess_of": str(parent.id)},
         phase="validate", status="queued")

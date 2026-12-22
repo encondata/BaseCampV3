@@ -18,15 +18,18 @@ from sqlalchemy.orm import aliased
 from serversherpa.assets.bulk_update import KIND as ASSET_BULK_UPDATE
 from serversherpa.db.models import ImportJob
 from serversherpa.imports import move_setup
+from serversherpa.imports.job_options import REQUEUES
 
 STALE_MINUTES = 10
 GIVE_UP_HOURS = 2
+MAX_REQUEUES = 3
 BEAT_SECONDS = 60
 RECOVER_SECONDS = 60
 STALE_DRAFT_HOURS = 24
 
-GAVE_UP_MESSAGE = ("The import stopped partway and was not restarted. Rows saved before it "
-                   "stopped are kept. Upload the file again to finish.")
+# the error code of a job that was given up on. The portal words it, one
+# sentence per tool (lib/moveAssetImport.ts, lib/assetBulk.ts).
+INTERRUPTED = "interrupted"
 
 
 @dataclass
@@ -93,8 +96,10 @@ async def beat(sessionmaker, job_id: uuid.UUID) -> None:
 
 async def recover_stale(db: AsyncSession, *, now: datetime | None = None) -> RecoveredJobs:
     """Running jobs that have not been heard from (`progress_at`) for
-    STALE_MINUTES lost their worker: they go back in the queue, or, after
-    GIVE_UP_HOURS, they fail.
+    STALE_MINUTES lost their worker: they go back in the queue. A job silent
+    for GIVE_UP_HOURS fails instead, and so does one that was already put
+    back MAX_REQUEUES times (options.requeues): it may be the job that stops
+    the worker, and every claim makes it look fresh again.
 
     A second run is not free of effects. A From-To import writes every row
     of its sheet again, which sets each asset on the move back to
@@ -113,8 +118,10 @@ async def recover_stale(db: AsyncSession, *, now: datetime | None = None) -> Rec
         .execution_options(populate_existing=True))).all()
     recovered = RecoveredJobs()
     for job in jobs:
-        if job.progress_at < now - timedelta(hours=GIVE_UP_HOURS):
-            fail(job, job.kind, GAVE_UP_MESSAGE)
+        requeues = (job.options or {}).get(REQUEUES, 0)
+        if (requeues >= MAX_REQUEUES
+                or job.progress_at < now - timedelta(hours=GIVE_UP_HOURS)):
+            fail(job, job.kind, INTERRUPTED)
             if job.kind == move_setup.KIND:
                 # counts as touched now, or sweep_stale could delete the
                 # draft before anyone sees it failed
@@ -123,6 +130,8 @@ async def recover_stale(db: AsyncSession, *, now: datetime | None = None) -> Rec
         else:
             job.status = "queued"
             job.started_at = None
+            # reassigned, never edited in place: JSONB has no mutation tracking
+            job.options = {**(job.options or {}), REQUEUES: requeues + 1}
             recovered.requeued.append(job.id)
     await db.commit()
     return recovered

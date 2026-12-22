@@ -2026,12 +2026,14 @@ export interface AssetBulkCompletedResults {
 export interface AssetBulkRuleFailure { row: number; rule_name: string; message: string }
 /** `results` per outcome, narrowed on `error`: completed (`error` null),
  *  or failed with `rows_invalid` (the offending lines), `rule_failed` (the
- *  line and the status rule that stopped it), `apply_conflict`. */
+ *  line and the status rule that stopped it), `apply_conflict`, or
+ *  `interrupted` (the worker stopped and the job was given up on). */
 export type AssetBulkJobResults =
   | { error: null; results: AssetBulkCompletedResults | null }
   | { error: 'rows_invalid'; results: { rows: AssetBulkRow[] } }
   | { error: 'rule_failed'; results: AssetBulkRuleFailure }
-  | { error: 'apply_conflict'; results: { message: string } };
+  | { error: 'apply_conflict'; results: { message: string } }
+  | { error: 'interrupted'; results: null };
 /** The asset bulk-update job: an ImportJobOut whose status also covers the
  *  `preview` stage and whose `results` are typed by `error`. */
 export type AssetBulkJob =

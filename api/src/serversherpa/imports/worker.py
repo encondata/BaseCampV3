@@ -24,7 +24,8 @@ everything they had done. The job sits 'running' with nobody beating for it
 the queue, to run again from the first row. That second run writes the rows
 the first one saved once more: same serials (`_settle_serials`), and each
 status back to `loaded_in_system`. A job found only hours later is failed
-instead, because by then its assets have moved on."""
+instead, because by then its assets have moved on, and so is one that has
+stopped more than `MAX_REQUEUES` times."""
 
 import asyncio
 import contextlib
@@ -42,6 +43,7 @@ from serversherpa.assets.bulk_update import apply_job
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import ImportJob, Initiative
 from serversherpa.imports import crate_estimate, move_setup
+from serversherpa.imports.job_options import GENERATED_SERIALS
 from serversherpa.imports.jobs import (
     BEAT_SECONDS,
     RECOVER_SECONDS,
@@ -146,9 +148,9 @@ async def _settle_serials(db: AsyncSession, job: ImportJob, rows: list[dict], *,
     opts = job.options or {}
     await assign_generated_serials(db, rows, initiative_id=job.initiative_id,
                                    reuse_by_name=reuse_by_name,
-                                   stored=opts.get("generated_serials"))
+                                   stored=opts.get(GENERATED_SERIALS))
     # reassigned, never edited in place: JSONB has no mutation tracking
-    job.options = {**opts, "generated_serials":
+    job.options = {**opts, GENERATED_SERIALS:
                    {str(r["row"]): r["serial_number"] for r in blank}}
     job.progress_at = datetime.now(UTC)
     await db.commit()
@@ -364,7 +366,7 @@ async def _recover(maker, state: dict) -> None:
     if recovered.requeued:
         logger.info("re-queued interrupted job(s) %s", ", ".join(map(str, recovered.requeued)))
     for job_id, kind, phase, created_by in given_up:
-        logger.warning("job %s stopped hours ago and was failed, not restarted", job_id)
+        logger.warning("interrupted job %s was failed, not restarted", job_id)
         await _tell_the_owner(maker, job_id, kind, phase, created_by)
 
 

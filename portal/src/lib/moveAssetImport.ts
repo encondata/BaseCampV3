@@ -106,6 +106,9 @@ export const IMPORT_ERRORS: Record<string, string> = {
   invalid_csv: 'The file could not be read as CSV.',
   invalid_xlsx: 'The file could not be read as a spreadsheet.',
   file_unreadable: 'The stored file could not be read back — upload again.',
+  // the worker stopped mid-job and the job was given up on (imports/jobs.py)
+  interrupted: 'The import stopped partway and was not restarted. Rows saved before it stopped are kept. '
+    + 'Upload the file again to finish.',
   import_job_not_found: 'Import job not found.',
   job_not_ready: 'Validation must finish before the import can run.',
   job_already_finished: 'This import has already finished.',

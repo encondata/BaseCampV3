@@ -26,9 +26,6 @@ from serversherpa.imports.jobs import claim_next
 from serversherpa.imports.worker import run_once
 from serversherpa.services.storage import get_object, put_object
 
-GAVE_UP = ("The import stopped partway and was not restarted. Rows saved before it stopped "
-           "are kept. Upload the file again to finish.")
-
 CSV = b"Serial Number,Asset Name\nSN-W1,web-01\nSN-W2,web-02\n"
 
 
@@ -129,6 +126,13 @@ async def _fresh(job_id) -> ImportJob:
         return await s.get(ImportJob, job_id)
 
 
+async def _claim() -> uuid.UUID | None:
+    """The id of the job a worker would claim now, in a session of its own."""
+    async with get_sessionmaker()() as s:
+        job = await claim_next(s)
+        return job.id if job else None
+
+
 async def _until(check, *, seconds: float = 5.0) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -209,12 +213,45 @@ async def test_job_stuck_for_hours_is_failed_not_rerun(db):
 
     assert (recovered.requeued, recovered.failed) == ([], [job_id])
     job = await _fresh(job_id)
-    assert (job.status, job.error) == ("failed", GAVE_UP)
+    assert (job.status, job.error) == ("failed", "interrupted")
     assert job.finished_at is not None
     assert await run_once(get_sessionmaker()) is False         # nothing left to claim
     async with get_sessionmaker()() as s:
         assert set(await s.scalars(select(InitiativeAsset.status).where(
             InitiativeAsset.initiative_id == ini_id))) == {"racked"}
+
+
+@pytest.mark.parametrize("kind", ["move_assets", "asset_bulk_update", "move_setup"])
+async def test_job_that_keeps_stopping_is_failed_after_three_requeues(db, kind):
+    """A job that takes its worker down every time is claimed again each
+    time, so it is never silent for hours: the count is what ends it."""
+    me = Person(first_name="Ada", last_name="Owner")
+    db.add(me)
+    await db.flush()
+    job = ImportJob(kind=kind, filename="a.csv", phase="commit", status="queued",
+                    created_by=me.id, options={"approve_all": True}, payload=[{"row": 2}])
+    db.add(job)
+    await db.commit()
+    for n in (1, 2, 3):
+        assert await _claim() == job.id
+        await _set(job.id, progress_at=_ago(minutes=11))
+        await worker._recover(get_sessionmaker(), {"failed": False})
+        row = await _fresh(job.id)
+        assert (row.status, row.options) == ("queued", {"approve_all": True, "requeues": n})
+    assert await db.scalar(select(func.count()).select_from(Notification)) == 0
+
+    assert await _claim() == job.id
+    await _set(job.id, progress_at=_ago(minutes=11))
+    await worker._recover(get_sessionmaker(), {"failed": False})
+
+    row = await _fresh(job.id)
+    assert (row.status, row.error, row.payload) == {
+        "move_assets": ("failed", "interrupted", [{"row": 2}]),
+        "asset_bulk_update": ("failed", "interrupted", None),
+        "move_setup": ("failed", "worker_error", [{"row": 2}]),
+    }[kind]
+    assert await _claim() is None
+    assert [n.kind for n in await db.scalars(select(Notification))] == ["bulk_action_failed"]
 
 
 async def test_recover_stale_measures_from_the_given_time(db):
@@ -233,7 +270,7 @@ async def test_a_given_up_bulk_update_drops_its_payload(db):
     await db.commit()
     assert (await jobs.recover_stale(db)).failed == [job.id]
     row = await _fresh(job.id)
-    assert (row.status, row.error, row.payload) == ("failed", GAVE_UP, None)
+    assert (row.status, row.error, row.payload) == ("failed", "interrupted", None)
 
 
 async def test_given_up_job_tells_its_owner(db):

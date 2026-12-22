@@ -204,7 +204,8 @@ async def test_given_up_move_setup_draft_stays_editable(client, db, admin_hdrs):
     await queue(client, admin_hdrs, draft["id"])
     job = await claim_next(db)
     await db.execute(update(ImportJob).where(ImportJob.id == job.id)
-                     .values(progress_at=datetime.now(UTC) - timedelta(days=3)))
+                     .values(progress_at=datetime.now(UTC) - timedelta(days=3),
+                             options={"requeues": 3}))
     await db.commit()
 
     assert (await recover_stale(db)).failed == [job.id]
@@ -219,6 +220,7 @@ async def test_given_up_move_setup_draft_stays_editable(client, db, admin_hdrs):
                               json={"skip": ["trucks"]})
     assert (resp.status_code, resp.json()["status"]) == (200, "preview"), resp.text
     await queue(client, admin_hdrs, draft["id"])
+    assert (await reload(draft["id"])).options == {}       # a new run counts from 0
     assert await run_once(get_sessionmaker()) is True
     assert (await reload(draft["id"])).status == "completed"
     assert await count(db, Initiative) == 1

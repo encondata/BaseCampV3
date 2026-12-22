@@ -86,27 +86,48 @@ async def test_reprocess_creates_filtered_child(client, db, seeded_user):
     assert parent.phase == "commit" and parent.status == "completed"
 
 
-async def test_reprocess_child_starts_without_the_parents_generated_serials(
+async def test_requeue_count_starts_over_when_the_user_commits(client, db, seeded_user):
+    """The check was interrupted three times before it finished. The import
+    is a new run, with its own three."""
+    headers = await login(client)
+    iid = await _move(client, headers)
+    job_id = (await _upload(client, headers, iid)).json()["id"]
+    assert await run_once(get_sessionmaker()) is True
+    job = await db.get(ImportJob, uuid.UUID(job_id))
+    job.options = {**job.options, "requeues": 3}
+    await db.commit()
+
+    resp = await client.post(
+        f"/initiatives/assets/import-jobs/{job_id}/commit", headers=headers)
+    assert resp.status_code == 200, resp.text
+    await db.refresh(job)
+    assert (job.status, job.phase) == ("queued", "commit")
+    assert "requeues" not in job.options
+    assert job.options["make_model_mode"] == "fuzzy"
+
+
+async def test_reprocess_child_starts_without_the_workers_own_options(
         client, db, seeded_user):
-    """They belong to the parent's own run: the worker's bookkeeping, never
-    copied to a child and never sent to the page that polls the job."""
+    """Generated serials and the re-queue count belong to the parent's own
+    run: never copied to a child, never sent to the page that polls."""
     headers = await login(client)
     iid = await _move(client, headers)
     job_id = await _run_to_completed_parent(client, db, headers, iid)
     parent = await db.get(ImportJob, uuid.UUID(job_id))
-    parent.options = {**parent.options, "generated_serials": {"3": "gnrtd-00000a"}}
+    parent.options = {**parent.options, "generated_serials": {"3": "gnrtd-00000a"},
+                      "requeues": 2}
     await db.commit()
 
     shown = await client.get(f"/initiatives/assets/import-jobs/{job_id}", headers=headers)
     assert shown.status_code == 200, shown.text
-    assert "generated_serials" not in shown.json()["options"]
+    assert not {"generated_serials", "requeues"} & set(shown.json()["options"])
     assert shown.json()["options"]["make_model_mode"] == "fuzzy"
 
     resp = await client.post(
         f"/initiatives/assets/import-jobs/{job_id}/reprocess", headers=headers)
     assert resp.status_code == 201, resp.text
     child = await db.get(ImportJob, uuid.UUID(resp.json()["id"]))
-    assert "generated_serials" not in child.options
+    assert not {"generated_serials", "requeues"} & set(child.options)
     assert child.options["only_rows"] == REVIEW_ROWS
 
 

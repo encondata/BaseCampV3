@@ -14,7 +14,7 @@ it('describes exactly the template columns, in the API column order', () => {
 
 it('maps every error code the bulk-update endpoints can raise', () => {
   expect(Object.keys(ASSET_BULK_ERRORS).sort()).toEqual([
-    'apply_conflict', 'empty_file', 'file_too_large', 'forbidden', 'invalid_approved',
+    'apply_conflict', 'empty_file', 'file_too_large', 'forbidden', 'interrupted', 'invalid_approved',
     'invalid_csv', 'invalid_json', 'invalid_overrides', 'invalid_skip', 'invalid_xlsx',
     'job_not_cancellable', 'job_not_editable', 'job_not_found', 'missing_file', 'rows_invalid',
     'rule_failed', 'too_many_rows', 'unknown_columns', 'unknown_format', 'unsupported_file',
@@ -35,6 +35,9 @@ it('turns a finished job into one sentence per failure', () => {
   expect(assetBulkFailure(failed({ error: 'rows_invalid', results: { rows: [] } })))
     .toBe('Some rows changed and now need attention — nothing was applied. '
       + 'Upload the file again to review them.');
+  expect(assetBulkFailure(failed({ error: 'interrupted' })))
+    .toBe('The update stopped partway and was not restarted. Nothing was applied. '
+      + 'Upload the file again to finish.');
   expect(assetBulkFailure(failed({ status: 'cancelled', error: null })))
     .toBe('The update was canceled — nothing was applied.');
   expect(assetBulkFailure(failed({ error: 'worker_crashed' })))

@@ -253,6 +253,13 @@ it.each([
   expect(screen.queryByRole('button', REPORT_BUTTON)).toBeNull();
 });
 
+it('says what an interrupted import kept and how to finish it', async () => {
+  await showJob(commitJob({ status: 'failed', error: 'interrupted', results: null }));
+  await screen.findByText('Import failed');
+  expect(screen.getByText('The import stopped partway and was not restarted. Rows saved before it '
+    + 'stopped are kept. Upload the file again to finish.')).toBeTruthy();
+});
+
 it('downloads the report under the move name and today\'s local date', async () => {
   await showJob(commitJob());
   const button = await screen.findByRole('button', REPORT_BUTTON);

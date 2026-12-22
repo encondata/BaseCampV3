@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.learning import languages as learning_languages
 from serversherpa.notifications.kinds import CATEGORY_KEYS, category_on
 from serversherpa.notifications.schedule import DAYS
@@ -2642,10 +2643,10 @@ class ImportJobOut(BaseModel):
 
     @field_validator("options")
     @classmethod
-    def _without_generated_serials(cls, value: dict) -> dict:
-        # the worker's own bookkeeping, one entry per row without a serial;
-        # the page polls this while the job runs and never reads it
-        return {k: v for k, v in value.items() if k != "generated_serials"}
+    def _without_worker_keys(cls, value: dict) -> dict:
+        # generated_serials alone is one entry per row without a serial, and
+        # the page polls this while the job runs
+        return without_worker_keys(value)
 
 
 # ── bulk: create a move in steps ────────────────────────────────────
