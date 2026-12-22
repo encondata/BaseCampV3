@@ -1,8 +1,10 @@
 """Cascade delete: the schema walk that decides what else dies with a
 reconcile target, and the endpoints that preview and run it."""
 
+import re
 import uuid
-from datetime import UTC, datetime
+from collections import Counter
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import CheckConstraint, select, text
@@ -44,8 +46,7 @@ async def _person_with_everything(db, *, first="Doomed", last="Person"):
     await db.flush()
     db.add(AccessGroupMember(group_id=group.id, person_id=person.id))
     # approved_by=person.id (alongside person_id=person.id) makes this one
-    # row both purged (via person_id) and cleared (via approved_by) —
-    # the regression case for clear-before-purge ordering.
+    # row both purged (via person_id) and cleared (via approved_by).
     db.add(TimeEntry(person_id=person.id, approved_by=person.id,
                      clock_in_at=datetime.now(UTC)))
     await db.flush()
@@ -180,8 +181,8 @@ async def test_execute_removes_exactly_the_planned_rows(db, seeded_user):
     assert result["deleted_rows"]["time_entries"] == 1
     # time_entries.approved_by=person.id on the person's own time entry (see
     # _person_with_everything) is both cleared and, on the same row,
-    # purged via person_id — this only comes out right if clears run
-    # before purges, which is exactly what this pins down.
+    # purged via person_id: clears run before purges, so both happen and
+    # the row counts in both.
     assert result["cleared_references"]["time_entries.approved_by"] == 1
     assert result["cleared_references"]["audit_log.actor_person_id"] == 1
     assert await db.get(Person, doomed.id) is None
@@ -579,10 +580,15 @@ async def test_cascade_delete_of_a_parent_partner_releases_its_children(
 async def _delete_as_previewed(client, db, hdrs, marker_id, label):
     """Cascade-delete a marker and hold the delete to its own preview: what
     the plan lists as deleted or cleared, by us or by the database, is what
-    the audit row reports. Returns the preview."""
+    the audit row reports, and the rows it lists as deleted are the ones that
+    disappear, counted over every table. Returns the preview."""
+    from serversherpa.api.routes.devtools import DELETABLE
+    from serversherpa.devtools.testing.runner import _row_counts
+
     url = f"/devtools/pending-deletes/{marker_id}"
     plan = (await client.get(f"{url}/cascade-preview", headers=hdrs)).json()
     assert plan["blocked"] == []
+    before = await _row_counts(db)
 
     resp = await client.post(f"{url}/cascade-delete", headers=hdrs,
                              json={"confirm_label": label})
@@ -606,11 +612,111 @@ async def _delete_as_previewed(client, db, hdrs, marker_id, label):
         "db_deleted_rows": planned["db_cascade"],
         "db_cleared_references": planned["db_set_null"],
     }
+    after = await _row_counts(db)
+    gone = Counter({table: before[table] - after[table] for table in before})
+    gone.subtract(planned["purge"])
+    gone.subtract(planned["db_cascade"])
+    assert {table: count for table, count in gone.items() if count} == {
+        DELETABLE[plan["entity_type"]].__tablename__: 1, "pending_deletes": 1,
+        "audit_log": -1}
     assert plan["total_rows_deleted"] == sum(planned["purge"].values())
     assert plan["total_rows_cleared"] == sum(planned["clear"].values())
     assert plan["total_rows_db_deleted"] == sum(planned["db_cascade"].values())
     db.expire_all()
     return plan
+
+
+async def _signed_in_with_a_code(db, person):
+    """A learn site session, reached through the person and, ON DELETE
+    CASCADE, through the code it was opened with."""
+    from serversherpa.learning.models import LearningCode, LearningSession
+
+    code = LearningCode(person_id=person.id, fingerprint=b"x", link_token_hash="link")
+    db.add(code)
+    await db.flush()
+    db.add(LearningSession(person_id=person.id, code_id=code.id, token_hash="session",
+                           expires_at=datetime.now(UTC) + timedelta(hours=1)))
+
+
+async def _overrode_their_own_training(db, person):
+    """One override that names the person twice, both times as required."""
+    from serversherpa.learning.models import LearningOverride
+
+    db.add(LearningOverride(person_id=person.id, admin_person_id=person.id, reason="other",
+                            scope="day", local_day=datetime.now(UTC).date(), outstanding=[]))
+
+
+async def _added_themselves_to_a_group(db, person):
+    """person_id is ON DELETE CASCADE and added_by ON DELETE SET NULL."""
+    from serversherpa.db.models import NotificationGroup, NotificationGroupMember
+
+    group = NotificationGroup(name="Ops3", description="", enabled=True)
+    db.add(group)
+    await db.flush()
+    db.add(NotificationGroupMember(
+        group_id=group.id, person_id=person.id, added_by=person.id))
+
+
+@pytest.mark.parametrize("give,expected", [
+    (_signed_in_with_a_code, {("learning_codes", "purge", 1),
+                              ("learning_sessions", "db_cascade", 1)}),
+    (_overrode_their_own_training, {("learning_overrides", "purge", 1)}),
+    (_added_themselves_to_a_group, {("notification_group_members", "db_cascade", 1)}),
+])
+async def test_a_row_reached_by_two_paths_counts_once(
+        client, db, seeded_user, give, expected):
+    """It counts in the first step that removes it. The session above goes when
+    its code is deleted, so the later delete through person_id finds nothing."""
+    hdrs = await _developer(db, client, seeded_user)
+    person = Person(first_name="Twice", last_name="Linked")
+    db.add(person)
+    await db.flush()
+    await give(db, person)
+    await db.commit()
+    marker_id = (await _marker(db, person, "Twice Linked")).id
+
+    plan = await _delete_as_previewed(client, db, hdrs, marker_id, "Twice Linked")
+
+    assert {(s["table"], s["action"], s["count"]) for s in plan["steps"]} == expected
+    assert all(len(s["labels"]) == s["count"] for s in plan["steps"])
+
+
+async def test_a_reference_to_a_deleted_row_is_cleared_first(client, db, seeded_user):
+    """A label run goes with the person who asked for it, and the labels it
+    made stay. Their run_id has no ON DELETE rule, so deleting the run first
+    would be refused."""
+    from serversherpa.db.models import (
+        GeneratedLabel,
+        Initiative,
+        LabelGenerationRun,
+        LabelTemplate,
+    )
+
+    hdrs = await _developer(db, client, seeded_user)
+    person = Person(first_name="Lara", last_name="Labels")
+    move = Initiative(name="Labeled Move", initiative_type="move")
+    db.add_all([person, move])
+    await db.flush()
+    run = LabelGenerationRun(initiative_id=move.id, label_types=["top"],
+                             status="completed", requested_by=person.id)
+    template = LabelTemplate(name="Top", label_type="top", size_key="4x2", dpi_key="203",
+                             language_key="zpl", kind="code", code="{asset_id}")
+    db.add_all([run, template])
+    await db.flush()
+    label = GeneratedLabel(
+        entity_type="asset", entity_id=uuid.uuid4(), initiative_id=move.id,
+        label_type="top", template_id=template.id, template_version=1,
+        language_key="zpl", dpi_key="203", size_key="4x2", code="X", run_id=run.id)
+    db.add(label)
+    await db.commit()
+    label_id = label.id
+    marker_id = (await _marker(db, person, "Lara Labels")).id
+
+    plan = await _delete_as_previewed(client, db, hdrs, marker_id, "Lara Labels")
+
+    assert {(s["table"], s["action"], s["count"]) for s in plan["steps"]} == {
+        ("label_generation_runs", "purge", 1), ("generated_labels", "clear", 1)}
+    assert (await db.get(GeneratedLabel, label_id)).run_id is None
 
 
 async def _contact(db, *, client=None, partner=None, first="Cara", granted_by=None):
@@ -1124,6 +1230,80 @@ async def test_delete_of_a_partner_assigned_to_a_plan_task(client, db, seeded_us
     assert (await db.scalars(select(PlanAssignment))).all() == []
 
 
+# ── an association row goes with its two sides, not with a detail ───────
+
+
+async def _packed_a_crate(db):
+    from serversherpa.db.models import Asset, Container, ContainerAsset
+
+    packer = Person(first_name="Pat", last_name="Packer")
+    crate = Container(name="Crate 7")
+    asset = Asset(name="srv-7", serial_number="SN-7")
+    db.add_all([packer, crate, asset])
+    await db.flush()
+    db.add(ContainerAsset(container_id=crate.id, asset_id=asset.id, added_by=packer.id,
+                          last_validated_at=datetime.now(UTC)))
+    return "person", packer, "container_assets", "added_by", "Crate 7"
+
+
+async def _linked_a_site_and_a_client(db):
+    from serversherpa.db.models import Client, Site, SiteClient
+
+    linker = Person(first_name="Lin", last_name="Linker")
+    site, org = Site(name="East Hall"), Client(name="Linked Org")
+    db.add_all([linker, site, org])
+    await db.flush()
+    db.add(SiteClient(site_id=site.id, client_id=org.id, linked_by=linker.id))
+    return "person", linker, "site_clients", "linked_by", "East Hall"
+
+
+async def _site_someone_worked_at(db):
+    from serversherpa.db.models import Initiative, InitiativePerson, Site
+
+    site = Site(name="West Hall")
+    worker = Person(first_name="Wes", last_name="Worker")
+    move = Initiative(name="Move 7", initiative_type="move")
+    db.add_all([site, worker, move])
+    await db.flush()
+    db.add(InitiativePerson(initiative_id=move.id, person_id=worker.id,
+                            site_worked_id=site.id, rating=4))
+    return "site", site, "initiative_people", "site_worked_id", "Move 7"
+
+
+@pytest.mark.parametrize("how", ["force", "cascade"])
+@pytest.mark.parametrize("build", [
+    _packed_a_crate, _linked_a_site_and_a_client, _site_someone_worked_at])
+async def test_a_detail_on_an_association_row_is_cleared_and_the_row_stays(
+        client, db, seeded_user, build, how):
+    """Force used to delete these rows: removing a person emptied the crates
+    they had packed, and removing a site took its workers off the move."""
+    hdrs = await _developer(db, client, seeded_user)
+    entity_type, target, table, column, label = await build(db)
+    await db.commit()
+    rows = text(f"SELECT * FROM {table}")
+    [before] = (await db.execute(rows)).mappings().all()
+    assert before[column] == target.id
+    marker_id = (await _marker(db, target, "Doomed", entity_type=entity_type)).id
+    url = f"/devtools/pending-deletes/{marker_id}"
+
+    # what the reference list says force will do
+    resp = await client.post(f"{url}/reconcile", headers=hdrs)
+    assert resp.json()["failed"][0]["references"] == [{
+        "table": table, "column": column, "nullable": True, "purgeable": False,
+        "check_guarded": False, "db_handled": False, "count": 1, "labels": [label]}]
+
+    if how == "cascade":
+        await _delete_as_previewed(client, db, hdrs, marker_id, "Doomed")
+    else:
+        resp = await client.post(f"{url}/reconcile?force=true", headers=hdrs)
+        assert resp.json() == {"deleted": 1, "failed": []}
+        log = await db.scalar(select(AuditLog).where(AuditLog.action == "hard_delete"))
+        assert log.changes == {"nulled_references": {f"{table}.{column}": 1}}
+
+    await db.rollback()
+    assert (await db.execute(rows)).mappings().all() == [{**before, column: None}]
+
+
 # ── the models know the database's CHECKs ───────────────────────────────
 
 # Every CHECK on `relation` that mentions a nullable foreign key column of the
@@ -1172,6 +1352,9 @@ async def test_models_declare_every_check_on_a_nullable_fk(db):
             f'CREATE TEMP TABLE "copy_of_{table.name}" (LIKE public."{table.name}") '
             "ON COMMIT DROP"))
         for check in declared:
+            # the walk runs this SQL over the row as it would look after
+            # clearing; "table.column" would read the row as it is now
+            assert not re.search(rf'\b{table.name}"?\s*\.', str(check.sqltext)), check.name
             await db.execute(text(
                 f'ALTER TABLE "copy_of_{table.name}" ADD CONSTRAINT "{check.name}" '
                 f"CHECK ({check.sqltext})"))

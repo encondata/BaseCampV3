@@ -410,6 +410,9 @@ it('the force confirm says which rows are removed and which are only cleared', a
       check_guarded: false, db_handled: true, count: 1, labels: [] },
     { table: 'containers', column: 'initiative_id', nullable: true, purgeable: false,
       check_guarded: false, db_handled: true, count: 3, labels: [] },
+    // who packed a crate: the crate keeps its contents
+    { table: 'container_assets', column: 'added_by', nullable: true, purgeable: false,
+      check_guarded: false, db_handled: false, count: 4, labels: ['Crate 7'] },
   ]);
   const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
 
@@ -417,7 +420,8 @@ it('the force confirm says which rows are removed and which are only cleared', a
 
   expect(confirmSpy.mock.lastCall?.[0]).toContain(
     'This will remove 2 person_roles rows, remove 1 notification_watches row, '
-    + 'clear containers.initiative_id on 3 rows, then permanently delete the record.');
+    + 'clear containers.initiative_id on 3 rows, clear container_assets.added_by on 4 rows, '
+    + 'then permanently delete the record.');
   expect(api.reconcilePendingDelete).not.toHaveBeenCalled();
 });
 

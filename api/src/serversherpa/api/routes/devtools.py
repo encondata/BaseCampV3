@@ -184,28 +184,23 @@ async def unmark_pending_delete(
 
 
 # Pure association tables: rows here carry no data of their own beyond the
-# link, so force mode may DELETE them outright (a non-nullable FK on a join
-# row can never be nulled). Frozen — never derived from the schema, because
-# "looks like a join table" is not a safe heuristic for rows that might
-# carry real data (e.g. user_accounts also references people).
+# link, so force mode may DELETE them outright when one of the linked records
+# goes (a required column on a join row can never be nulled). Frozen — never
+# derived from the schema, because "looks like a join table" is not a safe
+# heuristic for rows that might carry real data (e.g. user_accounts also
+# references people).
 PURGE_ROW_TABLES = frozenset({
     "site_clients", "initiative_people", "initiative_links",
     "container_assets",
 })
 
-# Actor/audit-ish columns that make poor label joins on association rows.
-_ACTOR_COLUMNS = frozenset({"created_by", "marked_by", "added_by", "granted_by",
-                            "audit_by", "revoked_by", "linked_by"})
 
-
-def _other_fk(table: Table, matching_col):
-    """On an association row, the FK that ISN'T the one pointing at the
-    delete target — the side whose label a human actually recognises
-    (site_clients row blocking a client delete → the site's name)."""
-    for fk in table.foreign_keys:
-        if fk.parent is not matching_col and fk.parent.name not in _ACTOR_COLUMNS:
-            return fk
-    return None
+def _is_link(col: Column) -> bool:
+    """True for one of the two sides an association row joins, which are its
+    required references. Whatever else it points at (who packed the crate,
+    who linked the site, where a worker worked) is a detail it can lose."""
+    return (col.table.name in PURGE_ROW_TABLES
+            and bool(col.foreign_keys) and not col.nullable)
 
 
 def _force_action(table: Table, col: Column) -> str | None:
@@ -214,7 +209,7 @@ def _force_action(table: Table, col: Column) -> str | None:
     CASCADE ("db_cascade") or SET NULL ("db_set_null"). None is a required
     column: force can't detach it, so it stops the delete. The reference list
     and the delete itself both ask here, so they can't disagree."""
-    if table.name in PURGE_ROW_TABLES or deleted_with_target(col):
+    if _is_link(col) or deleted_with_target(col):
         return "delete"
     ondelete = fk_ondelete(table, col)
     if ondelete == "CASCADE":
@@ -251,16 +246,15 @@ async def _find_references(
             continue
         label_query = (select(label_expr(table)).select_from(table)
                        .where(col == entity_id).limit(3))
-        if table.name in PURGE_ROW_TABLES:
+        link = next((c for c in table.columns if _is_link(c) and c is not col), None)
+        if link is not None:
             # a join row's own PK means nothing to a human — label it by
-            # the other side of the association instead
-            other = _other_fk(table, col)
-            if other is not None:
-                label_query = (
-                    select(label_expr(other.column.table))
-                    .select_from(table.join(
-                        other.column.table, other.parent == other.column))
-                    .where(col == entity_id).limit(3))
+            # what it links (the site, for a site_clients row blocking a
+            # client delete) instead
+            side = next(iter(link.foreign_keys)).column
+            label_query = (select(label_expr(side.table))
+                           .select_from(table.join(side.table, link == side))
+                           .where(col == entity_id).limit(3))
         labels = list(await db.scalars(label_query))
         refs.append(PendingDeleteReference(
             table=table.name, column=col.name, nullable=col.nullable,
@@ -275,15 +269,15 @@ async def _detach_references(
     db: DbSession, model: type, entity_id: uuid.UUID,
 ) -> dict[str, dict[str, int]]:
     """Force-mode mechanics, ahead of the delete, per `_force_action`: rows
-    that go with the record are deleted (association rows, a client's or
-    partner's contact roles and profiles, the kiosk sign-ins locked to a
-    move), and other nullable references are nulled. Columns with an ON
-    DELETE rule are only counted: the database deletes or clears those rows
-    with the record, and nulling them first would change what the row means (a
-    watch on one move would become a watch on everything). A required column,
-    or one a CHECK keeps non-null, is left alone; if it still blocks the
-    delete, the IntegrityError path below reports it as a reference like any
-    other failure.
+    that go with the record are deleted (association rows it is a side of, a
+    client's or partner's contact roles and profiles, the kiosk sign-ins
+    locked to a move), and other nullable references are nulled. Columns with
+    an ON DELETE rule are only counted: the database deletes or clears those
+    rows with the record, and nulling them first would change what the row
+    means (a watch on one move would become a watch on everything). A required
+    column, or one a CHECK keeps non-null, is left alone; if it still blocks
+    the delete, the IntegrityError path below reports it as a reference like
+    any other failure.
 
     Returns the audit row's `changes`: what was done, per kind."""
     changes: dict[str, dict[str, int]] = {}
@@ -789,8 +783,12 @@ async def db_testing_end(
 ) -> DbTestingSessionOut:
     await _require_testing_password(actor, body.password, db)
 
+    # Locked, so that a second end waits for this one and then finds no active
+    # session. Nothing here takes a lock on the snapshot's backup row, which
+    # delete_db_backup locks before the session.
     session = await db.scalar(
-        select(DbTestingSession).where(DbTestingSession.status == "active"))
+        select(DbTestingSession).where(DbTestingSession.status == "active")
+        .with_for_update())
     if session is None:
         raise _err(409, "session_not_active")
 

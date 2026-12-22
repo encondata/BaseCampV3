@@ -4229,9 +4229,10 @@ export interface PendingDeleteReference {
   column: string;
   nullable: boolean;
   /** force deletes these rows instead of nulling the column: association
-   *  rows, a client's or partner's contact roles and profiles, the kiosk
-   *  sign-ins locked to a move, and rows the database deletes itself
-   *  (ON DELETE CASCADE) */
+   *  rows the record is a side of (a crate's packing list, but not for the
+   *  person who packed it), a client's or partner's contact roles and
+   *  profiles, the kiosk sign-ins locked to a move, and rows the database
+   *  deletes itself (ON DELETE CASCADE) */
   purgeable: boolean;
   /** a CHECK constraint refuses to null this column on at least one of these
    *  rows even though it's nullable — force can't clear it (a scan matched
@@ -4269,8 +4270,9 @@ export async function reconcilePendingDeletes(): Promise<PendingDeleteReconcileO
 }
 
 /** Single-marker variant — same semantics and summary shape, one target.
- *  `force` nulls every nullable reference to the target before deleting it
- *  (bulk reconcile has no such switch — see routes/devtools.py). */
+ *  `force` first detaches what the reference list says it can: it deletes
+ *  the purgeable rows and nulls the other nullable references (bulk
+ *  reconcile has no such switch — see routes/devtools.py). */
 export async function reconcilePendingDelete(
   markerId: string, force = false,
 ): Promise<PendingDeleteReconcileOut> {

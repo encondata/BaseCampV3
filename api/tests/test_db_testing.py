@@ -804,6 +804,36 @@ async def test_deleting_a_snapshot_waits_for_a_session_that_is_changing(
     assert snapshot_storage != {}
 
 
+async def test_a_second_end_waits_and_finds_the_session_over(
+        client, db, seeded_user, snapshot_storage, testing_password):
+    """Two people end testing at once, one keeping the changes and one
+    reverting them. The second waits for the first and is told there is
+    nothing to end; it used to put the ended session back into reverting."""
+    hdrs = await _developer(db, client, seeded_user)
+    _, session_id = await _snapshot_of(db, "active")
+    await _mark_worker(db)
+
+    async with get_sessionmaker()() as first:
+        session = await first.get(DbTestingSession, session_id)
+        session.status, session.ended_with = "ended", "kept"
+        await first.flush()
+        second = asyncio.create_task(client.post(
+            "/devtools/db-testing/end", headers=hdrs,
+            json={"password": TESTING_PASSWORD, "revert": True}))
+        done, _ = await asyncio.wait({second}, timeout=0.5)
+        assert done == set(), "the second end didn't wait for the first"
+        await first.commit()
+
+    resp = await second
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "session_not_active"
+    db.expire_all()
+    session = await db.get(DbTestingSession, session_id)
+    assert (session.status, session.ended_with) == ("ended", "kept")
+    assert await db.scalar(
+        select(AuditLog).where(AuditLog.action == "db_testing.end")) is None
+
+
 async def test_no_session_changes_while_its_snapshot_is_being_deleted(
         client, db, seeded_user, monkeypatch):
     """From the check to the commit, nothing may move a session that points at

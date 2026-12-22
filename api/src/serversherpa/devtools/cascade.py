@@ -213,7 +213,9 @@ class CascadePlan:
 @dataclass
 class _Level:
     """Internal: a step plus the live key values it applies to and the rows
-    that picks out, so the preview counts exactly what the executor acts on."""
+    that picks out, so the preview counts exactly what the executor acts on.
+    `parent` is the purge whose rows these point at, None for the record
+    itself: it says when the database's ON DELETE rule runs."""
 
     table: Table
     column: Column
@@ -221,6 +223,7 @@ class _Level:
     parent_values: list
     depth: int
     rows: ColumnElement[bool]
+    parent: "_Level | None"
 
 
 def _clears_by_table(levels: list[_Level]) -> dict[Table, Clears]:
@@ -278,14 +281,15 @@ async def collect_levels(
     blocked: list[str] = []
     seen: set[tuple[str, str]] = set()
     pk_col = next(iter(table.primary_key.columns))
-    # The bool tracks whether `values`' own rows are themselves doomed by a
-    # purge level already queued (the root entity is not — the caller
-    # deletes it separately — but every table this walk recurses into is,
-    # since recursion only ever follows a purge).
-    frontier = [(table, pk_col, [entity_id], 0, False)]
+    # The last item is the purge level that dooms `values`' own rows. The
+    # root entity has none — the caller deletes it separately — but every
+    # table this walk recurses into does, since recursion only ever follows
+    # a purge.
+    frontier: list[tuple[Table, Column, list, int, _Level | None]] = [
+        (table, pk_col, [entity_id], 0, None)]
 
     while frontier:
-        parent_table, parent_key, values, depth, parent_purged = frontier.pop(0)
+        parent_table, parent_key, values, depth, parent = frontier.pop(0)
         if not values:
             continue
         if depth > max_depth:
@@ -304,7 +308,7 @@ async def collect_levels(
                     "does not track")
                 seen.add(key)
                 continue
-            if child_table is parent_table and parent_purged:
+            if child_table is parent_table and parent is not None:
                 # A self-reference inside a table this cascade is already
                 # purging (auth_sessions.replaced_by, say) needs no clear
                 # step at all: the purge below deletes every row in
@@ -314,8 +318,8 @@ async def collect_levels(
                 # satisfies it without ever nulling anything first. A
                 # self-reference on the ROOT table (people.created_by
                 # pointing at the doomed person from another person's row)
-                # does not take this branch — parent_purged is False there
-                # — and still falls through to an ordinary clear/purge
+                # does not take this branch — parent is None there — and
+                # still falls through to an ordinary clear/purge
                 # classification below.
                 seen.add(key)
                 continue
@@ -359,9 +363,10 @@ async def collect_levels(
                 continue
             else:
                 action = "purge"
-            levels.append(_Level(table=child_table, column=child_col,
-                                 action=action, parent_values=list(values),
-                                 depth=depth, rows=child_col.in_(values)))
+            level = _Level(table=child_table, column=child_col,
+                           action=action, parent_values=list(values),
+                           depth=depth, rows=child_col.in_(values), parent=parent)
+            levels.append(level)
             if action != "purge" or child_table is parent_table:
                 continue
             child_pk = next(iter(child_table.primary_key.columns))
@@ -369,13 +374,72 @@ async def collect_levels(
                 continue
             child_ids = list(await db.scalars(
                 select(child_pk).where(child_col.in_(values))))
-            frontier.append((child_table, child_pk, child_ids, depth + 1, True))
+            frontier.append((child_table, child_pk, child_ids, depth + 1, level))
     return await _refuse_guarded_clears(db, levels, blocked), blocked
 
 
-async def _count(db, level: _Level) -> int:
-    return await db.scalar(
-        select(func.count()).select_from(level.table).where(level.rows)) or 0
+def _in_run_order(levels: list[_Level]) -> list[_Level]:
+    """The levels in the order the delete gets to them. Clears come first, at
+    any depth: a nulled column never blocks a delete. Then the purges, deepest
+    first, so children die before their parents, each followed by what the
+    database does because of it. What it does for the record itself is last."""
+    def by_database(parent: _Level | None) -> list[_Level]:
+        # a row the same delete both removes and clears is simply removed
+        return sorted((level for level in levels if level.parent is parent
+                       and level.action in ("db_cascade", "db_set_null")),
+                      key=lambda level: level.action != "db_cascade")
+
+    ordered = [level for level in levels if level.action == "clear"]
+    for purge in sorted((level for level in levels if level.action == "purge"),
+                        key=lambda level: -level.depth):
+        ordered += [purge, *by_database(purge)]
+    return ordered + by_database(None)
+
+
+@dataclass
+class _Step:
+    """Internal: a level, the rows it still finds when its turn comes, and how
+    many those are."""
+
+    level: _Level
+    rows: ColumnElement[bool]
+    count: int
+
+
+async def _count_steps(db, levels: list[_Level]) -> list[_Step]:
+    """What each level does, in run order; one that finds nothing is left out.
+    The preview and the audit row both come from here.
+
+    A row reached by two paths counts in the first step that removes it (a
+    learn site session goes with the code it was opened with, before the
+    delete through its person_id), because later steps don't find it. It can
+    still count as cleared before that: a time entry someone clocked and
+    approved themselves is cleared, then deleted."""
+    steps: list[_Step] = []
+    removed: dict[Table, list[ColumnElement[bool]]] = {}
+    for level in _in_run_order(levels):
+        rows = and_(level.rows, *(earlier.is_not(True)
+                                  for earlier in removed.get(level.table, [])))
+        count = await db.scalar(
+            select(func.count()).select_from(level.table).where(rows))
+        if count:
+            steps.append(_Step(level, rows, count))
+        if level.action in ("purge", "db_cascade"):
+            removed.setdefault(level.table, []).append(level.rows)
+    return steps
+
+
+def _tally(steps: list[_Step], action: str) -> dict[str, int]:
+    """The rows one kind of step touches: per table when it deletes them, per
+    "table.column" when it clears a reference on them."""
+    counts: dict[str, int] = {}
+    for step in steps:
+        if step.level.action == action:
+            key = step.level.table.name
+            if action in ("clear", "db_set_null"):
+                key = f"{key}.{step.level.column.name}"
+            counts[key] = counts.get(key, 0) + step.count
+    return counts
 
 
 async def plan_cascade(
@@ -392,31 +456,22 @@ async def plan_cascade(
     levels, blocked = await collect_levels(
         db, model.__table__, entity_id, max_depth=max_depth,
         protected_tables=protected_tables)
-    steps: list[CascadeStep] = []
-    deleted = cleared = db_deleted = 0
-    for level in levels:
-        count = await _count(db, level)
-        if not count:
-            continue        # every row it would clear is deleted instead
-        labels = [str(v) for v in await db.scalars(
-            select(label_expr(level.table)).select_from(level.table)
-            .where(level.rows).limit(3))]
-        steps.append(CascadeStep(
-            table=level.table.name, column=level.column.name,
-            action=level.action, count=count, labels=labels,
-            depth=level.depth))
-        if level.action == "purge":
-            deleted += count
-        elif level.action == "clear":
-            cleared += count
-        elif level.action == "db_cascade":
-            db_deleted += count
+    counted = await _count_steps(db, levels)
+    steps = [
+        CascadeStep(
+            table=step.level.table.name, column=step.level.column.name,
+            action=step.level.action, count=step.count, depth=step.level.depth,
+            labels=[str(v) for v in await db.scalars(
+                select(label_expr(step.level.table)).select_from(step.level.table)
+                .where(step.rows).limit(3))])
+        for step in counted]
     steps.sort(key=lambda s: (s.action != "purge", -s.depth, s.table))
     return CascadePlan(
         entity_type=entity_type, entity_id=entity_id, label=label,
         steps=steps, blocked=blocked,
-        total_rows_deleted=deleted, total_rows_cleared=cleared,
-        total_rows_db_deleted=db_deleted)
+        total_rows_deleted=sum(_tally(counted, "purge").values()),
+        total_rows_cleared=sum(_tally(counted, "clear").values()),
+        total_rows_db_deleted=sum(_tally(counted, "db_cascade").values()))
 
 
 class CascadeBlocked(Exception):
@@ -438,48 +493,29 @@ async def execute_cascade(
 
     The walk is repeated against live rows rather than replaying the
     preview's identifiers, so a row added since the preview is destroyed
-    too and the returned counts are the truth. They cover the same steps as
-    the preview: `deleted_rows` and `cleared_references` are this function's
-    own statements, the `db_` pair is what the database's ON DELETE rules do."""
+    too. Returns the counts of the same steps as the preview, taken just
+    before the first statement: `deleted_rows` and `cleared_references` are
+    this function's own statements, the `db_` pair is what the database's ON
+    DELETE rules do. A row another transaction commits after that count may
+    still be deleted without being in it."""
     levels, blocked = await collect_levels(
         db, model.__table__, entity_id, max_depth=max_depth,
         protected_tables=protected_tables)
     if blocked:
         raise CascadeBlocked(blocked)
 
-    cleared: dict[str, int] = {}
-    deleted: dict[str, int] = {}
-    # counted before anything is written, while the rows are still there
-    db_deleted: dict[str, int] = {}
-    db_cleared: dict[str, int] = {}
-    for level in levels:
-        if level.action == "db_cascade":
-            db_deleted[level.table.name] = (
-                db_deleted.get(level.table.name, 0) + await _count(db, level))
-        elif level.action == "db_set_null":
-            db_cleared[f"{level.table.name}.{level.column.name}"] = await _count(db, level)
-    # Clears first, at any depth: a nulled column never blocks a delete.
+    steps = await _count_steps(db, levels)
     # (A self-reference inside a table this cascade purges — auth_sessions.
     # replaced_by, say — never shows up here: collect_levels skips it
     # because the purge below deletes both ends of that reference in the
     # same statement.)
-    #
-    # The order here is load-bearing, not incidental — a single row can be
-    # both cleared and purged. A time entry the doomed person clocked AND
-    # approved (person_id and approved_by both point at them) needs
-    # approved_by nulled before the purge deletes the row out from under
-    # it; run purges first and the clear finds nothing left to touch.
-    # test_execute_removes_exactly_the_planned_rows pins this down via
-    # cleared_references["time_entries.approved_by"].
     for table, clears in _clears_by_table(levels).items():
-        cleared.update(await clear_columns(db, table, clears))
-    # Then purges, deepest first, so children die before their parents.
-    for level in sorted((lvl for lvl in levels if lvl.action == "purge"),
-                        key=lambda lvl: -lvl.depth):
-        result = await db.execute(delete(level.table).where(level.rows))
-        if result.rowcount:
-            deleted[level.table.name] = (
-                deleted.get(level.table.name, 0) + result.rowcount)
+        await clear_columns(db, table, clears)
+    for level in _in_run_order(levels):
+        if level.action == "purge":
+            await db.execute(delete(level.table).where(level.rows))
     await db.flush()
-    return {"deleted_rows": deleted, "cleared_references": cleared,
-            "db_deleted_rows": db_deleted, "db_cleared_references": db_cleared}
+    return {"deleted_rows": _tally(steps, "purge"),
+            "cleared_references": _tally(steps, "clear"),
+            "db_deleted_rows": _tally(steps, "db_cascade"),
+            "db_cleared_references": _tally(steps, "db_set_null")}
