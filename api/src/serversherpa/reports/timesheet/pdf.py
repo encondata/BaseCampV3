@@ -7,7 +7,8 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from serversherpa.reports.move_report.render import css_string, render_pdf_async
+from serversherpa.reports.child_pdf import render_html_in_child
+from serversherpa.reports.move_report.render import css_string
 from serversherpa.reports.move_scan_history.barcode import pdf417_data_uri
 from serversherpa.reports.timesheet import fmt
 from serversherpa.reports.timesheet.gather import TimesheetData
@@ -17,8 +18,9 @@ _ENV = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"),
                    lstrip_blocks=True)
 _ENV.filters["cssstr"] = css_string
 
-# Generic over the HTML it is given — reused as Move Scan History does.
-render_pdf = render_pdf_async
+# Generic over the HTML it is given; printed in a child process the run's
+# timeout can kill.
+render_pdf = render_html_in_child
 
 # Status chip colors keyed by the label gather puts on a day/entry.
 _CHIP = {"Approved": "approved", "Pending": "pending", "Rejected": "rejected",

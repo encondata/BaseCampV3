@@ -1,6 +1,9 @@
 """Subprocess wrapper around the Node rack renderer: happy path against a
 stub script, and every failure mode mapped to RackRendererUnavailable."""
 
+import asyncio
+import gc
+import os
 import sys
 
 import pytest
@@ -52,3 +55,24 @@ async def test_timeout_is_unavailable(tmp_path, monkeypatch, python_as_node):
     monkeypatch.setattr(rack_renderer, "RACK_RENDER_TIMEOUT_SECONDS", 0.2)
     with pytest.raises(RackRendererUnavailable, match="timed out"):
         await render([], "R1", "source")
+
+
+async def test_a_canceled_run_kills_the_renderer(tmp_path, monkeypatch, python_as_node):
+    """The run's own timeout cancels the wait: nothing may go on drawing."""
+    pid_file = tmp_path / "pid"
+    monkeypatch.setattr(rack_renderer, "_script_path", lambda: _script(
+        tmp_path, "import os, time; "
+                  f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"))
+    gc.disable()                   # asyncio kills a process it forgets, whenever that is collected
+    try:
+        drawing = asyncio.create_task(render([], "R1", "source"))
+        async with asyncio.timeout(20):
+            while not (pid_file.exists() and pid_file.read_text()):
+                await asyncio.sleep(0.01)
+        drawing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await drawing
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
+    finally:
+        gc.enable()

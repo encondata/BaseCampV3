@@ -123,7 +123,11 @@ def _pdf(html: str, url_fetcher=None) -> bytes:
 
 
 async def render_pdf_async(html: str, *, url_fetcher=None) -> bytes:
-    """`url_fetcher` (a weasyprint.urls.URLFetcher, WeasyPrint 68+) replaces
+    """Prints in a thread, which nothing can stop: only for the small PDFs
+    the API makes itself (the learning certificate and the code sheet). The
+    report worker's are printed in a child process (reports/child_pdf.py).
+
+    `url_fetcher` (a weasyprint.urls.URLFetcher, WeasyPrint 68+) replaces
     WeasyPrint's own, e.g. to refuse everything but data: URIs; left out,
     WeasyPrint is called without one."""
     return await asyncio.to_thread(_pdf, html, url_fetcher)

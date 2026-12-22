@@ -1,11 +1,14 @@
 """report-worker: claim → build → upload → attach → notify, plus every
-failure path, stale re-queue, pause, and the loop surviving DB blips.
-The module's build is faked so no Node/WeasyPrint is needed here."""
+failure path, runs whose worker stopped (re-queued, then failed after three
+tries), pause, and the loop surviving DB blips. The module's build is faked
+so no Node/WeasyPrint is needed, except where a test says so."""
 
 import asyncio
 import logging
+import multiprocessing
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select, text
 
 from serversherpa.db.engine import get_sessionmaker
@@ -14,7 +17,9 @@ from serversherpa.db.models import (
     ProcessedScan, ReportDefinition, ReportRun, SystemProcess,
 )
 from serversherpa.reports import worker
-from serversherpa.reports.jobs import STALE_MINUTES, claim_next, requeue_stale
+from serversherpa.reports.jobs import (
+    MAX_ATTEMPTS, STALE_MINUTES, RecoveredRuns, claim_next, recover_stale,
+)
 from serversherpa.reports.registry import ReportResult
 from serversherpa.services.storage import get_object
 
@@ -77,21 +82,191 @@ class DbErrorModule(FakeModule):
         raise AssertionError("unreachable")             # pragma: no cover
 
 
-async def test_claim_next_oldest_first_and_requeue_stale(db):
+async def test_claim_next_oldest_first_and_counts_the_try(db):
     r1, *_ = await _run(db)
     r2, *_ = await _run(db)
     claimed = await claim_next(db)
     assert claimed.id == r1 and claimed.status == "running" and claimed.started_at is not None
+    assert claimed.attempts == 1
     assert (await claim_next(db)).id == r2
     assert await claim_next(db) is None
-    stale = await db.get(ReportRun, r1)
-    stale.started_at = datetime.now(UTC) - timedelta(minutes=STALE_MINUTES + 1)
+
+
+# ── a worker that stopped mid-run ────────────────────────────────────
+
+GAVE_UP = ("The report worker stopped 3 times while making this report. Try fewer sections, "
+           "or ask a developer to look at the log.")
+
+
+async def _row(db, run_id) -> ReportRun:
+    return await db.scalar(select(ReportRun).where(ReportRun.id == run_id)
+                           .execution_options(populate_existing=True))
+
+
+async def _crash(db, run_id) -> None:
+    """A worker claims the run and stops; nobody hears of it for a while."""
+    async with get_sessionmaker()() as session:
+        claimed = await claim_next(session)
+        assert claimed is not None and claimed.id == run_id
+    row = await _row(db, run_id)
+    row.started_at = datetime.now(UTC) - timedelta(minutes=STALE_MINUTES + 1)
     await db.commit()
-    assert await requeue_stale(db) == 1
-    await db.refresh(stale)
-    assert stale.status == "queued" and stale.started_at is None
-    fresh = await db.get(ReportRun, r2)
-    assert fresh.status == "running"                    # not stale — untouched
+
+
+async def test_first_crash_is_retried(db, monkeypatch):
+    run_id, person_id, _ = await _run(db, notify=True)
+    await _crash(db, run_id)
+    assert await recover_stale(db) == RecoveredRuns(requeued=[run_id], failed=[])
+    run = await _row(db, run_id)
+    assert (run.status, run.started_at, run.attempts, run.error) == ("queued", None, 1, None)
+    # and the second try finishes it
+    monkeypatch.setattr(worker, "get_module", lambda t: FakeModule())
+    assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert (run.status, run.attempts, run.error) == ("completed", 2, None)
+    n = await db.scalar(select(Notification).where(Notification.person_id == person_id))
+    assert n.kind == "report_ready"
+
+
+async def test_run_that_keeps_crashing_is_failed_after_three_tries(db):
+    run_id, *_ = await _run(db)
+    for _ in range(MAX_ATTEMPTS - 1):
+        await _crash(db, run_id)
+        assert await recover_stale(db) == RecoveredRuns(requeued=[run_id], failed=[])
+    await _crash(db, run_id)
+    assert await recover_stale(db) == RecoveredRuns(requeued=[], failed=[run_id])
+    run = await _row(db, run_id)
+    assert (run.status, run.attempts, run.error) == ("failed", 3, GAVE_UP)
+    assert run.finished_at is not None
+    # it is over: nothing to claim, and nothing to recover
+    assert await claim_next(db) is None
+    assert await recover_stale(db) == RecoveredRuns(requeued=[], failed=[])
+
+
+async def test_each_stale_run_is_judged_by_itself(db):
+    """Two copies of the worker share the table: the run the other copy is
+    on now is left alone, however many tries it has had."""
+    old = datetime.now(UTC) - timedelta(minutes=STALE_MINUTES + 1)
+    spent, *_ = await _run(db, status="running", started_at=old)
+    first, *_ = await _run(db, status="running", started_at=old)
+    fresh, *_ = await _run(db, status="running", started_at=datetime.now(UTC))
+    for run_id, attempts in ((spent, 3), (first, 1), (fresh, 3)):
+        (await _row(db, run_id)).attempts = attempts
+    await db.commit()
+    assert await recover_stale(db) == RecoveredRuns(requeued=[first], failed=[spent])
+    assert (await _row(db, fresh)).status == "running"
+
+
+async def _spend(db, **kw):
+    """A run on its third try whose worker stopped."""
+    run_id, person_id, _ = await _run(
+        db, status="running",
+        started_at=datetime.now(UTC) - timedelta(minutes=STALE_MINUTES + 1), **kw)
+    (await _row(db, run_id)).attempts = MAX_ATTEMPTS
+    await db.commit()
+    return run_id, person_id
+
+
+async def test_a_run_given_up_on_tells_the_person_who_asked(db, caplog):
+    run_id, person_id = await _spend(db, notify=True)
+    quiet, _ = await _spend(db, notify=False)
+    state = {"failed": False}
+    with caplog.at_level(logging.WARNING, logger="serversherpa.reports.worker"):
+        await worker._sweep_stale(get_sessionmaker(), state)
+        await worker._sweep_stale(get_sessionmaker(), state)            # told once
+    assert {(await _row(db, r)).status for r in (run_id, quiet)} == {"failed"}
+    [n] = (await db.scalars(select(Notification))).all()
+    assert (n.person_id, n.kind, n.title, n.body) == (
+        person_id, "report_failed", "Move Report failed", GAVE_UP)
+    assert n.link == f"/reports?tab=history&run={run_id}" and n.payload == {"run_id": str(run_id)}
+    # the log names both, for the developer the message sends them to
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert str(run_id) in logged and str(quiet) in logged
+
+
+async def test_a_learning_run_given_up_on_with_learning_off_tells_nobody(db, learning_off):
+    run_id, _ = await _spend(db, notify=True, report_type="learning_compliance",
+                             definition_name="Learning compliance", options={},
+                             with_initiative=False)
+    await worker._sweep_stale(get_sessionmaker(), {"failed": False})
+    assert (await _row(db, run_id)).status == "failed"
+    assert await db.scalar(select(Notification)) is None
+
+
+async def test_a_failed_notice_does_not_stop_the_sweep(db, monkeypatch, caplog):
+    run_id, _ = await _spend(db, notify=True)
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("inbox down")
+
+    monkeypatch.setattr(worker, "notify", boom)
+    state = {"failed": False}
+    with caplog.at_level(logging.WARNING, logger="serversherpa.reports.worker"):
+        await worker._sweep_stale(get_sessionmaker(), state)
+    assert (await _row(db, run_id)).status == "failed" and state == {"failed": False}
+    assert any(str(run_id) in r.getMessage() and "inbox" in r.getMessage()
+               for r in caplog.records)
+
+
+class LateModule(FakeModule):
+    """A build that ends (well or badly) only after the other copy of the
+    worker has taken the run for abandoned."""
+
+    def __init__(self, meanwhile, **kw):
+        super().__init__(**kw)
+        self.meanwhile = meanwhile
+
+    async def build(self, db, run, *, renderer=None):
+        await self.meanwhile(run.id)
+        return await super().build(db, run, renderer=renderer)
+
+
+@pytest.mark.parametrize("ending", ["completed", "failed"])
+@pytest.mark.parametrize("newer", ["given up on", "queued again", "claimed again"])
+async def test_a_run_that_ends_late_leaves_the_newer_state(db, monkeypatch, caplog, ending, newer):
+    async def meanwhile(run_id):
+        row = await _row(db, run_id)
+        row.started_at = datetime.now(UTC) - timedelta(minutes=STALE_MINUTES + 1)
+        if newer == "given up on":
+            row.attempts = MAX_ATTEMPTS
+        await db.commit()
+        await worker._sweep_stale(get_sessionmaker(), {"failed": False})
+        if newer == "claimed again":
+            async with get_sessionmaker()() as other:
+                assert (await claim_next(other)).id == run_id
+
+    late = LateModule(meanwhile, fail=RuntimeError("late") if ending == "failed" else None)
+    monkeypatch.setattr(worker, "get_module", lambda t: late)
+    run_id, *_ = await _run(db, notify=True)
+    with caplog.at_level(logging.WARNING, logger="serversherpa.reports.worker"):
+        assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    want = {"given up on": ("failed", 3, GAVE_UP), "queued again": ("queued", 1, None),
+            "claimed again": ("running", 2, None)}[newer]
+    assert (run.status, run.attempts, run.error) == want
+    assert run.storage_key is None and run.attachment_id is None
+    assert await db.scalar(select(Attachment)) is None
+    kinds = (await db.scalars(select(Notification.kind))).all()
+    assert kinds == (["report_failed"] if newer == "given up on" else [])
+    assert any(str(run_id) in r.getMessage() and "taken over" in r.getMessage()
+               for r in caplog.records)
+
+
+async def test_a_child_that_dies_fails_the_run_and_the_worker_goes_on(db, monkeypatch):
+    from serversherpa.reports.child_pdf import RenderFailed
+    died = RenderFailed("the PDF renderer stopped (exit code -9)")
+    monkeypatch.setattr(worker, "get_module", lambda t: FakeModule(fail=died))
+    run_id, person_id, _ = await _run(db, notify=True)
+    assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert (run.status, run.error) == (
+        "failed", "RenderFailed: the PDF renderer stopped (exit code -9)")
+    n = await db.scalar(select(Notification).where(Notification.person_id == person_id))
+    assert n.kind == "report_failed" and n.body == run.error
+    monkeypatch.setattr(worker, "get_module", lambda t: FakeModule())
+    after, *_ = await _run(db)
+    assert await worker.run_once(get_sessionmaker()) is True
+    assert (await _row(db, after)).status == "completed"
 
 
 async def test_run_once_completes_uploads_attaches_and_notifies(db, monkeypatch):
@@ -411,3 +586,48 @@ async def test_worker_stores_move_scan_history_pdf_with_its_content_type(db):
     assert stored[:4] == b"%PDF"
     att = await db.get(Attachment, run.attachment_id)
     assert att.content_type == "application/pdf"
+
+
+# ── the PDFs WeasyPrint prints: in a child process, never here ───────
+
+@pytest.mark.parametrize(("report_type", "options"), [
+    ("move_report", ALL_ON),
+    ("move_scan_history", {"format": "pdf", "status_columns": "pipeline"}),
+    ("timesheet", {"from": "2026-10-01", "to": "2026-10-31", "format": "pdf"}),
+    ("learning_compliance", {"format": "pdf"}),
+])
+async def test_worker_pdf_reports_render_in_a_child(db, monkeypatch, report_type, options):
+    """The real modules, start to finish. WeasyPrint is broken in this
+    process, so a PDF can only have come from another one."""
+    import weasyprint
+
+    from serversherpa.reports.move_report import render
+
+    def here(*args, **kwargs):
+        raise AssertionError("rendered in the worker's own process")
+
+    for owner, name in ((render, "render_pdf_async"), (render, "_pdf"), (weasyprint, "HTML")):
+        monkeypatch.setattr(owner, name, here)
+    run_id, *_ = await _run(db, report_type=report_type, definition_name=report_type,
+                            options=options)
+    assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert run.status == "completed", run.error
+    assert run.filename.endswith(".pdf")
+    assert (await get_object(run.storage_key)).startswith(b"%PDF")
+
+
+async def test_a_run_past_its_time_stops_its_render(db, monkeypatch):
+    """The timeout ends the work, not only the wait for it."""
+    from serversherpa.reports import learning_compliance
+
+    monkeypatch.setattr(learning_compliance, "render_html",
+                        lambda *args, **kwargs: "<p>x</p>" * 200_000)      # minutes to print
+    monkeypatch.setattr(worker, "RUN_TIMEOUT_SECONDS", 1.5)
+    run_id, *_ = await _run(db, report_type="learning_compliance",
+                            definition_name="Learning compliance", options={"format": "pdf"},
+                            with_initiative=False)
+    assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert (run.status, run.error) == ("failed", "timed out after 1.5s")
+    assert multiprocessing.active_children() == []

@@ -45,10 +45,13 @@ async def render(rows: list[dict], rack_name: str, side: str) -> str:
         out, err = await asyncio.wait_for(proc.communicate(payload),
                                           timeout=RACK_RENDER_TIMEOUT_SECONDS)
     except TimeoutError:
-        proc.kill()
-        await proc.wait()
         raise RackRendererUnavailable(
             f"renderer timed out after {RACK_RENDER_TIMEOUT_SECONDS:g}s for rack {rack_name}") from None
+    finally:
+        # still going: it timed out, or the run did and this wait was canceled
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
     if proc.returncode != 0:
         raise RackRendererUnavailable(
             f"renderer exited {proc.returncode} for rack {rack_name}: "

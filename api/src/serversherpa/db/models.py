@@ -2197,6 +2197,8 @@ class ReportRun(Base):
     attachment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attachments.id"))
     filename: Mapped[str | None]
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    # migration 0140: how many times a worker has claimed it (reports/jobs.py)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

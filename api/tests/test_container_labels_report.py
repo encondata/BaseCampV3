@@ -5,8 +5,11 @@ renderer subprocess bridge itself (mirrors test_rack_renderer.py), and a
 true end-to-end worker run (registry -> build -> renderer -> storage ->
 attachment), not the FakeModule test_report_worker.py otherwise uses."""
 
+import asyncio
+import gc
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -419,6 +422,27 @@ async def test_timeout_is_unavailable(tmp_path, monkeypatch, python_as_node):
                         "CONTAINER_LABEL_RENDER_TIMEOUT_SECONDS", 0.2)
     with pytest.raises(ContainerLabelRendererUnavailable, match="timed out"):
         await container_label_renderer.render({})
+
+
+async def test_a_canceled_run_kills_the_renderer(tmp_path, monkeypatch, python_as_node):
+    """The run's own timeout cancels the wait: nothing may go on drawing."""
+    pid_file = tmp_path / "pid"
+    monkeypatch.setattr(container_label_renderer, "_script_path", lambda: _script(
+        tmp_path, "import os, time; "
+                  f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"))
+    gc.disable()                   # asyncio kills a process it forgets, whenever that is collected
+    try:
+        drawing = asyncio.create_task(container_label_renderer.render({}))
+        async with asyncio.timeout(20):
+            while not (pid_file.exists() and pid_file.read_text()):
+                await asyncio.sleep(0.01)
+        drawing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await drawing
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
+    finally:
+        gc.enable()
 
 
 async def test_bad_base64_output_is_unavailable(tmp_path, monkeypatch, python_as_node):

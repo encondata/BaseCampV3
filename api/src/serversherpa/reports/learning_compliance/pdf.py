@@ -8,8 +8,9 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from serversherpa.learning.emails import day_text
+from serversherpa.reports.child_pdf import render_html_in_child
 from serversherpa.reports.learning_compliance.gather import ComplianceData
-from serversherpa.reports.move_report.render import css_string, render_pdf_async
+from serversherpa.reports.move_report.render import css_string
 from serversherpa.reports.move_scan_history.barcode import pdf417_data_uri
 
 _ENV = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"),
@@ -17,8 +18,9 @@ _ENV = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"),
                    lstrip_blocks=True)
 _ENV.filters["cssstr"] = css_string
 
-# Generic over the HTML it is given — reused as Move Scan History does.
-render_pdf = render_pdf_async
+# Generic over the HTML it is given; printed in a child process the run's
+# timeout can kill.
+render_pdf = render_html_in_child
 
 
 def render_html(data: ComplianceData, *, generated_at: datetime, tracking_id: str) -> str:
