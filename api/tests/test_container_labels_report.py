@@ -568,7 +568,7 @@ async def test_worker_runs_container_labels_end_to_end(db, monkeypatch):
     # re-read of the row the worker's own (separate) session committed.
     await db.refresh(run)
     assert run.status == "completed" and run.finished_at is not None
-    assert run.storage_key == f"reports/{ini.id}/{run.id}.pdf"
+    assert run.storage_key == f"reports/{ini.id}/{run.id}-1.pdf"
     assert run.filename.startswith("Container Labels - NAP11")
     assert run.size_bytes == len(fake_pdf)
     assert await get_object(run.storage_key) == fake_pdf

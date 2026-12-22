@@ -731,7 +731,7 @@ async def test_the_worker_keeps_the_pdf_on_the_run_only(client, db, stored):
     run = await db.get(ReportRun, run_id)
     await db.refresh(run)
     assert run.status == "completed", run.error
-    assert stored[f"reports/{move.id}/{run_id}.pdf"].startswith(b"%PDF")
+    assert stored[f"reports/{move.id}/{run_id}-1.pdf"].startswith(b"%PDF")
     assert run.attachment_id is None
     assert await db.scalar(select(Attachment.id)) is None
     n = await db.scalar(select(Notification).where(Notification.person_id == me))

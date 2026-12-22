@@ -662,13 +662,8 @@ def _render_child(conn, data: PlanData, choices, generated_at: datetime,
                   tracking_id: str) -> None:
     """The child's whole job: HTML, then PDF, sent back over `conn`."""
     from weasyprint import HTML
-    try:
-        html = render_html(data, choices, generated_at=generated_at, tracking_id=tracking_id)
-        conn.send(("ok", HTML(string=html, url_fetcher=data_fetcher()).write_pdf()))
-    except BaseException as exc:                      # the parent reports it
-        conn.send(("error", f"{type(exc).__name__}: {exc}"))
-    finally:
-        conn.close()
+    html = render_html(data, choices, generated_at=generated_at, tracking_id=tracking_id)
+    conn.send(("ok", HTML(string=html, url_fetcher=data_fetcher()).write_pdf()))
 
 
 async def render_pdf_in_child(data: PlanData, choices, *, generated_at: datetime,

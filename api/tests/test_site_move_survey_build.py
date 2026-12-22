@@ -451,7 +451,7 @@ async def test_worker_end_to_end_no_initiative_names_partner_in_inbox(db):
     # forces the reload.
     await db.refresh(run)
     assert run.status == "completed"
-    assert run.storage_key == f"reports/standalone/{run.id}.xlsx"
+    assert run.storage_key == f"reports/standalone/{run.id}-1.xlsx"
     assert run.filename.startswith("Site & Move Survey - Champagne Logistics - ")
     stored = await get_object(run.storage_key)
     zipfile.ZipFile(io.BytesIO(stored))                 # a real xlsx, not fake bytes

@@ -198,8 +198,11 @@ async def test_a_child_that_dies_halfway_through_its_answer_is_render_failed(tmp
 
 
 async def test_an_error_in_the_child_is_render_failed_with_its_text():
-    with pytest.raises(RenderFailed, match=r"^\w+: "):
+    with pytest.raises(RenderFailed, match=r"^\w+: ") as failed:
         await run_in_child(_raise, (), timeout=60, name="raises")
+    # and where it happened, for the log
+    [note] = failed.value.__notes__
+    assert "Traceback" in note and "in _raise" in note
 
 
 # ── printing ─────────────────────────────────────────────────────────

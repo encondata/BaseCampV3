@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -21,7 +22,7 @@ from serversherpa.reports.jobs import (
     MAX_ATTEMPTS, STALE_MINUTES, RecoveredRuns, claim_next, recover_stale,
 )
 from serversherpa.reports.registry import ReportResult
-from serversherpa.services.storage import get_object
+from serversherpa.services.storage import get_object, list_keys
 
 ALL_ON = {"summary": True, "assets_by_source": True, "assets_by_destination": True,
           "size_weight": True, "rail_usage": True, "collisions": True,
@@ -237,7 +238,7 @@ async def test_a_run_that_ends_late_leaves_the_newer_state(db, monkeypatch, capl
 
     late = LateModule(meanwhile, fail=RuntimeError("late") if ending == "failed" else None)
     monkeypatch.setattr(worker, "get_module", lambda t: late)
-    run_id, *_ = await _run(db, notify=True)
+    run_id, _, ini_id = await _run(db, notify=True)
     with caplog.at_level(logging.WARNING, logger="serversherpa.reports.worker"):
         assert await worker.run_once(get_sessionmaker()) is True
     run = await _row(db, run_id)
@@ -246,10 +247,166 @@ async def test_a_run_that_ends_late_leaves_the_newer_state(db, monkeypatch, capl
     assert (run.status, run.attempts, run.error) == want
     assert run.storage_key is None and run.attachment_id is None
     assert await db.scalar(select(Attachment)) is None
+    assert await list_keys(f"reports/{ini_id}/{run_id}") == []       # what it made is gone too
     kinds = (await db.scalars(select(Notification.kind))).all()
     assert kinds == (["report_failed"] if newer == "given up on" else [])
     assert any(str(run_id) in r.getMessage() and "taken over" in r.getMessage()
                for r in caplog.records)
+
+
+async def _taken_over(db, run_id) -> None:
+    """While a worker is on the run, another copy puts it back in the queue."""
+    (await _row(db, run_id)).started_at = (
+        datetime.now(UTC) - timedelta(minutes=STALE_MINUTES + 1))
+    await db.commit()
+    assert (await recover_stale(db)).requeued == [run_id]
+
+
+async def test_a_late_result_leaves_the_newer_file(db, monkeypatch):
+    """The other copy has claimed the run again and completed it by the time
+    the first try is done: its row, its file and its attachment stand."""
+    class TwoTries(FakeModule):
+        async def build(self, db_, run, *, renderer=None):
+            if run.attempts == 2:
+                return ReportResult(content=b"%PDF the newer", filename="new.pdf")
+            await _taken_over(db, run.id)
+            assert await worker.run_once(get_sessionmaker()) is True        # the other copy
+            return ReportResult(content=b"%PDF the older one", filename="old.pdf")
+
+    monkeypatch.setattr(worker, "get_module", lambda t: TwoTries())
+    run_id, _, ini_id = await _run(db, notify=True)
+    assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    newer = (f"reports/{ini_id}/{run_id}-2.pdf", "new.pdf", len(b"%PDF the newer"))
+    assert (run.status, run.attempts) == ("completed", 2)
+    assert (run.storage_key, run.filename, run.size_bytes) == newer
+    [att] = (await db.scalars(select(Attachment))).all()
+    assert (att.storage_key, att.filename, att.size_bytes) == newer
+    assert await get_object(run.storage_key) == b"%PDF the newer"
+    assert await list_keys(f"reports/{ini_id}/{run_id}") == [run.storage_key]
+    assert (await db.scalars(select(Notification.kind))).all() == ["report_ready"]
+
+
+async def test_a_dropped_file_that_cannot_be_deleted_changes_nothing(db, monkeypatch, caplog):
+    async def refused(key):
+        raise OSError("https://storage.internal refused")
+
+    monkeypatch.setattr(worker, "delete_object", refused, raising=False)
+    monkeypatch.setattr(worker, "get_module",
+                        lambda t: LateModule(lambda run_id: _taken_over(db, run_id)))
+    run_id, _, ini_id = await _run(db, notify=True)
+    with caplog.at_level(logging.INFO, logger="serversherpa.reports.worker"):
+        assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert (run.status, run.attempts, run.storage_key) == ("queued", 1, None)
+    assert await db.scalar(select(Notification)) is None
+    [line] = [r.getMessage() for r in caplog.records if "could not delete" in r.getMessage()]
+    assert f"reports/{ini_id}/{run_id}-1.pdf" in line and "OSError" in line
+    assert "storage.internal" not in caplog.text                 # the class, never the text
+    assert f"run {run_id} finished status=taken over" in caplog.messages
+
+
+@pytest.mark.parametrize("why", ["an attachment points at it", "nobody can say"])
+async def test_a_dropped_file_that_may_be_in_use_is_kept(db, monkeypatch, why):
+    run_id, person_id, ini_id = await _run(db)
+    key = f"reports/{ini_id}/{run_id}-1.pdf"
+    maker, sessions = get_sessionmaker(), []
+
+    def failing_third():
+        """The build's session, the one that ends the run, and then the check."""
+        sessions.append(1)
+        if why == "nobody can say" and len(sessions) == 3:
+            raise ConnectionError("database gone")
+        return maker()
+
+    async def meanwhile(_run_id):
+        await _taken_over(db, run_id)
+        if why == "an attachment points at it":
+            db.add(Attachment(entity_type="initiative", entity_id=ini_id, kind="document",
+                              storage_key=key, filename="x.pdf", content_type="application/pdf",
+                              size_bytes=1, uploaded_by=person_id))
+            await db.commit()
+
+    monkeypatch.setattr(worker, "get_module", lambda t: LateModule(meanwhile))
+    assert await worker.run_once(failing_third) is True
+    assert len(sessions) == 3
+    assert (await _row(db, run_id)).status == "queued"
+    assert await get_object(key) == b"%PDF-1.4 fake"
+
+
+@pytest.fixture
+def lost_reply(monkeypatch):
+    """The commit that completes a run goes through, and then raises."""
+    commit = AsyncSession.commit
+
+    async def commit_and_raise(self):
+        completing = any(isinstance(row, ReportRun) and row.status == "completed"
+                         for row in self.dirty)
+        await commit(self)
+        if completing:
+            raise ConnectionError("the reply was lost")
+
+    monkeypatch.setattr(AsyncSession, "commit", commit_and_raise)
+
+
+async def test_a_run_completed_by_a_commit_whose_reply_was_lost(
+        db, monkeypatch, caplog, lost_reply):
+    monkeypatch.setattr(worker, "get_module", lambda t: FakeModule())
+    run_id, _, ini_id = await _run(db, notify=True)
+    with caplog.at_level(logging.INFO, logger="serversherpa.reports.worker"):
+        assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert (run.status, run.error) == ("completed", None)
+    assert run.storage_key == f"reports/{ini_id}/{run_id}-1.pdf"
+    assert await get_object(run.storage_key) == b"%PDF-1.4 fake"
+    assert (await db.scalars(select(Attachment.id))).all() == [run.attachment_id]
+    assert (await db.scalars(select(Notification.kind))).all() == ["report_ready"]
+    assert f"run {run_id} finished status=completed" in caplog.messages
+    assert "taken over" not in caplog.text
+
+
+@pytest.mark.parametrize("state", ["taken over", "completed", "failed"])
+async def test_a_crash_in_the_worker_logs_how_the_run_really_ended(db, monkeypatch, caplog, state):
+    """The last resort: process_run itself raised, before or after the run
+    was somebody else's or over."""
+    process_run = worker.process_run
+
+    async def crash(session, run, **kwargs):
+        if state == "taken over":
+            await _taken_over(db, run.id)
+        elif state == "completed":
+            await process_run(session, run, **kwargs)
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(worker, "get_module", lambda t: FakeModule())
+    monkeypatch.setattr(worker, "process_run", crash)
+    run_id, *_ = await _run(db)
+    with caplog.at_level(logging.INFO, logger="serversherpa.reports.worker"):
+        assert await worker.run_once(get_sessionmaker()) is True
+    assert f"run {run_id} finished status={state}" in caplog.messages
+    assert ("taken over by another copy" in caplog.text) is (state == "taken over")
+    run = await _row(db, run_id)
+    assert (run.status, run.error) == {
+        "taken over": ("queued", None), "completed": ("completed", None),
+        "failed": ("failed", "worker_error: database gone")}[state]
+
+
+async def test_the_traceback_of_a_failed_render_is_in_the_log(db, monkeypatch, caplog):
+    """The run's error stays short; the log is where a developer looks."""
+    from serversherpa.reports import learning_compliance
+
+    monkeypatch.setattr(learning_compliance, "render_html", lambda *args, **kwargs: None)
+    run_id, *_ = await _run(db, report_type="learning_compliance",
+                            definition_name="Learning compliance", options={"format": "pdf"},
+                            with_initiative=False)
+    with caplog.at_level(logging.ERROR, logger="serversherpa.reports.worker"):
+        assert await worker.run_once(get_sessionmaker()) is True
+    run = await _row(db, run_id)
+    assert run.status == "failed" and run.error.startswith("RenderFailed: ")
+    assert "\n" not in run.error and "Traceback" not in run.error
+    [record] = [r for r in caplog.records if str(run_id) in r.getMessage()]
+    logged = logging.Formatter().format(record)
+    assert "in _print_html" in logged and "weasyprint" in logged       # where it went wrong
 
 
 async def test_a_child_that_dies_fails_the_run_and_the_worker_goes_on(db, monkeypatch):
@@ -275,7 +432,7 @@ async def test_run_once_completes_uploads_attaches_and_notifies(db, monkeypatch)
     assert await worker.run_once(get_sessionmaker()) is True
     run = await db.get(ReportRun, run_id)
     assert run.status == "completed" and run.finished_at is not None
-    assert run.storage_key == f"reports/{ini_id}/{run_id}.pdf"
+    assert run.storage_key == f"reports/{ini_id}/{run_id}-1.pdf"
     assert run.filename.startswith("Move Report - NAP11") and run.size_bytes == len(b"%PDF-1.4 fake")
     assert await get_object(run.storage_key) == b"%PDF-1.4 fake"
     att = await db.get(Attachment, run.attachment_id)
@@ -344,7 +501,7 @@ async def test_notify_failure_does_not_flip_a_completed_run(db, monkeypatch, cap
         assert await worker.run_once(get_sessionmaker()) is True
     run = await db.get(ReportRun, run_id)
     assert run.status == "completed" and run.error is None
-    assert run.storage_key == f"reports/{ini_id}/{run_id}.pdf"
+    assert run.storage_key == f"reports/{ini_id}/{run_id}-1.pdf"
     assert run.attachment_id is not None
     assert await db.get(Attachment, run.attachment_id) is not None
     assert await db.scalar(select(Notification)) is None
@@ -404,7 +561,7 @@ async def test_worker_stores_a_non_pdf_result_with_its_content_type(db, monkeypa
     assert await worker.run_once(get_sessionmaker()) is True
     run = await db.get(ReportRun, run_id)
     assert run.status == "completed" and run.finished_at is not None
-    assert run.storage_key == f"reports/{ini_id}/{run_id}.xlsx"
+    assert run.storage_key == f"reports/{ini_id}/{run_id}-1.xlsx"
     assert run.filename == "Site & Move Survey - Acme - 2026-09-11 1200.xlsx"
     assert run.size_bytes == len(b"PK\x03\x04 fake xlsx bytes")
     assert await get_object(run.storage_key) == b"PK\x03\x04 fake xlsx bytes"
@@ -429,7 +586,7 @@ async def test_worker_run_with_no_initiative_stores_but_attaches_nothing(db, mon
     assert await worker.run_once(get_sessionmaker()) is True
     run = await db.get(ReportRun, run_id)
     assert run.status == "completed" and run.attachment_id is None
-    assert run.storage_key == f"reports/standalone/{run_id}.xlsx"
+    assert run.storage_key == f"reports/standalone/{run_id}-1.xlsx"
     assert await get_object(run.storage_key) == b"PK\x03\x04 fake xlsx bytes"
     assert await db.scalar(select(AuditLog).where(
         AuditLog.entity_type == "initiative", AuditLog.action == "attachment.add")) is None
@@ -562,7 +719,7 @@ async def test_worker_stores_move_scan_history_xlsx_with_its_content_type(db):
     assert await worker.run_once(get_sessionmaker()) is True
     run = await db.get(ReportRun, run_id)
     assert run.status == "completed", run.error
-    assert run.storage_key == f"reports/{ini_id}/{run_id}.xlsx"
+    assert run.storage_key == f"reports/{ini_id}/{run_id}-1.xlsx"
     assert run.filename.endswith(".xlsx")
     stored = await get_object(run.storage_key)
     assert stored[:2] == b"PK"                           # xlsx zip magic
@@ -580,7 +737,7 @@ async def test_worker_stores_move_scan_history_pdf_with_its_content_type(db):
     assert await worker.run_once(get_sessionmaker()) is True
     run = await db.get(ReportRun, run_id)
     assert run.status == "completed", run.error
-    assert run.storage_key == f"reports/{ini_id}/{run_id}.pdf"
+    assert run.storage_key == f"reports/{ini_id}/{run_id}-1.pdf"
     assert run.filename.endswith(".pdf")
     stored = await get_object(run.storage_key)
     assert stored[:4] == b"%PDF"

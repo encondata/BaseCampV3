@@ -22,7 +22,7 @@ report completed when the inbox is down, and what keeps a build's real
 error from being overwritten by the PendingRollbackError of a session
 someone tried to reuse. Both ways a run ends are written only while the run
 is still this worker's (`_ours`): a worker that was away for so long that
-another copy took the run over drops what it made."""
+another copy took the run over drops what it made (`_let_go`)."""
 
 import asyncio
 import logging
@@ -31,7 +31,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.config import learning_on
@@ -50,7 +50,7 @@ from serversherpa.reports.registry import get_module
 from serversherpa.reports.site_move_survey.gather import SurveyGatherError
 from serversherpa.reports.timesheet.gather import TimesheetTooLarge
 from serversherpa.services.audit import audit
-from serversherpa.services.storage import put_object
+from serversherpa.services.storage import delete_object, loggable, put_object
 
 logger = logging.getLogger("serversherpa.reports.worker")
 
@@ -91,6 +91,40 @@ async def _ours(db: AsyncSession, run_id: uuid.UUID, attempt: int) -> ReportRun 
                                 ReportRun.attempts == attempt).with_for_update())
 
 
+async def _let_go(sessionmaker, run_id: uuid.UUID, attempt: int, key: str | None) -> str:
+    """How a run ended that `_ours` didn't find, and what is left to do.
+
+    "completed": by this very try. Its commit went through and only the
+    reply was lost, so it is a success like any other.
+
+    "taken over": what this try made is dropped, and its file (`key`, None
+    when it is not known to have one) is deleted. Best effort: a failed
+    delete is only logged, and nothing is deleted while the run or an
+    attachment points at the file, or when that can't be read."""
+    in_use = True
+    try:
+        async with sessionmaker() as db:
+            row = await db.get(ReportRun, run_id)
+            if (row is not None and row.status == "completed" and row.attempts == attempt
+                    and key in (None, row.storage_key)):
+                logger.info("run %s was completed by this try after all", run_id)
+                return "completed"
+            in_use = await db.scalar(select(or_(
+                exists().where(ReportRun.storage_key == key),
+                exists().where(Attachment.storage_key == key))))
+    except Exception:
+        logger.warning("could not check how run %s ended", run_id, exc_info=True)
+    logger.warning("run %s is not this worker's any more (try %d): taken over by another copy, "
+                   "or deleted. Its result is dropped", run_id, attempt)
+    if key is not None and not in_use:
+        try:
+            await delete_object(key)
+        except Exception as exc:
+            logger.warning("could not delete %s, the dropped file of run %s: %s",
+                           key, run_id, loggable(exc))
+    return "taken over"
+
+
 async def _notify(db: AsyncSession, run: ReportRun, definition_name: str,
                   initiative_name: str) -> None:
     await db.refresh(run, ["notify"])          # a "notify me" click mid-run counts
@@ -129,8 +163,8 @@ async def _timesheet_inbox_body(db: AsyncSession, run: ReportRun,
 async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
                       renderer=None) -> str:
     """Run one claimed (status='running') run to a terminal status, and
-    return it ("taken over" when another worker has the run by then, and
-    nothing was written). `db` is the BUILD session and is never used once
+    return it ("taken over" when another worker has the run by then: what
+    this one made is dropped). `db` is the BUILD session and is never used once
     the build has failed (see the module docstring)."""
     run_id, attempt = run.id, run.attempts
     definition = await db.get(ReportDefinition, run.definition_id)
@@ -159,6 +193,7 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
     # and nobody hears about it
     learning_off = _learning_is_off(run)
     error: str | None = None
+    key: str | None = None                  # set once there may be a file
     try:
         if learning_off:
             raise _LearningOff
@@ -166,7 +201,8 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
         kwargs = {"renderer": renderer} if renderer is not None else {}
         result = await asyncio.wait_for(module.build(db, run, **kwargs), RUN_TIMEOUT_SECONDS)
         ext = PurePosixPath(result.filename).suffix or ".bin"
-        key = f"reports/{run.initiative_id or 'standalone'}/{run_id}{ext}"
+        # the try is in the key: a late one never touches a newer one's file
+        key = f"reports/{run.initiative_id or 'standalone'}/{run_id}-{attempt}{ext}"
         await put_object(key, result.content, result.content_type)
         if await _ours(db, run_id, attempt) is None:
             raise _TakenOver
@@ -227,12 +263,13 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
                            run_id, exc_info=True)
         async with sessionmaker() as fin:   # terminal state through a fresh one
             row = await _ours(fin, run_id, attempt)
-            if row is None:
-                logger.warning("run %s is not this worker's any more (try %d): taken over by "
-                               "another copy, or deleted. Its result is dropped", run_id, attempt)
-                return "taken over"
-            _finish(row, "failed", error)
-            await fin.commit()
+            if row is not None:
+                _finish(row, "failed", error)
+                await fin.commit()
+        if row is None:
+            status = await _let_go(sessionmaker, run_id, attempt, key)
+            if status != "completed":
+                return status
     if learning_off:
         return status
     try:                                    # best-effort, and always last
@@ -272,7 +309,8 @@ async def run_once(sessionmaker, *, renderer=None) -> bool:
                 if row is not None:
                     _finish(row, "failed", f"worker_error: {exc}")
                     await fin.commit()
-            status = "failed"
+            status = ("failed" if row is not None
+                      else await _let_go(sessionmaker, run_id, attempt, None))
         logger.info("run %s finished status=%s", run_id, status)
         return True
 

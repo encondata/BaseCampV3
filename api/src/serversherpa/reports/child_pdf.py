@@ -18,6 +18,7 @@ halfway would leave it blocked for good."""
 
 import asyncio
 import multiprocessing
+import traceback
 
 # what the child's own deadline allows past the parent's timeout
 CHILD_GRACE_SECONDS = 5
@@ -29,13 +30,19 @@ class RenderFailed(RuntimeError):
 
 def _child_main(conn, deadline_seconds: int, target, args_from) -> None:
     """The child: arm its own deadline (SIGALRM's default action ends the
-    process), read its arguments, then do `target`'s work."""
+    process), read its arguments, then do `target`'s work. An error is the
+    parent's to report: its text, and the traceback for the log."""
     import signal
     if hasattr(signal, "alarm"):
         signal.alarm(max(1, deadline_seconds))
-    with args_from:
-        args = args_from.recv()
-    target(conn, *args)
+    try:
+        with args_from:
+            args = args_from.recv()
+        target(conn, *args)
+    except BaseException as exc:
+        conn.send(("error", f"{type(exc).__name__}: {exc}", traceback.format_exc()))
+    finally:
+        conn.close()
 
 
 def _exchange(args_to, answer_from, args: tuple):
@@ -54,7 +61,8 @@ async def run_in_child(target, args: tuple, *, timeout: float, name: str) -> byt
     """What `target(conn, *args)` sends back as `("ok", bytes)`, from a
     spawned child process that is killed after `timeout` seconds
     (TimeoutError) or when this wait is canceled (the worker's own
-    timeout). RenderFailed when the child sends `("error", text)` or dies."""
+    timeout). RenderFailed when `target` raises, with the error's text (and
+    its traceback as a note, which the log prints), or when the child dies."""
     ctx = multiprocessing.get_context("spawn")
     args_from, args_to = ctx.Pipe(duplex=False)
     answer_from, conn = ctx.Pipe(duplex=False)
@@ -78,23 +86,20 @@ async def run_in_child(target, args: tuple, *, timeout: float, name: str) -> byt
         if child.is_alive():
             child.kill()
         child.join(5)
-    kind, payload = answer
-    if kind != "ok":
-        raise RenderFailed(payload)
-    return payload
+    if answer[0] != "ok":
+        _, text, trace = answer
+        failed = RenderFailed(text)
+        failed.add_note(f"In the child process:\n{trace}")
+        raise failed
+    return answer[1]
 
 
 def _print_html(conn, html: str) -> None:
     """The child's whole job for a report whose HTML is already made.
     WeasyPrint gets the page and nothing else, as `move_report.render` calls
     it: no base URL, its own fetcher."""
-    try:
-        from weasyprint import HTML
-        conn.send(("ok", HTML(string=html).write_pdf()))
-    except BaseException as exc:                      # the parent reports it
-        conn.send(("error", f"{type(exc).__name__}: {exc}"))
-    finally:
-        conn.close()
+    from weasyprint import HTML
+    conn.send(("ok", HTML(string=html).write_pdf()))
 
 
 async def render_html_in_child(html: str, *, timeout: float = 300.0) -> bytes:
