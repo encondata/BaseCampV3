@@ -41,6 +41,15 @@ def station_sub_type_ok(device: Device) -> bool:
                 and device.station_type == TIMECLOCK))
 
 
+def lost_its_move(device: Device) -> bool:
+    """True for a key issued under a move password whose move is gone (deleting
+    the move empties station_key_initiative_id). On a Time Clock Station that
+    would pass for a key with no move, which a move-password session may never
+    issue, so the key counts as revoked."""
+    return (device.station_key_issued_via == "move_password"
+            and device.station_key_initiative_id is None)
+
+
 def _hash(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode()).hexdigest()
 
@@ -87,7 +96,7 @@ async def verify(db: AsyncSession, serial: str, raw_key: str) -> Device | None:
     """The kiosk Device for `serial` when `raw_key` matches its key and the
     device is still a station (any STATION_TYPES) on a platform that may hold
     that key (station_sub_type_ok), else None (no device, not a kiosk, no key,
-    a wrong key, or no longer a station).
+    a wrong key, no longer a station, or a move-password key that lost_its_move).
     Which routes a type may call is deps.station_device's job. Eligibility
     is checked only after the hash matches. Registration is not checked here;
     deps.station_device refuses a lapsed one with a 403 that keeps the key."""
@@ -97,5 +106,7 @@ async def verify(db: AsyncSession, serial: str, raw_key: str) -> Device | None:
     if not hmac.compare_digest(_hash(raw_key), device.station_key_hash):
         return None
     if not station_sub_type_ok(device) or device.station_type not in STATION_TYPES:
+        return None
+    if lost_its_move(device):
         return None
     return device

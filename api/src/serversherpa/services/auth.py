@@ -229,6 +229,13 @@ async def start_session(
     )
 
 
+def lost_its_move(session: AuthSession) -> bool:
+    """True for a move-password sign-in whose move is gone. Everywhere else a
+    session without a move is simply not locked to one, so this one would
+    reach every move. It counts as ended instead."""
+    return session.login_method == "move" and session.initiative_id is None
+
+
 async def revoke_family(
     db: AsyncSession, family_id: uuid.UUID, *, reason: str
 ) -> None:
@@ -263,7 +270,7 @@ async def refresh(
     if expect_client is not None and session.client != expect_client:
         raise AuthError("wrong_client")
 
-    if session.revoked_at is not None:
+    if session.revoked_at is not None or lost_its_move(session):
         raise AuthError("invalid_session")
 
     if session.rotated_at is not None:

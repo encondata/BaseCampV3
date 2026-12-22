@@ -275,14 +275,15 @@ async def _detach_references(
     db: DbSession, model: type, entity_id: uuid.UUID,
 ) -> dict[str, dict[str, int]]:
     """Force-mode mechanics, ahead of the delete, per `_force_action`: rows
-    that go with the record are deleted (association rows, and a client's or
-    partner's contact roles and profiles), and other nullable references are
-    nulled. Columns with an ON DELETE rule are only counted: the database
-    deletes or clears those rows with the record, and nulling them first
-    would change what the row means (a watch on one move would become a watch
-    on everything). A required column, or one a CHECK keeps non-null, is left
-    alone; if it still blocks the delete, the IntegrityError path below
-    reports it as a reference like any other failure.
+    that go with the record are deleted (association rows, a client's or
+    partner's contact roles and profiles, the kiosk sign-ins locked to a
+    move), and other nullable references are nulled. Columns with an ON
+    DELETE rule are only counted: the database deletes or clears those rows
+    with the record, and nulling them first would change what the row means (a
+    watch on one move would become a watch on everything). A required column,
+    or one a CHECK keeps non-null, is left alone; if it still blocks the
+    delete, the IntegrityError path below reports it as a reference like any
+    other failure.
 
     Returns the audit row's `changes`: what was done, per kind."""
     changes: dict[str, dict[str, int]] = {}

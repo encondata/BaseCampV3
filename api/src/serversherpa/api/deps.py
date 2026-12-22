@@ -20,6 +20,7 @@ from serversherpa.db.engine import get_db
 from serversherpa.db.models import AuthSession, Device, Person, UserAccount
 from serversherpa.security.tokens import TokenError, decode_access_token
 from serversherpa.services import station_keys
+from serversherpa.services.auth import lost_its_move
 from serversherpa.services.kiosk_registration import registration_state
 from serversherpa.services.password_policy import (
     PasswordReused,
@@ -66,6 +67,7 @@ async def authenticate_token(db: AsyncSession, token: str) -> AuthContext:
         session is None
         or session.revoked_at is not None
         or session.expires_at <= datetime.now(UTC)
+        or lost_its_move(session)
     ):
         raise _unauthorized("session_ended")
 

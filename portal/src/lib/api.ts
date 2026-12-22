@@ -4229,8 +4229,9 @@ export interface PendingDeleteReference {
   column: string;
   nullable: boolean;
   /** force deletes these rows instead of nulling the column: association
-   *  rows, a client's or partner's contact roles and profiles, and rows the
-   *  database deletes itself (ON DELETE CASCADE) */
+   *  rows, a client's or partner's contact roles and profiles, the kiosk
+   *  sign-ins locked to a move, and rows the database deletes itself
+   *  (ON DELETE CASCADE) */
   purgeable: boolean;
   /** a CHECK constraint refuses to null this column on at least one of these
    *  rows even though it's nullable — force can't clear it (a scan matched

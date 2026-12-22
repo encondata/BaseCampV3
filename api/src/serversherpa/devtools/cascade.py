@@ -48,13 +48,18 @@ MAX_DEPTH = 6
 NEVER_PURGE = frozenset({"audit_log"})
 
 # Nullable references whose rows are deleted along with the record they point
-# at. A contact's role and profile at a client or partner mean nothing without
-# it, and CHECKs on both tables require the column. Matched on table AND
-# column: a role also points at whoever granted or revoked it, and must
-# outlive them.
+# at, because a NULL there would be wrong or unsafe:
+# - A contact's role and profile at a client or partner mean nothing without
+#   it, and CHECKs on both tables require the column.
+# - auth_sessions.initiative_id locks a move-password kiosk sign-in to its
+#   move. NULL means "not locked", so nulling it would open every move to that
+#   kiosk; deleting the session signs it out.
+# Matched on table AND column: a role also points at whoever granted or
+# revoked it, and must outlive them.
 DELETED_WITH_TARGET = frozenset({
     ("person_roles", "client_id"), ("person_roles", "partner_id"),
     ("contact_profiles", "client_id"), ("contact_profiles", "partner_id"),
+    ("auth_sessions", "initiative_id"),
 })
 
 # How to render a human label for a row in a referencing table. Unmapped

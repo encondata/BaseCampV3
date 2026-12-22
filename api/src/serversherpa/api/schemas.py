@@ -2138,8 +2138,9 @@ class PendingDeleteReference(BaseModel):
     column: str
     nullable: bool
     # True when force mode deletes these rows instead of nulling the column:
-    # association rows (PURGE_ROW_TABLES), the contact roles and profiles of a
-    # client or partner, and rows the database deletes (ON DELETE CASCADE)
+    # association rows (PURGE_ROW_TABLES), rows that go with the record
+    # (cascade.DELETED_WITH_TARGET: contacts, a move's kiosk sign-ins), and
+    # rows the database deletes (ON DELETE CASCADE)
     purgeable: bool = False
     # True when force mode would have to null this column and a CHECK refuses
     # that on at least one of these rows (e.g. a scan matched to this record,

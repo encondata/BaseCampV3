@@ -739,6 +739,127 @@ async def test_force_delete_of_a_client_with_contacts(client, db, seeded_user, k
         "removed_association_rows": {"person_roles": 1, "contact_profiles": 1}}
 
 
+# ── a move's own kiosk sign-ins end with it ─────────────────────────────
+
+
+async def _kiosk_sign_in(client, path, body):
+    """Sign a kiosk in and return its headers and refresh token. The token is
+    taken out of the client's cookie jar, so several kiosks fit in one test."""
+    resp = await client.post(path, json=body)
+    assert resp.status_code == 200, resp.text
+    token = client.cookies["ss_refresh"]
+    client.cookies.clear()
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}, token
+
+
+async def _refresh(client, token):
+    resp = await client.post("/auth/refresh?client=kiosk",
+                             headers={"Cookie": f"ss_refresh={token}"})
+    client.cookies.clear()
+    return resp
+
+
+@pytest.mark.parametrize("how", ["force", "cascade"])
+async def test_deleting_a_move_ends_the_kiosk_sign_ins_locked_to_it(
+        client, db, seeded_user, how):
+    """auth_sessions.initiative_id is the lock of a move-password sign-in, and
+    NULL means "not locked". Nulling it gave the kiosk every move; the
+    sessions are deleted with the move instead."""
+    from serversherpa.db.models import Initiative
+    from serversherpa.services import move_password
+
+    hdrs = await _developer(db, client, seeded_user)
+    client.cookies.clear()
+    move = Initiative(name="Doomed Move", initiative_type="move", status="in_progress")
+    other = Initiative(name="Other Move", initiative_type="move", status="in_progress")
+    db.add_all([move, other])
+    await db.flush()
+    await move_password.set_password(db, move, "Crew-2026!", actor_id=seeded_user.id)
+    await move_password.set_password(db, other, "Team-2027!", actor_id=seeded_user.id)
+    await db.commit()
+    move_id, other_id = move.id, other.id
+    marker_id = (await _marker(db, move, "Doomed Move", entity_type="initiative")).id
+
+    _, spent = await _kiosk_sign_in(client, "/kiosk/move-login", {"password": "Crew-2026!"})
+    # a refreshed sign-in is two rows, the first pointing at the second
+    renewed = await client.post("/auth/refresh?client=kiosk",
+                                headers={"Cookie": f"ss_refresh={spent}"})
+    locked = {"Authorization": f"Bearer {renewed.json()['access_token']}"}
+    locked_token = client.cookies["ss_refresh"]
+    client.cookies.clear()
+    neighbor, neighbor_token = await _kiosk_sign_in(
+        client, "/kiosk/move-login", {"password": "Team-2027!"})
+    person, person_token = await _kiosk_sign_in(client, "/auth/login", {
+        "email": "alice@test.example.com", "password": "CorrectHorse9!", "client": "kiosk"})
+    other_assets = f"/kiosk/sync/assets?initiative_id={other_id}"
+    assert (await client.get(other_assets, headers=locked)).status_code == 403
+
+    url = f"/devtools/pending-deletes/{marker_id}"
+    refs = {(r["table"], r["column"]): r for r in (await client.post(
+        f"{url}/reconcile", headers=hdrs)).json()["failed"][0]["references"]}
+    ref = refs[("auth_sessions", "initiative_id")]
+    assert (ref["purgeable"], ref["check_guarded"], ref["count"]) == (True, False, 2)
+    if how == "cascade":
+        plan = await _delete_as_previewed(client, db, hdrs, marker_id, "Doomed Move")
+        assert {(s["table"], s["column"], s["action"], s["count"])
+                for s in plan["steps"]} == {("auth_sessions", "initiative_id", "purge", 2)}
+    else:
+        resp = await client.post(f"{url}/reconcile?force=true", headers=hdrs)
+        assert resp.json() == {"deleted": 1, "failed": []}
+        log = await db.scalar(select(AuditLog).where(AuditLog.action == "hard_delete"))
+        assert log.changes == {"removed_association_rows": {"auth_sessions": 2}}
+
+    db.expire_all()
+    assert await db.get(Initiative, move_id) is None
+    for path in ("/auth/me", "/kiosk/setup-options", other_assets):
+        resp = await client.get(path, headers=locked)
+        assert (resp.status_code, resp.json()["detail"]["code"]) == (401, "session_ended"), path
+    for token in (locked_token, spent):
+        resp = await _refresh(client, token)
+        assert (resp.status_code, resp.json()["detail"]["code"]) == (401, "invalid_session")
+    # everyone else's sign-in goes on: the other move's kiosk, still locked,
+    # and an ordinary kiosk session
+    me = await client.get("/auth/me", headers=neighbor)
+    assert me.json()["kiosk_move"]["initiative_id"] == str(other_id)
+    assert (await client.get(other_assets, headers=person)).status_code == 200
+    for token in (neighbor_token, person_token):
+        assert (await _refresh(client, token)).status_code == 200
+
+
+@pytest.mark.parametrize("via,after", [("move_password", 401), ("password", 200)])
+async def test_a_move_password_station_key_ends_with_its_move(
+        client, db, seeded_user, via, after):
+    """Deleting a move empties the move its station keys cover. On a Time Clock
+    Station no move is a valid state, one a move-password session may never
+    issue a key for, so a key it did issue stops working. A person may issue
+    either kind, so theirs goes on with no move."""
+    from serversherpa.db.models import Device, Initiative
+    from serversherpa.services import station_keys
+    from tests.test_kiosk_station_key import SERIAL
+    from tests.test_kiosk_station_scans import _auth, _station
+
+    hdrs = await _developer(db, client, seeded_user)
+    device, move, _ = await _station(db)
+    live = await db.get(Device, device.id)
+    live.station_type = "timeclock"
+    key = await station_keys.issue(db, live, actor_id=None, via=via)
+    move = await db.get(Initiative, move.id)
+    await db.commit()
+    marker_id = (await _marker(db, move, "Doomed Move", entity_type="initiative")).id
+    status_url = f"/kiosk/station/timeclock/{seeded_user.id}?serial={SERIAL}"
+    before = await client.get(status_url, headers=_auth(key))
+    assert before.status_code != 401, before.text
+
+    resp = await client.post(
+        f"/devtools/pending-deletes/{marker_id}/reconcile?force=true", headers=hdrs)
+    assert resp.json() == {"deleted": 1, "failed": []}
+
+    resp = await client.get(status_url, headers=_auth(key))
+    assert resp.status_code == after, resp.text
+    if after == 401:
+        assert resp.json()["detail"]["code"] == "station_key_invalid"
+
+
 # ── a CHECK blocks only what it would really refuse ─────────────────────
 
 

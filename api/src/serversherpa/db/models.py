@@ -422,7 +422,9 @@ class AuthSession(Base):
     # which app minted the login: "portal" | "kiosk". A kiosk login skips
     # the 2FA challenge, so its session is held to the kiosk routes.
     client: Mapped[str] = mapped_column(server_default="portal")
-    # The move a move-password kiosk session is locked to (NULL otherwise).
+    # The move a move-password kiosk session is locked to. NULL on every other
+    # session, where it means "not locked": never empty it on a move session
+    # (services/auth.lost_its_move refuses one that lost its move).
     initiative_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("initiatives.id"))
     # The kiosk serial a kiosk session belongs to: bound by its first
     # /kiosk/heartbeat (first binding wins), carried through rotation. Config
