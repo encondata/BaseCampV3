@@ -17,6 +17,7 @@ from serversherpa.db.models import (
 )
 from serversherpa.scans import active, worker
 from serversherpa.status_rules.engine import invalidate_cache
+from tests.test_truck_crates import _waiting
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +55,7 @@ async def test_match_moves_row_and_sets_last_seen(db):
         assert seen.last_seen_at == moved.scanned_at
 
 
-async def test_resent_scan_is_dropped_and_runs_no_rules(db):
+async def test_resent_scan_is_dropped_and_runs_no_rules(db, caplog):
     a = Asset(serial_number="SN-R", status="unknown")
     rule = StatusRule(name="Rack it", trigger_status="rfid_4_into_cage",
                       trigger_match_type="asset")
@@ -76,12 +77,57 @@ async def test_resent_scan_is_dropped_and_runs_no_rules(db):
     db.add(resent)
     await db.commit()
 
-    assert await worker.process_raw_scan(get_sessionmaker(), resent.id) == "duplicate"
+    resent_id = resent.id
+    with caplog.at_level("INFO", logger="serversherpa.scans.worker"):
+        assert await worker.process_raw_scan(get_sessionmaker(), resent_id) == "duplicate"
+    kept = await db.scalar(select(ProcessedScan.id))
+    assert [r.getMessage() for r in caplog.records if r.name == "serversherpa.scans.worker"] == [
+        (f"raw scan {resent_id} dropped: its client scan id {client_id} "
+         f"is already on processed scan {kept}")]
     async with get_sessionmaker()() as check:
         assert (await check.get(Asset, a.id)).status == "complete"
         assert len((await check.scalars(select(ProcessedScan))).all()) == 1
         assert len((await check.scalars(select(StatusRuleExecution))).all()) == 1
         assert (await check.scalars(select(RawScan))).all() == []
+
+
+async def test_the_index_stops_a_scan_another_worker_is_just_processing(db):
+    """The other worker's processed row isn't committed yet, so the check can't see it: the
+    index (migration 0137) makes this one wait and then fail with nothing written. The sweep
+    finds the scan again and drops it."""
+    asset = Asset(serial_number="SN-X", status="complete")
+    rule = StatusRule(name="Rack it", trigger_status="rfid_4_into_cage",
+                      trigger_match_type="asset")
+    rule.actions.append(StatusRuleAction(
+        position=1, action_type="set_asset_status", params={"status": "racked"}))
+    raw = _raw("SN-X")
+    raw.client_scan_id = client_id = uuid.uuid4()
+    db.add_all([asset, rule, raw])
+    await db.commit()
+    make = get_sessionmaker()
+    async with make() as other, make() as watching:
+        other.add(ProcessedScan(
+            scanned_value="SN-X", scan_type="barcode", scanned_at=raw.scanned_at,
+            processed_at=datetime.now(UTC), match_type="asset", asset_id=asset.id,
+            client_scan_id=client_id, raw_scan_id=raw.id))
+        await other.flush()
+        scan = asyncio.create_task(worker.process_raw_scan(make, raw.id))
+        await _waiting(watching, 1)
+        await other.commit()
+        assert await scan == "error"
+
+    async with make() as check:
+        seen = await check.get(Asset, asset.id)
+        assert (seen.status, seen.last_seen_at) == ("complete", None)
+        assert len((await check.scalars(select(ProcessedScan))).all()) == 1
+        error = (await check.scalars(select(StatusRuleExecution))).one()
+        assert "uq_processed_scans_client_scan_id" in error.error
+        assert (await check.get(RawScan, raw.id)).match_attempted_at is not None
+
+    assert await worker.process_raw_scan(make, raw.id) == "duplicate"
+    async with make() as check:
+        assert (await check.scalars(select(RawScan))).all() == []
+        assert len((await check.scalars(select(StatusRuleExecution))).all()) == 1
 
 
 async def test_a_scan_is_dated_no_later_than_it_was_received(db):

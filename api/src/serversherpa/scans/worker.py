@@ -10,7 +10,10 @@ A kiosk that never heard back sends a scan again. While the raw row is
 still there the insert drops it; after the match it is gone, so a scan
 whose `client_scan_id` is already on a processed scan is deleted here,
 before matching, and runs no rule ("duplicate"). The unique index on
-processed_scans (migration 0137) is the backstop.
+processed_scans (migration 0137) is the backstop, for a scan another worker
+is processing at this moment: it fails here with nothing written, stays a
+raw row with an error execution, and the slow sweep, up to 15 minutes later,
+finds it on the processed scan and drops it.
 
 Scans run in the order they arrive, not the order they were taken: a kiosk
 that was offline sends them late. The rules get the time each one was
@@ -133,11 +136,14 @@ async def process_raw_scan(maker, raw_id: int) -> str:
                 .with_for_update(skip_locked=True))
             if raw is None:
                 return "gone"
-            if raw.client_scan_id is not None and await db.scalar(
+            if raw.client_scan_id is not None and (repeats := await db.scalar(
                     select(ProcessedScan.id).where(
-                        ProcessedScan.client_scan_id == raw.client_scan_id)):
+                        ProcessedScan.client_scan_id == raw.client_scan_id))):
+                client_scan_id = raw.client_scan_id
                 await db.delete(raw)
                 await db.commit()
+                logger.info("raw scan %s dropped: its client scan id %s is already on "
+                            "processed scan %s", raw_id, client_scan_id, repeats)
                 return "duplicate"
             steps: list = []
             attempted_at = datetime.now(UTC)

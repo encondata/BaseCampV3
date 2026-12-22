@@ -41,8 +41,11 @@ async def record_status_edit(
     actor_person_id: uuid.UUID,
 ) -> ProcessedScan:
     """Date the row's new status, add (flush, don't commit) the scan and
-    apply rules for it. Raises RuleExecutionError when a rule action fails
-    — the caller owns the transaction and decides to roll back."""
+    apply rules for it. The caller has locked the asset: the roster row is
+    written here before the rules may write the asset, and a scan takes the
+    two the other way around (status_rules/catalog.py lock_rows). Raises
+    RuleExecutionError when a rule action fails — the caller owns the
+    transaction and decides to roll back."""
     now = assoc.status_at = datetime.now(UTC)
     scan = await _add_scan(db, asset=asset, status=status, actor_person_id=actor_person_id,
                            source=SOURCE_INITIATIVE_ASSET_EDIT, now=now,

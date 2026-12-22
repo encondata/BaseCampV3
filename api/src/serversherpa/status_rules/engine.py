@@ -27,6 +27,11 @@ them late), so the context carries when the scan happened, and an action
 never overwrites a newer status, site or location with an older scan's
 (status_rules/recency.py). One refused action never stops the rest.
 
+A scan locks everything its rules may write in one go, just before the
+first action runs and in a fixed order (catalog.lock_rows), whatever order
+the rules list their actions in. A scan none of whose rules is met locks
+nothing here.
+
 The rule cache is per-process with a 60s TTL — API writes land within
 one TTL without any cross-process signal (same posture as V2)."""
 
@@ -43,7 +48,7 @@ from serversherpa.db.models import (
     Asset, Container, ContainerAsset, Initiative, InitiativeAsset, Person,
     ProcessedScan, StatusRule, StatusRuleExecution,
 )
-from serversherpa.status_rules.catalog import ACTIONS, evaluate_condition
+from serversherpa.status_rules.catalog import ACTIONS, evaluate_condition, lock_rows
 from serversherpa.status_rules.context import Context
 from serversherpa.status_rules.recency import happened_at
 
@@ -228,7 +233,8 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
                                received_at=received_at,
                                replay=reprocess_job_id is not None)
     match = match_entry(ctx, matched_on)
-    for rule in rules:
+    locked = False
+    for n, rule in enumerate(rules):
         started = time.monotonic()
         # Name the rule for its actions. Set on every pass, so a rule's
         # actions never see the rule before it.
@@ -243,6 +249,12 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
                                     "reason": "not_sent_on_reprocess"})
                     continue
                 try:
+                    if not locked:
+                        # this rule's rows and those of the rules after it, whose
+                        # conditions may still turn on what this one writes
+                        await lock_rows(db, ctx, [
+                            t for later in rules[n:] for t, _ in later["actions"]])
+                        locked = True
                     outcome = await ACTIONS[action_type].apply(
                         db, ctx, params)
                     await db.flush()   # surface FK/CHECK errors per action

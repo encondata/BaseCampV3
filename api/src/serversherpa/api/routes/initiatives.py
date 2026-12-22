@@ -59,6 +59,10 @@ from serversherpa.status_rules.engine import RuleExecutionError
 router = APIRouter(prefix="/initiatives", tags=["initiatives"])
 logger = logging.getLogger(__name__)
 
+RULE_FAILED_REASON = (
+    "one of its actions could not be saved, so your edit was not saved either. "
+    "The Executions tab on the Status rules page shows the error.")
+
 NON_NULLABLE_FIELDS = ("name", "initiative_type", "status")
 
 
@@ -1250,6 +1254,12 @@ async def update_initiative_asset(
         if data.get(field) == "":
             data[field] = None
     await _check_asset_status(db, data)
+    if data.get("status", assoc.status) != assoc.status:
+        # The rules this status sets off may write the asset. Lock it before
+        # the roster row, as a scan and an import do (status_rules/catalog.py
+        # lock_rows), so neither can hold what the other waits for.
+        await db.scalar(select(Asset).where(Asset.id == assoc.asset_id)
+                        .with_for_update(key_share=True))
 
     fields = list(data.keys())
     before = snapshot(assoc, fields)
@@ -1280,8 +1290,10 @@ async def update_initiative_asset(
                     "initiative asset %s: rule %r failed on status edit: %s",
                     assoc_id, err.rule_name, err)
                 await stamp_rule_failure(err)
+                # The dialog shows "Rule 'X' failed: {reason}". The database's
+                # own words are for the log and the rule's execution.
                 raise _err(409, "rule_failed", rule_name=err.rule_name,
-                           reason=str(err.__cause__ or err)) from err
+                           reason=RULE_FAILED_REASON) from err
     await db.commit()
     rows = await _initiative_asset_rows(db, assoc.initiative_id, actor)
     return next(r for r in rows if r.id == assoc_id)
