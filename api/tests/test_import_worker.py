@@ -1,10 +1,16 @@
-"""Worker loop: claim -> process -> terminal status, against real MinIO."""
+"""Worker loop: claim -> process -> terminal status, against real MinIO.
+Also what happens to a job whose worker stopped: the beat that keeps a live
+job from looking abandoned, and the sweep that restarts or gives up on the
+others."""
 
 import asyncio
+import logging
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+import pytest
+from sqlalchemy import func, select, update
 
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -12,10 +18,16 @@ from serversherpa.db.models import (
     ImportJob,
     Initiative,
     InitiativeAsset,
+    Notification,
+    Person,
 )
-from serversherpa.imports.jobs import claim_next, requeue_stale
+from serversherpa.imports import jobs, move_assets, worker
+from serversherpa.imports.jobs import claim_next
 from serversherpa.imports.worker import run_once
 from serversherpa.services.storage import get_object, put_object
+
+GAVE_UP = ("The import stopped partway and was not restarted. Rows saved before it stopped "
+           "are kept. Upload the file again to finish.")
 
 CSV = b"Serial Number,Asset Name\nSN-W1,web-01\nSN-W2,web-02\n"
 
@@ -103,26 +115,318 @@ async def test_run_once_empty_queue(db):
     assert await run_once(get_sessionmaker()) is False
 
 
-async def test_requeue_stale(db):
+# ── interrupted jobs ────────────────────────────────────────────────
+
+async def _set(job_id, **values) -> None:
+    """Change a job row the way another process would (committed)."""
+    async with get_sessionmaker()() as s:
+        await s.execute(update(ImportJob).where(ImportJob.id == job_id).values(**values))
+        await s.commit()
+
+
+async def _fresh(job_id) -> ImportJob:
+    async with get_sessionmaker()() as s:
+        return await s.get(ImportJob, job_id)
+
+
+async def _until(check, *, seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if await check():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+def _ago(**kw) -> datetime:
+    return datetime.now(UTC) - timedelta(**kw)
+
+
+async def _run_and_kill_after_first_batch(monkeypatch) -> None:
+    """Run the queued job and stop the worker the way a restart does, right
+    after the first batch is committed: nothing marks the job as ended."""
+    real = worker.run_import
+
+    async def killed(*args, **kwargs):
+        async def die() -> bool:
+            raise asyncio.CancelledError
+        return await real(*args, **{**kwargs, "is_cancelled": die})
+
+    with monkeypatch.context() as m:
+        m.setattr(worker, "run_import", killed)
+        with pytest.raises(asyncio.CancelledError):
+            await run_once(get_sessionmaker())
+
+
+async def test_recover_stale_requeues_only_a_silent_job(db):
+    silent, _ = await _job(db, status="running")
+    alive, _ = await _job(db, status="running")
+    await _set(silent, progress_at=_ago(minutes=11), started_at=_ago(minutes=20))
+    await _set(alive, progress_at=_ago(minutes=9))
+    recovered = await jobs.recover_stale(db)
+    assert (recovered.requeued, recovered.failed) == ([silent], [])
+    job = await _fresh(silent)
+    assert (job.status, job.started_at) == ("queued", None)
+    assert (await _fresh(alive)).status == "running"
+    again = await jobs.recover_stale(db)
+    assert (again.requeued, again.failed) == ([], [])
+
+
+async def test_stale_job_is_requeued_while_the_worker_runs(db, monkeypatch):
+    """The start-up sweep is long past when this job's worker dies, so only a
+    sweep in the loop can find it."""
+    monkeypatch.setattr("serversherpa.system.db_logging.install", lambda name: None)
+    monkeypatch.setattr(worker, "RECOVER_SECONDS", 0.1, raising=False)
+    first, _ = await _job(db)
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.05))
+    try:
+        async def first_done() -> bool:
+            return (await _fresh(first)).status == "completed"
+
+        assert await _until(first_done)                # start-up is over
+        stuck, _ = await _job(db, status="running")
+        await _set(stuck, progress_at=_ago(minutes=11))
+
+        async def stuck_done() -> bool:
+            return (await _fresh(stuck)).status == "completed"
+
+        assert await _until(stuck_done)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_job_stuck_for_hours_is_failed_not_rerun(db):
+    job_id, ini_id = await _job(db, phase="commit")
+    assert await run_once(get_sessionmaker()) is True
+    # the assets moved on after the import; its job row still says "running"
+    await db.execute(update(InitiativeAsset).where(InitiativeAsset.initiative_id == ini_id)
+                     .values(status="racked"))
+    await db.commit()
+    await _set(job_id, status="running", progress_at=_ago(hours=3), finished_at=None)
+
+    recovered = await jobs.recover_stale(db)
+
+    assert (recovered.requeued, recovered.failed) == ([], [job_id])
+    job = await _fresh(job_id)
+    assert (job.status, job.error) == ("failed", GAVE_UP)
+    assert job.finished_at is not None
+    assert await run_once(get_sessionmaker()) is False         # nothing left to claim
+    async with get_sessionmaker()() as s:
+        assert set(await s.scalars(select(InitiativeAsset.status).where(
+            InitiativeAsset.initiative_id == ini_id))) == {"racked"}
+
+
+async def test_recover_stale_measures_from_the_given_time(db):
     job_id, _ = await _job(db, status="running")
-    job = await db.get(ImportJob, job_id)
-    job.progress_at = datetime.now(UTC) - timedelta(minutes=11)
+    await _set(job_id, progress_at=datetime.now(UTC))
+    later = datetime.now(UTC) + timedelta(hours=jobs.GIVE_UP_HOURS, minutes=1)
+    assert (await jobs.recover_stale(db)).requeued == []
+    assert (await jobs.recover_stale(db, now=later)).failed == [job_id]
+
+
+async def test_a_given_up_bulk_update_drops_its_payload(db):
+    job = ImportJob(kind="asset_bulk_update", filename="a.csv", phase="commit",
+                    status="running", payload=[{"row": 2, "cells": {}}],
+                    progress_at=_ago(hours=3))
+    db.add(job)
     await db.commit()
-    assert await requeue_stale(db) == 1
-    await db.refresh(job)
-    assert job.status == "queued"
-    # fresh running jobs are left alone
-    job.status = "running"
-    job.progress_at = datetime.now(UTC)
+    assert (await jobs.recover_stale(db)).failed == [job.id]
+    row = await _fresh(job.id)
+    assert (row.status, row.error, row.payload) == ("failed", GAVE_UP, None)
+
+
+async def test_given_up_job_tells_its_owner(db):
+    me = Person(first_name="Ada", last_name="Owner")
+    db.add(me)
     await db.commit()
-    assert await requeue_stale(db) == 0
+    job_id, ini_id = await _job(db, phase="commit", status="running")
+    await _set(job_id, created_by=me.id, progress_at=_ago(hours=3))
+    check_id, _ = await _job(db, status="running")             # a check says nothing
+    await _set(check_id, created_by=me.id, progress_at=_ago(hours=3))
+
+    await worker._recover(get_sessionmaker(), {"failed": False})
+
+    assert (await _fresh(job_id)).status == (await _fresh(check_id)).status == "failed"
+    [notice] = await db.scalars(select(Notification))
+    assert (notice.person_id, notice.kind, notice.title, notice.link) == (
+        me.id, "bulk_action_failed", "From-To import failed",
+        f"/initiatives/{ini_id}/import-assets")
+    # the next sweep has nothing to give up on, so nobody is told twice
+    await worker._recover(get_sessionmaker(), {"failed": False})
+    assert await db.scalar(select(func.count()).select_from(Notification)) == 1
+
+
+async def test_beating_job_is_not_requeued(db):
+    job_id, _ = await _job(db, status="running")
+    await _set(job_id, progress_at=_ago(minutes=11))
+    await jobs.beat(get_sessionmaker(), job_id)
+    recovered = await jobs.recover_stale(db)
+    assert (recovered.requeued, recovered.failed) == ([], [])
+    assert (await _fresh(job_id)).status == "running"
+
+
+@pytest.mark.parametrize("status", ["queued", "completed", "failed", "cancelled"])
+async def test_beat_leaves_a_finished_job_alone(db, status):
+    job_id, _ = await _job(db, status=status)
+    before = _ago(minutes=11)
+    await _set(job_id, progress_at=before)
+    await jobs.beat(get_sessionmaker(), job_id)
+    job = await _fresh(job_id)
+    assert (job.status, job.progress_at) == (status, before)
+
+
+async def test_beat_does_not_wait_for_the_jobs_own_transaction(db):
+    job_id, _ = await _job(db, status="running")
+    before = _ago(minutes=11)
+    await _set(job_id, progress_at=before)
+    async with get_sessionmaker()() as working:
+        await working.scalar(select(ImportJob.id).where(ImportJob.id == job_id)
+                             .with_for_update())
+        await asyncio.wait_for(jobs.beat(get_sessionmaker(), job_id), timeout=2)
+        # skipped, not written; but the sweep skips a locked row as well
+        recovered = await jobs.recover_stale(db)
+        assert (recovered.requeued, recovered.failed) == ([], [])
+        await working.rollback()
+    assert (await _fresh(job_id)).progress_at == before
+
+
+async def test_a_long_job_is_not_started_twice(db, monkeypatch):
+    """One slot works on a job that reports no progress for longer than the
+    stale limit while the other slot sweeps: its beat keeps it out of the
+    sweep. The first beat fails, which costs the job nothing."""
+    monkeypatch.setattr(worker, "BEAT_SECONDS", 0.05, raising=False)
+    job_id, _ = await _job(db)
+    working, release = asyncio.Event(), asyncio.Event()
+    real_process, real_beat, beats = worker.process_job, jobs.beat, []
+
+    async def slow(session, job):
+        working.set()
+        await release.wait()
+        await real_process(session, job)
+
+    async def flaky(maker, beat_id):
+        beats.append(beat_id)
+        if len(beats) == 1:
+            raise RuntimeError("db blip")
+        await real_beat(maker, beat_id)
+
+    monkeypatch.setattr(worker, "process_job", slow)
+    monkeypatch.setattr(worker, "beat", flaky)
+    task = asyncio.create_task(run_once(get_sessionmaker()))
+    await asyncio.wait_for(working.wait(), 5)
+    old = _ago(minutes=11)
+    await _set(job_id, progress_at=old)
+
+    async def beaten() -> bool:
+        return (await _fresh(job_id)).progress_at > old
+
+    assert await _until(beaten)
+    assert (await jobs.recover_stale(db)).requeued == []
+    release.set()
+    assert await task is True
+    assert (await _fresh(job_id)).status == "completed"
+    assert set(beats) == {job_id}
+    seen = len(beats)
+    await asyncio.sleep(0.2)
+    assert len(beats) == seen                                  # it stops with the job
+
+
+async def test_rerun_of_an_interrupted_import_adds_no_second_copies(db, monkeypatch):
+    """Rows with no serial get theirs once per job. Two of these share a
+    name, so finding them again by name cannot tell them apart; the last row
+    has no name at all."""
+    monkeypatch.setattr(move_assets, "BATCH_SIZE", 2)
+    content = (b"Serial Number,Asset Name,Source Rack\n,patch panel,R1\n,patch panel,R2\n"
+               b",web-01,R3\nSN-W9,web-09,R4\n,,R5\n")
+    job_id, ini_id = await _job(db, phase="commit", content=content,
+                                options={"generate_serials": True})
+    await _run_and_kill_after_first_batch(monkeypatch)
+    job = await _fresh(job_id)
+    assert (job.status, job.processed_rows) == ("running", 2)
+    assert await db.scalar(select(func.count()).select_from(Asset)) == 2
+    await _set(job_id, progress_at=_ago(minutes=11))
+
+    assert (await jobs.recover_stale(db)).requeued == [job_id]
+    assert await run_once(get_sessionmaker()) is True
+
+    done = await _fresh(job_id)
+    assert (done.status, done.total_rows) == ("completed", 5)
+    async with get_sessionmaker()() as s:
+        racks = dict((await s.execute(
+            select(Asset.serial_number, InitiativeAsset.source_rack)
+            .join(InitiativeAsset, InitiativeAsset.asset_id == Asset.id)
+            .where(InitiativeAsset.initiative_id == ini_id))).all())
+        assert await s.scalar(select(func.count()).select_from(Asset)) == 5
+    # the first run settled every serial before it wrote a row
+    kept = job.options["generated_serials"]
+    assert set(kept) == {"2", "3", "4", "6"}
+    assert done.options["generated_serials"] == kept
+    assert racks == {kept["2"]: "R1", kept["3"]: "R2", kept["4"]: "R3", "sn-w9": "R4",
+                     kept["6"]: "R5"}
+
+
+async def test_a_check_stores_no_generated_serials(db):
+    job_id, _ = await _job(db, content=b"Serial Number,Asset Name\n,patch panel\n",
+                           options={"generate_serials": True})
+    assert await run_once(get_sessionmaker()) is True
+    assert (await _fresh(job_id)).options == {"generate_serials": True}
+
+
+async def test_run_forever_survives_a_failing_recovery(db, monkeypatch, caplog):
+    """The sweep for interrupted jobs fails on every pass: one line per
+    outage, and the loop keeps claiming jobs."""
+    monkeypatch.setattr("serversherpa.system.db_logging.install", lambda name: None)
+    monkeypatch.setattr(worker, "RECOVER_SECONDS", 0.05, raising=False)
+    calls = {"n": 0}
+
+    async def broken(session, **kw):
+        calls["n"] += 1
+        raise RuntimeError("db blip")
+
+    monkeypatch.setattr(worker, "recover_stale", broken)
+    job_id, _ = await _job(db)
+    with caplog.at_level(logging.WARNING, logger="serversherpa.imports.worker"):
+        task = asyncio.create_task(worker.run_forever(poll_seconds=0.02))
+        try:
+            async def done() -> bool:
+                return ((await _fresh(job_id)).status == "completed" and calls["n"] >= 3)
+
+            assert await _until(done)
+            assert not task.done()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert len([r for r in caplog.records if "interrupted" in r.getMessage()]) == 1
+
+
+async def test_nothing_is_recovered_while_paused(db, monkeypatch):
+    monkeypatch.setattr("serversherpa.system.db_logging.install", lambda name: None)
+    monkeypatch.setattr(worker, "RECOVER_SECONDS", 0.05, raising=False)
+    polls = {"n": 0}
+
+    async def paused(maker, state) -> bool:
+        polls["n"] += 1
+        return True
+
+    monkeypatch.setattr("serversherpa.system.admin_config.poll_workers_paused", paused)
+    job_id, _ = await _job(db, status="running")
+    await _set(job_id, progress_at=_ago(minutes=11))
+    task = asyncio.create_task(worker.run_forever(poll_seconds=0.02))
+    try:
+        async def polled() -> bool:
+            return polls["n"] >= 10
+
+        assert await _until(polled)
+        assert (await _fresh(job_id)).status == "running"
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_run_forever_survives_a_failing_sweep(db, monkeypatch):
     """A sweep that raises (a DB blip) is logged and skipped until the next
     hour: the loop keeps claiming jobs and never retries the sweep at once."""
-    from serversherpa.imports import worker
-
     monkeypatch.setattr("serversherpa.system.db_logging.install", lambda name: None)
     calls = {"n": 0}
 

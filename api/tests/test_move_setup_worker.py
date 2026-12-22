@@ -19,7 +19,7 @@ from serversherpa.db.models import (
     Truck,
 )
 from serversherpa.imports import move_setup
-from serversherpa.imports.jobs import claim_next, sweep_stale
+from serversherpa.imports.jobs import claim_next, recover_stale, sweep_stale
 from serversherpa.imports.worker import run_once
 from tests.test_move_setup_api import (
     BASE,
@@ -194,6 +194,34 @@ async def test_a_crash_before_the_apply_still_keeps_the_payload(
     assert (failed.status, failed.error) == ("failed", "worker_error")
     assert failed.results == {"reasons": [move_setup.WORKER_ERROR_MESSAGE]}
     assert failed.payload is not None
+
+
+async def test_given_up_move_setup_draft_stays_editable(client, db, admin_hdrs):
+    """The worker died on the create and nobody restarted it for days. The
+    draft ends like any crashed create, can be edited and created again, and
+    the sweep of old drafts does not take it on the next pass."""
+    draft, _, _ = await full_draft(client, db, admin_hdrs)
+    await queue(client, admin_hdrs, draft["id"])
+    job = await claim_next(db)
+    await db.execute(update(ImportJob).where(ImportJob.id == job.id)
+                     .values(progress_at=datetime.now(UTC) - timedelta(days=3)))
+    await db.commit()
+
+    assert (await recover_stale(db)).failed == [job.id]
+    failed = await reload(draft["id"])
+    assert (failed.status, failed.error) == ("failed", "worker_error")
+    # one transaction: nothing was saved, and the draft says so
+    assert failed.results == {"reasons": [move_setup.WORKER_ERROR_MESSAGE]}
+    assert failed.payload is not None
+    assert (await sweep_stale(db))["drafts"] == 0
+
+    resp = await client.patch(f"{BASE}/{draft['id']}", headers=admin_hdrs,
+                              json={"skip": ["trucks"]})
+    assert (resp.status_code, resp.json()["status"]) == (200, "preview"), resp.text
+    await queue(client, admin_hdrs, draft["id"])
+    assert await run_once(get_sessionmaker()) is True
+    assert (await reload(draft["id"])).status == "completed"
+    assert await count(db, Initiative) == 1
 
 
 async def test_a_site_removed_after_queueing_is_setup_invalid(client, db, admin_hdrs):

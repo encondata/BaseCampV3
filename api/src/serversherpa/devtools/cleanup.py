@@ -395,7 +395,7 @@ def _chunk_keys(model, key_column) -> BeforeDelete:
 # Terminal statuses, taken from the workers (and the CHECK constraints where
 # a table has one). Never queued, running, sending, preview or draft rows.
 MAIL_DONE = ("sent", "failed", "skipped")                  # mail/delivery.py
-IMPORT_DONE = ("completed", "failed", "cancelled")         # imports/worker.py _finish
+IMPORT_DONE = ("completed", "failed", "cancelled")         # imports/jobs.py finish
 REPORT_DONE = ("completed", "failed")                      # reports/worker.py _finish
 LABEL_RUN_DONE = ("completed", "failed", "canceled")       # label_generation_runs_status_check
 SPEC_JOB_DONE = ("done", "failed")                         # spec_lookup_jobs_status_check

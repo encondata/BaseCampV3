@@ -647,7 +647,7 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
         if progress is not None:
             # one more heartbeat right before the (possibly slow) recheck and
             # commit tail, so progress_at stays fresh and the job doesn't look
-            # stale to requeue_stale while it's still being worked
+            # stale to recover_stale while it's still being worked
             await progress(len(preview["rows"]))
 
         summary = dict(counts)

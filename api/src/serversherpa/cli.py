@@ -714,8 +714,8 @@ def refresh_attestation_status_command() -> None:
 def _run_worker_process(poll_seconds: float) -> None:
     """Reload-mode child entry point. Module-level (picklable) so
     watchfiles can re-spawn it in a fresh process after every change;
-    hard restarts are safe by the worker's design (batched commits +
-    stale-job requeue on startup)."""
+    a job a hard restart interrupts is picked up again within minutes
+    (imports/jobs.py recover_stale)."""
 
     _name_connections("import-worker")
 

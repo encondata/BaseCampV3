@@ -2640,6 +2640,13 @@ class ImportJobOut(BaseModel):
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
+    @field_validator("options")
+    @classmethod
+    def _without_generated_serials(cls, value: dict) -> dict:
+        # the worker's own bookkeeping, one entry per row without a serial;
+        # the page polls this while the job runs and never reads it
+        return {k: v for k, v in value.items() if k != "generated_serials"}
+
 
 # ── bulk: create a move in steps ────────────────────────────────────
 

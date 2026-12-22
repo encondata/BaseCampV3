@@ -1,4 +1,5 @@
-"""Reprocess pipeline: structured review details + only_rows filtering.
+"""Reprocess pipeline: structured review details + only_rows filtering, and
+what a second run of an interrupted job does with rows that had no serial.
 
 Harness mirrors test_import_worker.py (upload -> queued job -> run_once)
 and test_move_asset_import_validate.py (parse_row/run_import shapes).
@@ -9,9 +10,17 @@ import uuid
 from sqlalchemy import func, select
 
 from serversherpa.db.engine import get_sessionmaker
-from serversherpa.db.models import Asset, AssetModel, ImportJob, Initiative
+from serversherpa.db.models import (
+    Asset,
+    AssetModel,
+    ImportJob,
+    Initiative,
+    InitiativeAsset,
+)
+from serversherpa.imports import jobs, move_assets
 from serversherpa.imports.worker import run_once
 from serversherpa.services.storage import put_object
+from tests.test_import_worker import _ago, _fresh, _run_and_kill_after_first_batch, _set
 
 CSV = (b"Serial Number,Asset Name,Asset Make,Asset Model\n"
        b"S1,cisco-sw,Cisco,Nexus 9336C\n"
@@ -107,7 +116,6 @@ async def test_review_reprocess_never_reuses_a_same_name_asset(db):
     """Two blank-serial rows share a name; row 3 goes to review. Reprocessing
     only row 3 sees a lone "patch panel" in its subset, but it must still get
     its OWN asset instead of reusing row 2's and overwriting its placement."""
-    from serversherpa.db.models import InitiativeAsset
     csv = (b"Serial Number,Asset Name,Asset Make,Asset Model,Source Rack\n"
            b",patch panel,,,R1\n"
            b",patch panel,Zzz,Nope 9,R2\n")
@@ -153,3 +161,42 @@ async def test_review_reprocess_never_reuses_a_same_name_asset(db):
         .where(InitiativeAsset.initiative_id == ini_id))).all()}
     assert racks[row2["serial_number"]] == "R1"      # row 2's placement untouched
     assert racks[detail["serial_number"]] == "R2"
+
+
+async def test_rerun_of_an_interrupted_reprocess_adds_no_second_copies(db, monkeypatch):
+    """A review-rows reprocess never finds its rows again by name, so even a
+    name only one row has would get a second asset on a second run."""
+    monkeypatch.setattr(move_assets, "BATCH_SIZE", 1)
+    csv = b"Serial Number,Asset Name\n,web-01\n,web-02\n,web-03\n"
+    job_id, _ = await _job(db, phase="commit", content=csv,
+                           options={"generate_serials": True, "only_rows": [2, 4]})
+    await _run_and_kill_after_first_batch(monkeypatch)
+    await _set(job_id, progress_at=_ago(minutes=11))
+    assert (await jobs.recover_stale(db)).requeued == [job_id]
+    assert await run_once(get_sessionmaker()) is True
+    job = await _fresh(job_id)
+    assert job.status == "completed"
+    assert sorted(await db.scalars(select(Asset.name))) == ["web-01", "web-03"]
+    assert set(job.options["generated_serials"]) == {"2", "4"}
+
+
+async def test_rerun_keeps_the_serial_a_row_took_from_the_roster(db, monkeypatch):
+    """Row 2 takes the serial of the move's asset with its name. Row 3 then
+    adds another asset with that name, so a second run could no longer tell
+    which of the two row 2 took."""
+    monkeypatch.setattr(move_assets, "BATCH_SIZE", 2)
+    csv = b"Serial Number,Asset Name\n,web-01\ngnrtd-00000b,web-01\nSN-3,web-03\n"
+    job_id, ini_id = await _job(db, phase="commit", content=csv,
+                                options={"generate_serials": True})
+    known = Asset(serial_number="gnrtd-00000a", name="web-01")
+    db.add(known)
+    await db.flush()
+    db.add(InitiativeAsset(initiative_id=ini_id, asset_id=known.id))
+    await db.commit()
+    await _run_and_kill_after_first_batch(monkeypatch)
+    await _set(job_id, progress_at=_ago(minutes=11))
+    assert (await jobs.recover_stale(db)).requeued == [job_id]
+    assert await run_once(get_sessionmaker()) is True
+    assert sorted(await db.scalars(select(Asset.serial_number))) == [
+        "gnrtd-00000a", "gnrtd-00000b", "sn-3"]
+    assert (await _fresh(job_id)).options["generated_serials"] == {"2": "gnrtd-00000a"}

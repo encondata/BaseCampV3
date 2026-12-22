@@ -5,26 +5,33 @@ Three kinds share the queue: `move_assets` (a roster file, below),
 `asset_bulk_update` (parsed rows in `payload`, applied by
 assets/bulk_update.apply_job in one transaction) and `move_setup` (a
 Create-a-move-in-steps draft in `payload`, created by
-imports/move_setup.apply_job in one transaction). Every hour the loop also
-sweeps stale drafts, their orphaned file checks, and abandoned bulk asset
+imports/move_setup.apply_job in one transaction). Every minute the loop
+also picks up jobs whose worker stopped (jobs.recover_stale), and every hour
+it sweeps stale drafts, their orphaned file checks, and abandoned bulk asset
 update previews (jobs.sweep_stale).
 
 When a job that writes data ends, the person who committed it and the uploader (when that's
 someone else) are told (imports/notices.py). That happens last, in a session of its own, after
 the job's final state is committed, so a notice that cannot be written never changes how the
-job ended. A worker that stalls past `requeue_stale`'s window while another finishes the same
-job can notify twice (the re-run converges on the same data; the notice is its visible side).
+job ended. A worker that stalls past `recover_stale`'s window while another finishes the same
+job can notify twice.
 
-Shutdown story: no signal handling on purpose. Commit-phase work is
-committed every BATCH_SIZE rows and the update path is idempotent, so
-killing the worker mid-job loses at most one uncommitted batch; the job
-sits 'running' until the next worker start re-queues it via
-requeue_stale, and the re-run converges on the same result."""
+Shutdown story: no signal handling on purpose. A From-To import commits
+every BATCH_SIZE rows, so killing the worker mid-job loses at most one
+uncommitted batch; the other two kinds run in one transaction and lose
+everything they had done. The job sits 'running' with nobody beating for it
+(`_beating`), and within minutes any worker's `recover_stale` puts it back in
+the queue, to run again from the first row. That second run writes the rows
+the first one saved once more: same serials (`_settle_serials`), and each
+status back to `loaded_in_system`. A job found only hours later is failed
+instead, because by then its assets have moved on."""
 
 import asyncio
+import contextlib
 import logging
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select, update
@@ -35,8 +42,17 @@ from serversherpa.assets.bulk_update import apply_job
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import ImportJob, Initiative
 from serversherpa.imports import crate_estimate, move_setup
-from serversherpa.imports.jobs import claim_next, requeue_stale, sweep_stale
-from serversherpa.imports.move_assets import parse_row, run_import
+from serversherpa.imports.jobs import (
+    BEAT_SECONDS,
+    RECOVER_SECONDS,
+    beat,
+    claim_next,
+    fail,
+    finish,
+    recover_stale,
+    sweep_stale,
+)
+from serversherpa.imports.move_assets import assign_generated_serials, parse_row, run_import
 from serversherpa.imports.notices import JobDone, count_left_out, notify_job_done, writes_data
 from serversherpa.imports.parsing import ImportFileError, parse_upload
 from serversherpa.services.storage import get_object
@@ -44,12 +60,6 @@ from serversherpa.services.storage import get_object
 logger = logging.getLogger("serversherpa.imports.worker")
 
 SWEEP_SECONDS = 3600
-
-
-def _finish(job: ImportJob, status: str, error: str | None = None) -> None:
-    job.status = status
-    job.error = error
-    job.finished_at = datetime.now(UTC)
 
 
 async def _process_asset_bulk_update(db: AsyncSession, job: ImportJob) -> None:
@@ -124,10 +134,30 @@ async def _draft_client(db: AsyncSession, opts: dict) -> uuid.UUID | None:
         return None
 
 
+async def _settle_serials(db: AsyncSession, job: ImportJob, rows: list[dict], *,
+                          reuse_by_name: bool) -> None:
+    """Give the rows that came without a serial theirs, and store them on the
+    job (options.generated_serials) before the first row is written. If this
+    run is cut short, the next one uses the same serials and finds the assets
+    already saved, instead of making second copies of them."""
+    blank = [r for r in rows if r.get("serial_generated")]
+    if not blank:
+        return
+    opts = job.options or {}
+    await assign_generated_serials(db, rows, initiative_id=job.initiative_id,
+                                   reuse_by_name=reuse_by_name,
+                                   stored=opts.get("generated_serials"))
+    # reassigned, never edited in place: JSONB has no mutation tracking
+    job.options = {**opts, "generated_serials":
+                   {str(r["row"]): r["serial_number"] for r in blank}}
+    job.progress_at = datetime.now(UTC)
+    await db.commit()
+
+
 async def process_job(db: AsyncSession, job: ImportJob) -> None:
     """Run one claimed (status='running') job to a terminal status."""
     if job.cancel_requested:
-        _finish(job, "cancelled")
+        finish(job, "cancelled")
         if job.kind == ASSET_BULK_UPDATE:
             job.payload = None
         await db.commit()
@@ -141,13 +171,13 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
     try:
         content = await get_object(job.file_key)
     except Exception:
-        _finish(job, "failed", "file_unreadable")
+        finish(job, "failed", "file_unreadable")
         await db.commit()
         return
     try:
         numbered = parse_upload(job.filename, content)
     except ImportFileError as exc:
-        _finish(job, "failed", exc.code)
+        finish(job, "failed", exc.code)
         await db.commit()
         return
 
@@ -181,7 +211,7 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
         move_client = await db.scalar(
             select(Initiative.client_id).where(Initiative.id == job.initiative_id))
         if opts["check_client_id"] != (str(move_client) if move_client else None):
-            _finish(job, "failed", "check_stale_client")
+            finish(job, "failed", "check_stale_client")
             await db.commit()
             return
     if job.initiative_id is not None:
@@ -192,6 +222,11 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
         check_client = _as_uuid(opts["client_id"])
     else:
         check_client = await _draft_client(db, opts)
+    # a review-rows reprocess only sees a subset of the file; its rows were
+    # already headed for a new asset, so never reuse by name
+    reuse_by_name = not only_rows
+    if write:
+        await _settle_serials(db, job, parsed, reuse_by_name=reuse_by_name)
     result = await run_import(
         db, initiative_id=job.initiative_id, added_by=job.created_by,
         rows=parsed,
@@ -202,9 +237,7 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
         audit_actor=job.committed_by or job.created_by,
         make_model_mode=str(opts.get("make_model_mode") or "fuzzy"),
         write=write,
-        # a review-rows reprocess only sees a subset of the file; its rows
-        # were already headed for a new asset, so never reuse by name
-        reuse_by_name=not only_rows,
+        reuse_by_name=reuse_by_name,
         source_label=f"import-job {job.id} ({job.filename})",
         progress=_progress if write else None,
         is_cancelled=_cancelled if write else None)
@@ -222,7 +255,7 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
         results["crate_estimate"] = await crate_estimate.estimate(db, result["details"])
     job.results = results
     job.progress_at = datetime.now(UTC)
-    _finish(job, "cancelled" if result["cancelled"] else "completed")
+    finish(job, "cancelled" if result["cancelled"] else "completed")
     await db.commit()
 
 
@@ -263,6 +296,27 @@ async def _tell_the_owner(sessionmaker, job_id: uuid.UUID, kind: str, phase: str
                        exc_info=(type(exc), None, exc.__traceback__))
 
 
+@contextlib.asynccontextmanager
+async def _beating(sessionmaker, job_id: uuid.UUID) -> AsyncIterator[None]:
+    """Beat for the job every BEAT_SECONDS until the block ends, so no
+    worker's sweep takes it for abandoned however long it goes without
+    progress of its own. A beat that fails costs the job nothing."""
+    async def _keep_beating() -> None:
+        while True:
+            await asyncio.sleep(BEAT_SECONDS)
+            try:
+                await beat(sessionmaker, job_id)
+            except Exception:
+                logger.warning("could not beat for job %s", job_id, exc_info=True)
+
+    task = asyncio.create_task(_keep_beating())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def run_once(sessionmaker) -> bool:
     """Claim and process at most one job. False when the queue is empty."""
     from serversherpa.system.db_logging import install
@@ -276,23 +330,42 @@ async def run_once(sessionmaker) -> bool:
         job_id, kind, phase, created_by = job.id, job.kind, job.phase, job.created_by
         logger.info("claimed job %s (%s phase=%s)",
                     job_id, job.filename, phase)
-        try:
-            await process_job(db, job)
-        except Exception as exc:                       # job must terminate
-            logger.exception("job %s failed in worker: %s", job_id, exc)
-            await db.rollback()
-            if kind == move_setup.KIND:
-                # the draft stays editable: payload kept, a sentence code
-                move_setup.mark_failed(job, "worker_error", [move_setup.WORKER_ERROR_MESSAGE])
-            else:
-                _finish(job, "failed", f"worker_error: {exc}")
-            if kind == ASSET_BULK_UPDATE:
-                job.payload = None       # the parsed file is never read again
-            await db.commit()
+        async with _beating(sessionmaker, job_id):
+            try:
+                await process_job(db, job)
+            except Exception as exc:                       # job must terminate
+                logger.exception("job %s failed in worker: %s", job_id, exc)
+                await db.rollback()
+                fail(job, kind, f"worker_error: {exc}")
+                await db.commit()
         logger.info("job %s finished status=%s rows=%s",
                     job_id, job.status, job.processed_rows)
         await _tell_the_owner(sessionmaker, job_id, kind, phase, created_by)
         return True
+
+
+async def _recover(maker, state: dict) -> None:
+    """One recover_stale pass, then tell the owners of the jobs it gave up
+    on. A failure (a DB blip) never stops the loop: it is logged once per
+    outage, and the next pass tries again."""
+    try:
+        async with maker() as db:
+            recovered = await recover_stale(db)
+            given_up = (await db.execute(
+                select(ImportJob.id, ImportJob.kind, ImportJob.phase, ImportJob.created_by)
+                .where(ImportJob.id.in_(recovered.failed)))).all() if recovered.failed else []
+        state["failed"] = False
+    except Exception:
+        if not state["failed"]:
+            logger.warning("could not look for interrupted jobs; retrying every minute",
+                           exc_info=True)
+        state["failed"] = True
+        return
+    if recovered.requeued:
+        logger.info("re-queued interrupted job(s) %s", ", ".join(map(str, recovered.requeued)))
+    for job_id, kind, phase, created_by in given_up:
+        logger.warning("job %s stopped hours ago and was failed, not restarted", job_id)
+        await _tell_the_owner(maker, job_id, kind, phase, created_by)
 
 
 async def _sweep(maker) -> None:
@@ -322,17 +395,15 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     install("import-worker")
     pause_state = {"paused": False}
     check_state = {}
+    recover_state = {"failed": False}
     heartbeat = start_heartbeat("import-worker", "worker",
                                 meta_fn=lambda: dict(pause_state))
 
     maker = get_sessionmaker()
     try:
-        async with maker() as db:
-            requeued = await requeue_stale(db)
-            if requeued:
-                logger.info("re-queued %d stale job(s)", requeued)
         logger.info("watching the queue")
-        last_sweep = -SWEEP_SECONDS
+        # the first pass of the loop is the start-up sweep of both
+        last_recover, last_sweep = -RECOVER_SECONDS, -SWEEP_SECONDS
         while True:
             # read-only mode's "also pause background services": idle (still
             # heart-beating as paused) until the flag clears — no work lost
@@ -345,7 +416,10 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if pause_state["paused"]:
                 logger.info("resumed")
             pause_state["paused"] = False
-            if time.monotonic() - last_sweep >= SWEEP_SECONDS:   # the first pass = start-up
+            if time.monotonic() - last_recover >= RECOVER_SECONDS:
+                last_recover = time.monotonic()
+                await _recover(maker, recover_state)
+            if time.monotonic() - last_sweep >= SWEEP_SECONDS:
                 await _sweep(maker)
                 last_sweep = time.monotonic()      # even after a failure: retry next hour
             worked = await run_once(maker)

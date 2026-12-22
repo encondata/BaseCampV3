@@ -23,7 +23,7 @@ from serversherpa.db.models import (
     StatusRuleExecution,
 )
 from serversherpa.imports import worker
-from serversherpa.imports.jobs import claim_next, requeue_stale
+from serversherpa.imports.jobs import claim_next, recover_stale
 from serversherpa.imports.worker import run_once
 from serversherpa.scans.manual import SOURCE_ASSET_BULK_UPDATE
 from serversherpa.status_rules.engine import invalidate_cache
@@ -597,7 +597,7 @@ async def test_an_unexpected_worker_error_fails_the_job_and_drops_its_payload(db
     assert await payload_is_sql_null(job_id) is True
 
 
-async def test_a_preview_job_is_never_claimed_or_requeued(db):
+async def test_a_preview_job_is_never_claimed_or_recovered(db):
     me = await mk_person(db)
     await mk_asset(db, 100, "SN-A", name="old-a")
     job_id = await mk_job(db, me, "asset_id,name\n100,new-a\n", status="preview")
@@ -607,6 +607,7 @@ async def test_a_preview_job_is_never_claimed_or_requeued(db):
 
     assert await claim_next(db) is None
     assert await run_once(get_sessionmaker()) is False
-    assert await requeue_stale(db) == 0
+    recovered = await recover_stale(db)
+    assert (recovered.requeued, recovered.failed) == ([], [])
     assert (await fresh_job(job_id)).status == "preview"
 

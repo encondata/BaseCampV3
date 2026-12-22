@@ -86,6 +86,30 @@ async def test_reprocess_creates_filtered_child(client, db, seeded_user):
     assert parent.phase == "commit" and parent.status == "completed"
 
 
+async def test_reprocess_child_starts_without_the_parents_generated_serials(
+        client, db, seeded_user):
+    """They belong to the parent's own run: the worker's bookkeeping, never
+    copied to a child and never sent to the page that polls the job."""
+    headers = await login(client)
+    iid = await _move(client, headers)
+    job_id = await _run_to_completed_parent(client, db, headers, iid)
+    parent = await db.get(ImportJob, uuid.UUID(job_id))
+    parent.options = {**parent.options, "generated_serials": {"3": "gnrtd-00000a"}}
+    await db.commit()
+
+    shown = await client.get(f"/initiatives/assets/import-jobs/{job_id}", headers=headers)
+    assert shown.status_code == 200, shown.text
+    assert "generated_serials" not in shown.json()["options"]
+    assert shown.json()["options"]["make_model_mode"] == "fuzzy"
+
+    resp = await client.post(
+        f"/initiatives/assets/import-jobs/{job_id}/reprocess", headers=headers)
+    assert resp.status_code == 201, resp.text
+    child = await db.get(ImportJob, uuid.UUID(resp.json()["id"]))
+    assert "generated_serials" not in child.options
+    assert child.options["only_rows"] == REVIEW_ROWS
+
+
 async def test_reprocess_child_runs_only_flagged(client, db, seeded_user):
     headers = await login(client)
     iid = await _move(client, headers)

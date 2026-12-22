@@ -1498,7 +1498,8 @@ async def reprocess_move_asset_import_job(
         created_by=actor.person.id, filename=parent.filename,
         file_key=parent.file_key,
         options={**{k: v for k, v in (parent.options or {}).items()
-                    if k not in ("client_choices", "check_client_id")},
+                    if k not in ("client_choices", "check_client_id",
+                                 "generated_serials")},
                  "only_rows": review_rows,
                  "reprocess_of": str(parent.id)},
         phase="validate", status="queued")

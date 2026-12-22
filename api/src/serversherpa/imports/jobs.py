@@ -1,17 +1,58 @@
 """Import job queue helpers. The queue is the import_jobs table itself:
 the API inserts queued rows; worker processes claim them with
-FOR UPDATE SKIP LOCKED so any number of workers can run without a broker."""
+FOR UPDATE SKIP LOCKED so any number of workers can run without a broker.
 
+A job whose worker died stays "running". Every worker sweeps for those once
+a minute (`recover_stale`), and several workers share one table, so a job is
+judged only by its own heartbeat: the worker on it keeps `progress_at` fresh
+(`beat`), whatever the job is doing."""
+
+import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import String, cast, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from serversherpa.assets.bulk_update import KIND as ASSET_BULK_UPDATE
 from serversherpa.db.models import ImportJob
+from serversherpa.imports import move_setup
 
 STALE_MINUTES = 10
+GIVE_UP_HOURS = 2
+BEAT_SECONDS = 60
+RECOVER_SECONDS = 60
 STALE_DRAFT_HOURS = 24
+
+GAVE_UP_MESSAGE = ("The import stopped partway and was not restarted. Rows saved before it "
+                   "stopped are kept. Upload the file again to finish.")
+
+
+@dataclass
+class RecoveredJobs:
+    requeued: list[uuid.UUID] = field(default_factory=list)
+    failed: list[uuid.UUID] = field(default_factory=list)
+
+
+def finish(job: ImportJob, status: str, error: str | None = None) -> None:
+    job.status = status
+    job.error = error
+    job.finished_at = datetime.now(UTC)
+
+
+def fail(job: ImportJob, kind: str, error: str) -> None:
+    """End a job that stopped without an ending of its own: it crashed, or
+    its worker never came back. `kind` is passed in because a rollback
+    expires the row, and it can't be read then."""
+    if kind == move_setup.KIND:
+        # one transaction, so nothing was created; the draft stays editable
+        # (payload kept, a sentence code)
+        move_setup.mark_failed(job, "worker_error", [move_setup.WORKER_ERROR_MESSAGE])
+        return
+    finish(job, "failed", error)
+    if kind == ASSET_BULK_UPDATE:
+        job.payload = None               # the parsed file is never read again
 
 
 async def claim_next(db: AsyncSession) -> ImportJob | None:
@@ -33,21 +74,58 @@ async def claim_next(db: AsyncSession) -> ImportJob | None:
     return job
 
 
-async def requeue_stale(db: AsyncSession) -> int:
-    """Re-queue running jobs whose progress_at is older than STALE_MINUTES
-    (a worker crashed mid-job). Batched writes make re-running safe: work
-    already committed stays, and the pipeline's update path is idempotent."""
-    cutoff = datetime.now(UTC) - timedelta(minutes=STALE_MINUTES)
+async def beat(sessionmaker, job_id: uuid.UUID) -> None:
+    """Say that a worker is still on this job. Only a row that is still
+    running is touched, in a session of its own that never waits: while the
+    job's own transaction holds the row the beat is skipped, and so is the
+    row by `recover_stale`."""
+    async with sessionmaker() as db:
+        free = await db.scalar(
+            select(ImportJob.id)
+            .where(ImportJob.id == job_id, ImportJob.status == "running")
+            .with_for_update(skip_locked=True))
+        if free is None:
+            return
+        await db.execute(update(ImportJob).where(ImportJob.id == job_id)
+                         .values(progress_at=func.now()))
+        await db.commit()
+
+
+async def recover_stale(db: AsyncSession, *, now: datetime | None = None) -> RecoveredJobs:
+    """Running jobs that have not been heard from (`progress_at`) for
+    STALE_MINUTES lost their worker: they go back in the queue, or, after
+    GIVE_UP_HOURS, they fail.
+
+    A second run is not free of effects. A From-To import writes every row
+    of its sheet again, which sets each asset on the move back to
+    `loaded_in_system` and to the sheet's racks. Minutes after the stop that
+    is what the first run would have left behind; hours later the assets have
+    moved on, so the job is given up instead. (Bulk asset updates and move
+    setups run in one transaction: a stopped one saved nothing.)
+
+    Returns the ids, for the worker to log and to tell the owners."""
+    now = now or datetime.now(UTC)
     jobs = (await db.scalars(
         select(ImportJob)
         .where(ImportJob.status == "running",
-               ImportJob.progress_at < cutoff)
-        .with_for_update(skip_locked=True))).all()
+               ImportJob.progress_at < now - timedelta(minutes=STALE_MINUTES))
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True))).all()
+    recovered = RecoveredJobs()
     for job in jobs:
-        job.status = "queued"
-        job.started_at = None
+        if job.progress_at < now - timedelta(hours=GIVE_UP_HOURS):
+            fail(job, job.kind, GAVE_UP_MESSAGE)
+            if job.kind == move_setup.KIND:
+                # counts as touched now, or sweep_stale could delete the
+                # draft before anyone sees it failed
+                job.progress_at = now
+            recovered.failed.append(job.id)
+        else:
+            job.status = "queued"
+            job.started_at = None
+            recovered.requeued.append(job.id)
     await db.commit()
-    return len(jobs)
+    return recovered
 
 
 async def sweep_stale(db: AsyncSession, *, now: datetime | None = None) -> dict[str, int]:

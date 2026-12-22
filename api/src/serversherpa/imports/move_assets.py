@@ -245,6 +245,7 @@ async def assign_generated_serials(
     db: AsyncSession, rows: list[dict], *,
     initiative_id: uuid.UUID | None = None,
     reuse_by_name: bool = True,
+    stored: dict[str, str] | None = None,
     draw: Callable[[], str] = new_generated_serial,
 ) -> None:
     """Give every ok row flagged serial_generated (and still blank) a serial
@@ -255,7 +256,16 @@ async def assign_generated_serials(
     move's roster asset that has the same (case-insensitive) name and a
     gnrtd- serial, so re-uploading a sheet updates instead of duplicating.
     Reuse needs exactly one such roster asset, no other pending row with
-    that name, and a serial no other row in the file already carries."""
+    that name, and a serial no other row in the file already carries.
+
+    stored ({str(row number): serial}) is what an earlier, interrupted run of
+    the same job settled on; a row listed there takes that serial and nothing
+    else, so it finds the asset the first run may have made for it."""
+    for r in rows:
+        if (stored and r["status"] == "ok" and r.get("serial_generated")
+                and not r["serial_number"] and str(r["row"]) in stored):
+            r["serial_number"] = stored[str(r["row"])]
+            r["asset_name"] = r["asset_name"] or r["serial_number"]
     pending = [r for r in rows
                if r["status"] == "ok" and r.get("serial_generated")
                and not r["serial_number"]]
