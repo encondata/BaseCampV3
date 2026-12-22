@@ -56,6 +56,8 @@ export const TRUCK_ERRORS: Record<string, string> = {
   invalid_location: 'Enter a location as "lat, lng".',
   truck_not_found: 'That truck no longer exists.',
   forbidden: 'You do not have permission to change trucks.',
+  crate_move_forbidden:
+    'One of these crates is on another truck. Moving it needs permission to change trucks.',
 };
 
 /** Same rules as api/src/serversherpa/trucks/location.py's string branch:

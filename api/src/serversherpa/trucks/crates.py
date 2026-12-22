@@ -23,6 +23,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resolver import AccessInfo
 from serversherpa.db.models import Container, Truck, TruckContainer
 from serversherpa.services.audit import audit
 
@@ -49,6 +50,15 @@ async def _lock_trucks(db: AsyncSession, truck_ids: Collection[uuid.UUID]) -> No
     """The lock an UPDATE of the trucks would take, so location reports still come in."""
     await db.execute(sa.select(Truck.id).where(Truck.id == _any(truck_ids))
                      .order_by(Truck.id).with_for_update(key_share=True))
+
+
+def may_move_crates(access: AccessInfo) -> bool:
+    """Whether this person may take a crate off one truck to put it on another. That changes the
+    truck it comes off, so it needs trucks:change, also where the rest of the request needs only
+    trucks:add. Ask it about where the crates are once `lock_for_loading` holds them: before
+    that, a free crate can still be loaded by someone else. (The kiosk does not ask: whoever may
+    load a crate there may move it.)"""
+    return access.can("trucks", "change")
 
 
 async def trucks_of(

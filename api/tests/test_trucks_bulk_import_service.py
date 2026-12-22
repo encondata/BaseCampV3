@@ -7,22 +7,26 @@ import openpyxl
 import pytest
 from sqlalchemy import func, select
 
+from serversherpa.access.resolver import AccessInfo
 from serversherpa.db.models import (
     AuditLog, Container, Initiative, Site, Truck, TruckContainer,
 )
 from serversherpa.trucks import bulk_import as bi
 
+MAY_CHANGE = AccessInfo(perms={"trucks": {"add": True, "change": True}})
+ADD_ONLY = AccessInfo(perms={"trucks": {"add": True}})
 
-async def preview(db, rows):
-    return await bi.preview_rows(db, bi.number_json_rows(rows))
+
+async def preview(db, rows, access=MAY_CHANGE):
+    return await bi.preview_rows(db, bi.number_json_rows(rows), access=access)
 
 
 async def one(db, row):
     return (await preview(db, [row]))["rows"][0]
 
 
-async def commit(db, actor, rows, approved=(), source="test.csv"):
-    return await bi.commit_rows(db, actor.id, bi.number_json_rows(rows),
+async def commit(db, actor, rows, approved=(), source="test.csv", access=MAY_CHANGE):
+    return await bi.commit_rows(db, actor.id, bi.number_json_rows(rows), access=access,
                                 approved_updates=set(approved), source_label=source)
 
 
@@ -469,6 +473,33 @@ async def test_import_commit_moves_the_crate(db, seeded_user):
     assert await crate_audits(db, b) == [{"from": [], "to": ["Crate 7"]}]
     await db.refresh(a)
     assert a.updated_at > before
+
+
+async def test_moving_a_crate_without_change_is_a_row_error(db, seeded_user):
+    taken, own, _ = await mk_crates(db, "Crate 7", "Crate 8", "Crate 9")
+    await mk_truck(db, "Truck A", containers=[taken])
+    b = await mk_truck(db, "Truck B", containers=[own])
+    rows = [{"name": "Truck C", "containers": "crate 7"},
+            {"name": "Truck B", "containers": "Crate 8"},       # already on it
+            {"name": "Truck D", "containers": "Crate 9"}]       # on no truck
+    out = await preview(db, rows, access=ADD_ONLY)
+    message = ("container 'Crate 7' is on truck 'Truck A'; moving it needs permission to "
+               "change trucks")
+    assert [r["errors"] for r in out["rows"]] == [[message], [], []]
+    assert [r["action"] for r in out["rows"]] == ["error", "unchanged", "create"]
+    assert out["rows"][0]["crate_moves"] == [] and out["can_commit"] is False
+    # a row that is wrong anyway is not matched to its truck, so its own crate is no move
+    bad = await preview(db, [{"name": "Truck B", "status": "flying", "containers": "Crate 8"}],
+                        access=ADD_ONLY)
+    assert bad["rows"][0]["errors"] == ["unknown status 'flying'"]
+
+    with pytest.raises(bi.BulkImportError) as refused:
+        await commit(db, seeded_user, rows, approved=[str(b.id)], access=ADD_ONLY)
+    assert refused.value.code == "rows_invalid"
+    assert refused.value.extra["rows"][0]["errors"] == [message]
+    await db.rollback()
+    assert await on_trucks(db) == {"Crate 7": ["Truck A"], "Crate 8": ["Truck B"]}
+    assert set(await db.scalars(select(Truck.name))) == {"Truck A", "Truck B"}
 
 
 async def test_import_refuses_a_crate_on_two_rows(db, seeded_user):

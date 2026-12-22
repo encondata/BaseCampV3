@@ -9,7 +9,8 @@ cells before defaults) — the commit replays those, never `data`.
 
 A crate rides on one truck (trucks/crates.py): naming one that is on another
 truck moves it, whatever the order of the rows, and each preview row lists
-those in `crate_moves`. One file can't name a crate on two rows.
+those in `crate_moves`. For someone who may not change trucks such a row is an
+error. One file can't name a crate on two rows.
 """
 
 import uuid
@@ -20,6 +21,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from serversherpa.access.resolver import AccessInfo
 from serversherpa.db.models import (
     Container, Initiative, Site, StatusValue, Truck,
 )
@@ -29,7 +31,8 @@ from serversherpa.imports.bulk import MAX_BYTES, MAX_ROWS, BulkImportError
 from serversherpa.notifications.status_changes import announce_truck_status_changed
 from serversherpa.services.audit import audit, snapshot
 from serversherpa.trucks.crates import (
-    audit_taken_off, crates_on, lock_for_loading, put_on_truck, set_crates, trucks_of,
+    audit_taken_off, crates_on, lock_for_loading, may_move_crates, put_on_truck, set_crates,
+    trucks_of,
 )
 from serversherpa.trucks.trip import apply_status_change, start_trip_if_needed
 
@@ -223,7 +226,10 @@ def _resolve_one(index: dict, name: str, label: str, errors: list[str],
     return matches[0]
 
 
-async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]]) -> dict:
+async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]], *,
+                       access: AccessInfo) -> dict:
+    """What each row would do. `access` is the person importing: a row that takes a crate off
+    another truck is an error for someone who may not (`may_move_crates`)."""
     ref = await _reference_data(db)
     names_seen: dict[str, list[int]] = {}
     for n, row in numbered:
@@ -330,6 +336,11 @@ async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]]) -> di
             {"container": c.name, "from_truck": on_now[c.id].name}
             for c in p["container_objs"]
             if c.id in on_now and on_now[c.id] is not target]
+        # only for a row that is right so far: another may not have found its truck, and the
+        # crates on it would look like moves
+        if not errors and not may_move_crates(access):
+            errors += [f"container '{m['container']}' is on truck '{m['from_truck']}'; "
+                       "moving it needs permission to change trucks" for m in crate_moves]
         if errors:
             action, crate_moves = "error", []
         elif target is not None:
@@ -400,15 +411,16 @@ def _diff_row(truck: Truck, data: dict, blank: dict, refs: dict,
 # ── commit ──────────────────────────────────────────────────────────
 
 async def commit_rows(db: AsyncSession, actor_id: uuid.UUID,
-                      numbered: list[tuple[int, dict]], *,
+                      numbered: list[tuple[int, dict]], *, access: AccessInfo,
                       approved_updates: set[str], source_label: str) -> dict:
     """All-or-nothing: re-validates everything, then writes creates plus
     APPROVED updates in one transaction; unapproved updates are skipped.
     Raises rows_invalid (carrying the full preview payload) if any row
     errors — nothing is written. `numbered` must be the ORIGINAL uploaded
-    cells (the preview's `cells`), never its normalized `data`."""
+    cells (the preview's `cells`), never its normalized `data`. `access` is as
+    in `preview_rows`, asked again here once the crates are locked."""
     await _lock_everything(db, numbered)
-    preview = await preview_rows(db, numbered)
+    preview = await preview_rows(db, numbered, access=access)
     if not preview["rows"] or any(r["action"] == "error" for r in preview["rows"]):
         raise BulkImportError("rows_invalid", rows=preview["rows"])
 

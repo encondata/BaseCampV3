@@ -5,10 +5,15 @@ import asyncio
 
 from sqlalchemy import select, text
 
+from serversherpa.access.resolver import AccessInfo
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import Container, Truck, TruckContainer
 from serversherpa.trucks import bulk_import
 from serversherpa.trucks.crates import current_truck, put_on_truck, set_crates
+from tests.test_trucks_api import _staff_without
+
+
+MAY_CHANGE = AccessInfo(perms={"trucks": {"add": True, "change": True}})
 
 
 async def _seed(db, trucks, crates):
@@ -70,6 +75,23 @@ async def test_the_last_of_two_full_lists_wins(db):
     assert await _on(db) == {"Crate 3": "Truck A"}
 
 
+async def test_a_crate_loaded_meanwhile_still_needs_change_to_move(client, db, seeded_user):
+    """The crate is free when an add-only person sends their new truck, and on Truck A by the
+    time the request gets it: the permission is decided on the second."""
+    adder = await _staff_without(db, client, "trucks", "change", "adder@test.example.com")
+    (a,), (crate,) = await _seed(db, 1, [None])
+    async with get_sessionmaker()() as kiosk:
+        await put_on_truck(kiosk, await kiosk.get(Truck, a), [crate])
+        creating = asyncio.create_task(client.post("/trucks", headers=adder, json={
+            "name": "Truck B", "container_ids": [str(crate)]}))
+        await _waiting(db, 1)
+        await kiosk.commit()
+        resp = await creating
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"]["code"] == "crate_move_forbidden"
+    assert await _on(db) == {"Crate 1": "Truck A"}
+
+
 async def test_an_import_holds_no_truck_while_it_waits_for_a_crate(db, seeded_user):
     """A kiosk has crate 3 and is about to lock trucks A and C. The file's first row needs truck
     A, its second crate 3. Locking row by row, the import would hold A by the time it waits for
@@ -82,7 +104,8 @@ async def test_an_import_holds_no_truck_while_it_waits_for_a_crate(db, seeded_us
     async with make() as kiosk, make() as upload:
         await kiosk.execute(select(Container.id).where(Container.id == three).with_for_update())
         importing = asyncio.create_task(bulk_import.commit_rows(
-            upload, actor, rows, approved_updates={str(b), str(c)}, source_label="t.csv"))
+            upload, actor, rows, access=MAY_CHANGE, approved_updates={str(b), str(c)},
+            source_label="t.csv"))
         await _waiting(db, 1)
         async with asyncio.timeout(10):
             await put_on_truck(kiosk, await kiosk.get(Truck, a), [three])

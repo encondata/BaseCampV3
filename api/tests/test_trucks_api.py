@@ -410,3 +410,32 @@ async def test_creating_a_truck_with_a_crate_from_another_moves_it(
     [row] = await _audits(db, a_id)
     assert row.changes["containers"] == {"from": ["Crate 7"], "to": []}
     assert (await db.get(Truck, a_id)).updated_at > LONG_AGO
+
+
+async def test_creating_a_truck_with_a_crate_from_another_also_needs_change(
+        client, db, seeded_user):
+    """It takes the crate off the other truck, which is a change to that truck."""
+    adder = await _staff_without(db, client, "trucks", "change", "adder@test.example.com")
+    taken, free = await _crates(db, "Crate 7", "Crate 8")
+    a = await _loaded(db, "Truck A", taken)
+    a_id, taken_id = a.id, taken.id
+
+    resp = await client.post("/trucks", headers=adder, json={
+        "name": "Truck B", "container_ids": [str(free.id), str(taken_id)]})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {"code": "crate_move_forbidden"}
+
+    db.expire_all()
+    assert list(await db.scalars(select(Truck.name))) == ["Truck A"]
+    assert await _links(db) == {taken_id: {a_id}}
+    assert (await db.get(Truck, a_id)).updated_at == LONG_AGO
+    assert await db.scalar(select(AuditLog).where(AuditLog.entity_type == "truck")) is None
+
+
+async def test_creating_a_truck_with_a_free_crate_needs_only_add(client, db, seeded_user):
+    adder = await _staff_without(db, client, "trucks", "change", "adder@test.example.com")
+    [free] = await _crates(db, "Crate 8")
+    resp = await client.post("/trucks", headers=adder, json={
+        "name": "Truck B", "container_ids": [str(free.id)]})
+    assert resp.status_code == 201, resp.text
+    assert [c["name"] for c in resp.json()["containers"]] == ["Crate 8"]

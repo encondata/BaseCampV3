@@ -339,3 +339,16 @@ it('adding a container and removing it again is no change', async () => {
 
   expect(await savedBody(user)).not.toHaveProperty('container_ids');
 });
+
+it('says why a new truck may not take a container off another truck', async () => {
+  const user = userEvent.setup();
+  api.createTruck.mockRejectedValue(new ApiError(403, 'crate_move_forbidden'));
+  renderCreate();
+  await lookupsLoaded();
+  await user.type(screen.getAllByRole('textbox')[0], 'Truck Two');
+  await user.click(screen.getByRole('button', { name: /create truck/i }));
+
+  expect(await screen.findByText(
+    'One of these crates is on another truck. Moving it needs permission to change trucks.',
+  )).not.toBeNull();
+});

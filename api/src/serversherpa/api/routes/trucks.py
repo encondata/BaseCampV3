@@ -26,7 +26,9 @@ from serversherpa.notifications.status_changes import announce_truck_status_chan
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.trucks import bulk_import as bulk
 from serversherpa.trucks.bulk_create import TRUCK_FIELDS
-from serversherpa.trucks.crates import audit_taken_off, put_on_truck, set_crates
+from serversherpa.trucks.crates import (
+    audit_taken_off, may_move_crates, put_on_truck, set_crates,
+)
 from serversherpa.trucks.feed import FeedCursorError, build_feed
 from serversherpa.trucks.location import LocationError, format_location, parse_location
 from serversherpa.trucks.macropoint import apply as mp
@@ -469,7 +471,7 @@ async def bulk_import_preview(
     require_bulk_rank(actor)
     numbered = await rows_from_request(
         request, parse_upload=bulk.parse_upload, number_json_rows=bulk.number_json_rows)
-    return await bulk.preview_rows(db, numbered)
+    return await bulk.preview_rows(db, numbered, access=actor.access)
 
 
 @router.post("/bulk-import/commit")
@@ -493,7 +495,7 @@ async def bulk_import_commit(
     approved = {str(s) for s in body.get("approved_updates") or []}
     try:
         return await bulk.commit_rows(
-            db, actor.person.id, numbered, approved_updates=approved,
+            db, actor.person.id, numbered, access=actor.access, approved_updates=approved,
             source_label=str(body.get("source") or "upload"))
     except bulk.BulkImportError as exc:
         raise bulk_http_error(exc) from None
@@ -536,6 +538,8 @@ async def create_truck(
     db: DbSession,
     actor: AuthContext = require_permission("trucks", "add"),
 ) -> TruckDetail:
+    """A crate that is on another truck moves to this one, which needs trucks:change as well:
+    403 `crate_move_forbidden` without it, and nothing is saved."""
     data = body.model_dump(exclude={"container_ids"})
     data["name"] = (data.get("name") or "").strip()
     if not data["name"]:
@@ -546,6 +550,8 @@ async def create_truck(
     db.add(truck)
     await db.flush()
     moved = await put_on_truck(db, truck, body.container_ids)
+    if moved and not may_move_crates(actor.access):
+        raise _err(403, "crate_move_forbidden")     # uncommitted, so none of it is saved
     initial = snapshot(truck, TRUCK_FIELDS)
     changes = {field: {"from": None, "to": value}
                for field, value in initial.items()
