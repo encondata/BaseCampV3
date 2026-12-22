@@ -7,7 +7,8 @@
  * mirrors ContainerEditModal's modal shape (pf-form, modal-card, ComboBox,
  * error banner, save/cancel). The containers section lists only the
  * truck's own containers (Remove on each) plus one Add container search,
- * scoped to the truck's move when it has one; both stage until Save.
+ * scoped to the truck's move when it has one; both stage until Save,
+ * which sends the containers only when they were changed here.
  */
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -58,8 +59,9 @@ export default function TruckEditModal({ truck, onClose, onSaved }: Props) {
   const [initiatives, setInitiatives] = useState<InitiativeItem[]>([]);
   const [sites, setSites] = useState<SiteItem[]>([]);
   const [containers, setContainers] = useState<ContainerItem[]>([]);
-  // The truck's containers as getTruck reported them — the display
-  // fallback for one missing from listContainers().
+  // The truck's containers as getTruck reported them: what the form opened
+  // with, so Save can tell whether the list was changed here, and the
+  // display fallback for one missing from listContainers().
   const [onTruckRows, setOnTruckRows] = useState<TruckContainerRow[]>([]);
 
   useEffect(() => {
@@ -144,11 +146,11 @@ export default function TruckEditModal({ truck, onClose, onSaved }: Props) {
     }
     setSaving(true);
     try {
-      const payload = truckPayload(form, baseTracking);
       if (truck) {
-        await updateTruck(truck.id, payload);
+        await updateTruck(truck.id, truckPayload(
+          form, baseTracking, onTruckRows.map((c) => c.id)));
       } else {
-        await createTruck(payload);
+        await createTruck(truckPayload(form));
       }
       onSaved();
       onClose();

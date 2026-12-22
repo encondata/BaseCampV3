@@ -371,6 +371,27 @@ async def test_saving_a_trucks_own_crates_again_changes_nothing(client, db, seed
     assert (await db.get(Truck, a_id)).updated_at == LONG_AGO
 
 
+async def test_a_save_that_names_no_crates_leaves_a_moved_one_where_it_is(
+        client, db, seeded_user):
+    """Truck A's form was opened with crate 7 on it, then the crate went to Truck B. Saving A
+    without `container_ids` (the form's list was not changed) must not bring it back."""
+    hdrs = await login(client)
+    [crate, stays] = await _crates(db, "Crate 7", "Crate 8")
+    a = await _loaded(db, "Truck A", crate, stays)
+    b = await _loaded(db, "Truck B")
+    a_id, b_id, crate_id, stays_id = a.id, b.id, crate.id, stays.id
+    resp = await client.patch(f"/trucks/{b_id}", headers=hdrs,
+                              json={"container_ids": [str(crate_id)]})
+    assert resp.status_code == 200, resp.text
+
+    resp = await client.patch(f"/trucks/{a_id}", headers=hdrs, json={"driver_name": "Grace"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["driver_name"] == "Grace"
+
+    db.expire_all()
+    assert await _links(db) == {crate_id: {b_id}, stays_id: {a_id}}
+
+
 async def test_creating_a_truck_with_a_crate_from_another_moves_it(
         client, db, seeded_user):
     hdrs = await login(client)

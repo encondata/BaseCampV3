@@ -125,15 +125,26 @@ export function sourceLabel(key: string): string {
 /** The tracking_type keys the truck form edits. */
 const FORM_TRACKING_KEYS = ['type', 'update_type', 'tracker_id'] as const;
 
+/** The same ids, in any order. */
+function sameIds(a: string[], b: string[]): boolean {
+  const ids = new Set(a);
+  return ids.size === new Set(b).size && b.every((id) => ids.has(id));
+}
+
 /** Payload for create AND patch — nulls stay in: PATCH needs them to
  *  clear fields, POST drops them server-side (exclude_none).
  *  contact_info stays '' (never null) since the column is NOT NULL.
  *  PATCH replaces tracking_type wholesale, so keys the form does not edit
  *  (e.g. the learned `macropoint_order`) are carried over from
- *  `originalTracking`, the truck's tracking_type when the form opened. */
+ *  `originalTracking`, the truck's tracking_type when the form opened.
+ *  PATCH replaces the containers wholesale too. An edit passes
+ *  `openedContainers`, the ids the form opened with, and `container_ids`
+ *  is left out unless the form now holds other ones (order aside): one
+ *  that a kiosk moved to another truck in the meantime then stays there. */
 export function truckPayload(
   f: TruckFormState,
   originalTracking?: Record<string, unknown> | null,
+  openedContainers?: string[],
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const put = (key: string, raw: string) => {
@@ -162,6 +173,8 @@ export function truckPayload(
   put('initiative_id', f.initiative_id);
   put('start_site_id', f.start_site_id);
   put('end_site_id', f.end_site_id);
-  out.container_ids = f.container_ids;
+  if (!openedContainers || !sameIds(f.container_ids, openedContainers)) {
+    out.container_ids = f.container_ids;
+  }
   return out;
 }
