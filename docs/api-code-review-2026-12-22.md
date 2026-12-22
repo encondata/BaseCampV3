@@ -6,24 +6,31 @@ How it was done: nine reviewers each read one area in full. I then checked the s
 
 Not repeated here: the performance findings already tracked as SS-542 to SS-559.
 
+**Status, 2026-12-22:** the 14 findings in section 1 are fixed on branch `api-review-fixes`, together with the few in sections 2 to 4 marked **Fixed**. Line numbers are those of `03857e7f6`. Every finding has a Harbor Master card tagged `code-review` (SS-562 to SS-674), except the laptop sync (section 3, item 2), which is a comment on SS-551. Decisions made on the way:
+
+- An older scan never overwrites a newer status, site or location.
+- A crate is on one truck at most. The portal and the truck import move it, as the kiosk does.
+- A label is out of date when a value printed on it, or its template, has changed since it was made.
+- Client and vendor logins can't change their own tier, status or account manager.
+
 ## 1. Fix first
 
-| # | Where | What goes wrong |
-|---|---|---|
-| 1 | `imports/worker.py:331`, `imports/jobs.py:36` | **[checked]** An import interrupted by a restart stays "running". Stuck jobs are only looked for when the worker starts, and only if they are over 10 minutes old. A later restart, even days later, runs the import again. That resets every roster row to `loaded_in_system` and rewrites racks and RUs from the old sheet (`imports/move_assets.py:239`). Fix: sweep every minute like the other workers, and fail a job that has been stuck for hours instead of re-running it. |
-| 2 | `scans/worker.py:160`, `api/routes/kiosk.py:1811` | **[checked]** A resent kiosk scan is processed twice. The duplicate guard is on `raw_scans`, but the worker deletes that row once it matches. If the kiosk never got the first reply, its resend is stored as new and the rules run again. Fix: a unique index on `processed_scans.client_scan_id`, and drop a raw scan whose id is already processed. |
-| 3 | `status_rules/catalog.py:171` | **[checked, needs a decision]** Status rules never compare scan times. A kiosk that was offline all morning can overwrite this afternoon's status when it uploads, and so can an old unmatched scan that finally matches. I found no document saying this is intended. |
-| 4 | `api/routes/kiosk.py:2586`, `api/routes/trucks.py:548`, `api/routes/trucks.py:598`, `trucks/bulk_import.py:479` | **[checked, needs a decision]** The portal and the truck import can put one crate on two trucks. The kiosk assumes one and picks either. Loading the crate onto the second truck can then fail with a 500 on every retry, and unloading can be refused naming the wrong truck. Fix: one shared "put crate on truck" step that moves the link. |
-| 5 | `api/routes/stakeholders.py:733` | **[checked]** Removing a contact skips the rank check that adding and editing have. A client admin can remove the owner of their own organization. |
-| 6 | `labels/generate/runner.py:220` | **[checked, needs a decision]** Changing a server's rack, RU or name never marks its label out of date. Generating again skips it, and Print Labels shows the old label as Ready. The label spec put this off on purpose. Fix: skip only when the stored values also match. |
-| 7 | `reports/worker.py:139`, `reports/move_report/render.py:125` | **[mechanism checked]** Move Report and Move Scan History PDFs have no size limit, and the 300 s timeout can't stop the render. The reviewer measured 71 s and 3 GB of memory for 3,000 assets, so 10,000 is unlikely to finish. The project plan report already solves this with a separate process that can be killed. |
-| 8 | `reports/jobs.py:26` | **[checked]** A report that crashes the worker is put back in the queue every 15 minutes with no attempt limit. Stopping it takes a manual database edit. |
-| 9 | `reports/move_scan_history/gather.py:159` | **[checked]** Move Scan History counts an asset's scans from its other moves, and off-move sightings. A server reused on a new move can show as complete before work starts. |
-| 10 | `imports/bulk.py:159` | **[checked]** The asset Excel export freezes the whole API. Its time grows with the square of the row count: 14 s for 8,000 rows on this Mac. A corrected loop took 0.5 s for the same rows. Fix the loop and run it off the event loop. |
-| 11 | `devtools/cascade.py:47` | **[checked]** Cascade delete and force delete always fail for a client or partner with contacts, although the preview says they will work. The database rules on `person_roles` and `contact_profiles` are missing from the models, so the preview can't see them. |
-| 12 | `api/routes/devtools.py:542` | **[checked]** You can delete the snapshot that an active DB Testing session needs. Revert then fails and the test changes stay for good. |
-| 13 | `api/routes/scans.py:219` | **[checked]** Home's "today", 7-day and 14-day scan counts include only scans that did not match, because matched ones move to another table. |
-| 14 | `system/db_logging.py:38`, `system/db_logging.py:162` | **[checked]** Real errors can be dropped from the log. Each photo link writes 22 debug records into the log queue before the level filter runs, and a full queue drops its oldest entries. Fix: filter in `emit` and quiet botocore. |
+| # | Where | What goes wrong | Fixed in |
+|---|---|---|---|
+| 1 | `imports/worker.py:331`, `imports/jobs.py:36` | **[checked]** An import interrupted by a restart stays "running". Stuck jobs are only looked for when the worker starts, and only if they are over 10 minutes old. A later restart, even days later, runs the import again. That resets every roster row to `loaded_in_system` and rewrites racks and RUs from the old sheet (`imports/move_assets.py:239`). Fix: sweep every minute like the other workers, and fail a job that has been stuck for hours instead of re-running it. | 51eb85924, ac94e3ef9, 23f1fa59f, eff6b4f80 |
+| 2 | `scans/worker.py:160`, `api/routes/kiosk.py:1811` | **[checked]** A resent kiosk scan is processed twice. The duplicate guard is on `raw_scans`, but the worker deletes that row once it matches. If the kiosk never got the first reply, its resend is stored as new and the rules run again. Fix: a unique index on `processed_scans.client_scan_id`, and drop a raw scan whose id is already processed. | 62b895510 |
+| 3 | `status_rules/catalog.py:171` | **[checked, needs a decision]** Status rules never compare scan times. A kiosk that was offline all morning can overwrite this afternoon's status when it uploads, and so can an old unmatched scan that finally matches. I found no document saying this is intended. | 0a9e2335b, 7c47a3285 |
+| 4 | `api/routes/kiosk.py:2586`, `api/routes/trucks.py:548`, `api/routes/trucks.py:598`, `trucks/bulk_import.py:479` | **[checked, needs a decision]** The portal and the truck import can put one crate on two trucks. The kiosk assumes one and picks either. Loading the crate onto the second truck can then fail with a 500 on every retry, and unloading can be refused naming the wrong truck. Fix: one shared "put crate on truck" step that moves the link. | e5c1c060e, c08f15c3a, 9a457d5c9, 16cc20ef9, c7dfd52b6 |
+| 5 | `api/routes/stakeholders.py:733` | **[checked]** Removing a contact skips the rank check that adding and editing have. A client admin can remove the owner of their own organization. | 0d278fc52 |
+| 6 | `labels/generate/runner.py:220` | **[checked, needs a decision]** Changing a server's rack, RU or name never marks its label out of date. Generating again skips it, and Print Labels shows the old label as Ready. The label spec put this off on purpose. Fix: skip only when the stored values also match. | 22aa11a07, 14c77df22, 06abcf061, 8b400da3c |
+| 7 | `reports/worker.py:139`, `reports/move_report/render.py:125` | **[mechanism checked]** Move Report and Move Scan History PDFs have no size limit, and the 300 s timeout can't stop the render. The reviewer measured 71 s and 3 GB of memory for 3,000 assets, so 10,000 is unlikely to finish. The project plan report already solves this with a separate process that can be killed. | f80893137, 5ac120f62 |
+| 8 | `reports/jobs.py:26` | **[checked]** A report that crashes the worker is put back in the queue every 15 minutes with no attempt limit. Stopping it takes a manual database edit. | f80893137, 5ac120f62 |
+| 9 | `reports/move_scan_history/gather.py:159` | **[checked]** Move Scan History counts an asset's scans from its other moves, and off-move sightings. A server reused on a new move can show as complete before work starts. | 26a1cd319, cae8f9153 |
+| 10 | `imports/bulk.py:159` | **[checked]** The asset Excel export freezes the whole API. Its time grows with the square of the row count: 14 s for 8,000 rows on this Mac. A corrected loop took 0.5 s for the same rows. Fix the loop and run it off the event loop. | 64f665138, 97c6e0dcb |
+| 11 | `devtools/cascade.py:47` | **[checked]** Cascade delete and force delete always fail for a client or partner with contacts, although the preview says they will work. The database rules on `person_roles` and `contact_profiles` are missing from the models, so the preview can't see them. | 4b9e9b473, 16d961a06, d9eb3eb3f |
+| 12 | `api/routes/devtools.py:542` | **[checked]** You can delete the snapshot that an active DB Testing session needs. Revert then fails and the test changes stay for good. | 4b9e9b473, d9eb3eb3f |
+| 13 | `api/routes/scans.py:219` | **[checked]** Home's "today", 7-day and 14-day scan counts include only scans that did not match, because matched ones move to another table. | 26a1cd319, cae8f9153 |
+| 14 | `system/db_logging.py:38`, `system/db_logging.py:162` | **[checked]** Real errors can be dropped from the log. Each photo link writes 22 debug records into the log queue before the level filter runs, and a full queue drops its oldest entries. Fix: filter in `emit` and quiet botocore. | bfe26522d |
 
 ## 2. Other bugs
 
@@ -35,21 +42,21 @@ Not repeated here: the performance findings already tracked as SS-542 to SS-559.
 - **[checked]** `scans/reprocess.py:217`: a replay can use rules up to 60 seconds old, so a dry run right after a rule fix can look unchanged. Medium.
 - **[checked]** `api/routes/kiosk.py:2574`: truck loading refuses an inactive scan type; every other route accepts it. Low.
 - `api/routes/devices.py:203`: a duplicate MAC or a deleted site gives a 500. Low.
-- **[checked]** `status_rules/catalog.py:265`: a late scan moves a container's last audit time backward. Low.
+- **Fixed** in 0a9e2335b. **[checked]** `status_rules/catalog.py:265`: a late scan moves a container's last audit time backward. Low.
 
 ### From-To import
 - **[checked]** `imports/move_assets.py:144`: "no", "N", "false", "0" and "n/a" under Vendor Involvement are all saved as yes. Medium.
 - **[checked]** `imports/move_assets.py:73`: a cell reading `nan` is accepted as an RU. The reviewer showed the placement check then fails, after the rows are saved, and keeps failing for that move. Medium.
 - **[checked]** `imports/move_assets.py:176`: the serial lookup doesn't exclude archived assets, and any duplicate can win. An archived asset's scans never match. Medium.
 - **[checked]** `imports/move_assets.py:120`: an RU such as `U12` or `12U` is dropped with no note. Low.
-- `imports/move_assets.py:244`: a re-run import can create second copies of assets that have no serial. Low, but more likely once finding 1 is fixed.
+- **Fixed** in 51eb85924 for an import the worker runs again; uploading the file again can still do it. `imports/move_assets.py:244`: a re-run import can create second copies of assets that have no serial. Low, but more likely once finding 1 is fixed.
 
 ### People, time and access
 - **[checked]** `api/routes/workers.py:295`, `api/routes/workers.py:129`, `api/routes/stakeholders.py:925`: the blacklist reason is sent to vendor logins. Internal notes are hidden from them. Medium.
 - **[checked]** `api/worker_edits.py:335`, `people/bulk_import.py:938`: taking a worker off the blacklist turns their login back on, even if it had been disabled for another reason. Medium.
 - **[checked]** `api/routes/auth.py:155`, `api/routes/auth.py:386`: a password that expires mid-session locks the person out on reload. The spec says nothing should happen until the next sign-in. Medium.
 - **[checked]** `api/routes/time.py:456`: correcting a rejected time entry leaves it rejected, and it can't be approved. Medium.
-- **[checked, needs a decision]** `api/routes/stakeholders.py:430`: client logins can change their own tier, status and account manager. Medium.
+- **Fixed** in 0d278fc52. **[checked]** `api/routes/stakeholders.py:430`: client logins can change their own tier, status and account manager. Medium.
 - `api/routes/time.py:485`: null values or times without an offset give a 500. Low.
 - **[checked]** `api/routes/time.py:316`: an open shift older than the newest 20 entries shows as "not clocked in". Low.
 - **[checked]** `api/deps.py:242`: a session that must change its password can still reach three unrelated routes: `/kiosk/labels/test-render` and the matching-rules check and test run. Low.
@@ -118,7 +125,7 @@ Not repeated here: the performance findings already tracked as SS-542 to SS-559.
 - `wiki/tree.py:507`: a copied file keeps the original's version note. Low.
 
 ### Learning, system and developer tools
-- **[checked]** `api/routes/devtools.py:247`: force delete blanks links the database would have deleted. Learning codes and asset watches survive with a different meaning. Medium.
+- **Fixed** in 4b9e9b473. **[checked]** `api/routes/devtools.py:247`: force delete blanks links the database would have deleted. Learning codes and asset watches survive with a different meaning. Medium.
 - **[checked]** `api/routes/initiatives.py:473`: training due dates don't move when a move's start date changes. Medium.
 - **[checked]** `devtools/testing/runner.py:177`: a brief storage error at the start of a revert makes it fail for good. Medium.
 - **[checked]** `system/env_file.py:84`: the Environment tab writes values without quotes, so `abc #def` is read back as `abc`. Medium.
@@ -131,7 +138,7 @@ Not repeated here: the performance findings already tracked as SS-542 to SS-559.
 
 ## 3. Speed
 
-1. **[checked]** `imports/bulk.py:159`: the export freeze, finding 10 above. The site, truck, worker and team exports share this code.
+1. **Fixed** in 64f665138. **[checked]** `imports/bulk.py:159`: the export freeze, finding 10 above. The site, truck, worker and team exports share this code.
 2. `api/routes/kiosk.py:1135`: each laptop's sync of a 10,000-server move sends about 12 MB and holds the API for at least 0.2 s, every five minutes.
 3. **[constants checked]** `scans/worker.py:64`: unmatched scans are retried 50 at a time every 15 minutes, so 10,000 take about 50 hours. Better: retry the matching scans as soon as a tag or serial is saved.
 4. **[checked]** `api/routes/initiatives.py:1025`, `racks/recheck.py:30`: every roster load also fetches the full uploaded From-To row for each asset and never uses it.
@@ -155,17 +162,17 @@ Not repeated here: the performance findings already tracked as SS-542 to SS-559.
 The docstrings that exist are usually detailed and accurate. These are wrong, most harmful first:
 
 1. **[checked]** `devtools/cascade.py:236`: "every row the cascade would destroy". Rows the database removes further down are never listed. People rely on this before an irreversible delete.
-2. **[checked]** `api/routes/kiosk.py:1680`, `db/models.py:1121`, `kiosk/src/lib/outbox.ts:12`: say a resent scan is harmless (finding 2).
-3. **[checked]** `imports/worker.py:20`: says the next restart picks up an interrupted import and gets the same result (finding 1).
-4. **[checked]** `api/routes/kiosk.py:2586`: says the portal treats a crate as being on one truck. It doesn't (finding 4).
-5. **[checked]** `db/models.py:2111`: says a label's `stale` flag is set by regeneration. Nothing ever sets it (finding 6).
+2. **Fixed:** it is harmless now. **[checked]** `api/routes/kiosk.py:1680`, `db/models.py:1121`, `kiosk/src/lib/outbox.ts:12`: say a resent scan is harmless (finding 2).
+3. **Fixed. [checked]** `imports/worker.py:20`: says the next restart picks up an interrupted import and gets the same result (finding 1).
+4. **Fixed:** it is true now. **[checked]** `api/routes/kiosk.py:2586`: says the portal treats a crate as being on one truck. It doesn't (finding 4).
+5. **Fixed. [checked]** `db/models.py:2111`: says a label's `stale` flag is set by regeneration. Nothing ever sets it (finding 6).
 6. `api/routes/kiosk.py:1123`: says the asset sync is "well under a megabyte" and runs once per setup. It is about 12 MB at 10,000 servers, every five minutes.
 7. **[checked]** `api/deps.py:441`, `api/deps.py:449`: two functions contradict each other on how the proxy reports a caller's address.
 8. **[checked]** `api/routes/wiki/internal.py:61`: "none of whom is a developer" is false.
 9. **[checked]** `plans/service.py:307`: "the stored duration never disagrees with the dates" is false for a manual task with an actual finish.
 10. `plans/ops_progress.py:11`: "a % edit never moves a task" is false.
 11. `system/registry.py:1`: says every process sends a heartbeat. The certificate worker doesn't, so a dead one isn't shown.
-12. **[checked]** `api/routes/scans.py:226`: doesn't say that matched scans are left out (finding 13).
+12. **Fixed. [checked]** `api/routes/scans.py:226`: doesn't say that matched scans are left out (finding 13).
 13. `reports/registry.py:15`, `api/routes/reports.py:63`: name the survey as the only report with spreadsheet output or option checks. Several have them.
 14. `db/models.py:1095`, `db/models.py:1611`, `db/models.py:2181`: call the scan matcher, asset import and email notifications "future". All have shipped.
 
@@ -191,3 +198,20 @@ The docstrings that exist are usually detailed and accurate. These are wrong, mo
 - All 743 routes either check who is calling or are public on purpose. No path hides another, and no edit forgets to save.
 - No client-scope leak in initiatives, assets, search, wiki search, comments or notifications.
 - The scan worker's parallel lanes and single-active lock, the rack placement rule, the label sizing math, the plan scheduler (about 15,000 random plans, no broken links), the certificate worker and the live notification hub.
+
+## 7. Found while fixing
+
+None of these is fixed. The slow kiosk clock is a side effect of the fix for finding 3. The others were there before.
+
+- `api/routes/kiosk.py`: a resent RFID enroll, pack or truck action is applied again, even if someone changed the same thing in between (SS-626).
+- `access/resolver.py`: a person with roles at two organizations has the higher role at both (SS-675, needs a decision).
+- `status_rules/recency.py`: a kiosk whose clock is slow dates its scans too early, so they can be skipped as older than another kiosk's. Kiosks don't send their clock, so the API can't tell.
+- `assets/bulk_update.py`: a bulk update can deadlock with a scan of one of its servers when a rule can write to the crate. One of the two is rolled back whole. The lock order fix (7c47a3285) makes this possible in one more case, because a scan now locks the crate even when the rule that writes it turns out not to apply (`status_rules/engine.py:252`).
+- `api/routes/assets.py:451`, and the result of a failed bulk update: show the raw database error text.
+- `api/routes/kiosk.py:2978`: another move's kiosk can clock out a shift whose own move was deleted.
+- `imports/move_assets.py:487`: the servers of a deleted client are taken over by the next From-To import.
+- A contact whose client was deleted can still sign in and read old notifications.
+- `api/routes/status_provenance.py:173`: the status detail can cite a scan from another move (staff only).
+- `api/routes/stakeholders.py:840`: the Client Dashboard's 7-day activity counts hand edits and off-move sightings, and leaves out unmatched scans.
+- `devtools/testing`: a backup deleted during a testing session comes back without its file after a revert.
+- `devices/api/migrations/env.py`: still runs all pending migrations in one transaction with no lock timeout, on a database both slots share.

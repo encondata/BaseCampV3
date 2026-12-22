@@ -297,9 +297,10 @@ on its own and waits at most 5 seconds for a table that a request holds, and
 `up` tries `migrate` three times, a few seconds apart, saying so in its
 output. If the last try fails too, `up` stops there: no app is started or
 updated, so the old version keeps running, and the migrations that finished
-stay in the database (the old version works with each of them). Read the error,
-then run `./ss-stack up` again: it goes on from the first migration that didn't
-finish.
+stay in the database. The old version runs with them, but anything they no
+longer allow (a crate on two trucks, for example) fails until the update is
+finished. Read the error, then run `./ss-stack up` again: it goes on from the
+first migration that didn't finish.
 
 Two slots that share one database (Blue/Green): update them one right after
 the other. Until the second one has the new version, its old version runs
