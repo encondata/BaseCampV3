@@ -160,3 +160,14 @@ it('a tier change refused with client_worker_conflict shows the plain message', 
   expect(await screen.findByText(
     "This person is a worker. A worker can't also be a client contact.")).not.toBeNull();
 });
+
+it('removing a link to somebody above your rank says why', async () => {
+  const { ApiError } = await import('../lib/api');
+  auth.global = false;
+  contact('owner', [], false);
+  api.removeContactLink.mockRejectedValueOnce(new ApiError(403, 'rank_too_low'));
+  open(person('owner'));
+  fireEvent.click(await screen.findByTitle('Remove link'));
+  expect(await screen.findByText(
+    "Their rank is at or above yours, so you can't remove them.")).not.toBeNull();
+});

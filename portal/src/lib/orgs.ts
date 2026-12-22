@@ -57,6 +57,11 @@ export const STATUS_META: Record<string, { label: string; cls: string }> = {
   archived: { label: 'Archived', cls: 'c-red' },
 };
 
+/** Client tier labels, in the order the pickers list them. */
+export const ORG_TIER_LABEL: Record<string, string> = {
+  standard: 'Standard', preferred: 'Preferred', strategic: 'Strategic',
+};
+
 /** Partner-type label map (the Type column, partners only). Partner types
  *  now come from the `partner_type` status-values vocabulary (GET
  *  /status-values?record_type=partner_type — see OrgDirectory.tsx, which
@@ -141,8 +146,10 @@ export function orgCellText(
  *  a Person), org_not_found (_get_org), {field}_required for
  *  name/status/country (plus tier for clients only) — the OrgUpdateIn
  *  fields the handler refuses to accept a null for once the key is
- *  present in the body — and tier_not_allowed / service_region_not_allowed
- *  when the wrong kind's org sends the other kind's field. */
+ *  present in the body — tier_not_allowed / service_region_not_allowed
+ *  when the wrong kind's org sends the other kind's field, and
+ *  staff_only_field when a client or vendor login changes its own
+ *  organization's tier, status or account manager. */
 export const ORG_ERRORS: Record<string, string> = {
   name_or_code_in_use: 'That name or code is already in use.',
   manager_not_found: 'Pick a valid account manager.',
@@ -157,6 +164,13 @@ export const ORG_ERRORS: Record<string, string> = {
   self_parent: 'A partner cannot be its own parent.',
   parent_not_found: 'Pick a valid parent partner.',
   circular_parent: 'That would make a partner its own ancestor.',
+  staff_only_field: 'Only staff can change the tier, status or account manager.',
+};
+
+/** Removing a contact can be refused for the contact's rank, which the
+ *  add and edit messages for the same code word as a tier problem. */
+export const REMOVE_CONTACT_ERRORS: Record<string, string> = {
+  rank_too_low: "Their rank is at or above yours, so you can't remove them.",
 };
 
 /** Ids of every partner below `rootId` in the loaded list's parent_id links
@@ -219,11 +233,8 @@ export function ORG_GOD_FIELDS(): GodField<OrgItem>[] {
       fromRow: (o) => o.code ?? '' },
     { column: 'tier', field: 'tier', kind: 'select',
       fromRow: (o) => o.tier ?? '',
-      options: () => [
-        { value: 'standard', label: 'Standard' },
-        { value: 'preferred', label: 'Preferred' },
-        { value: 'strategic', label: 'Strategic' },
-      ] },
+      options: () => Object.entries(ORG_TIER_LABEL)
+        .map(([value, label]) => ({ value, label })) },
     { column: 'service_region', field: 'service_region', kind: 'text',
       fromRow: (o) => o.service_region ?? '' },
     { column: 'status', field: 'status', kind: 'select',

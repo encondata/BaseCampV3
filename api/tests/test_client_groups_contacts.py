@@ -102,6 +102,22 @@ async def test_client_admin_cannot_retier_or_remove_restricted(client, seeded_us
                                 headers=ch)).status_code == 204
 
 
+async def test_restricted_is_said_before_rank(client, seeded_user, db):
+    """A chipped contact of the caller's own rank: still `restricted_contact`,
+    also when the contact is the caller."""
+    s = await seed_grouped_client(db)
+    cid = s.client.id
+    chip = [s.groups["Storage"].id]
+    peer = await client_user(db, client, cid, "client_admin", chip,
+                             email="peer@test.example.com")
+    me = await client_user(db, client, cid, "client_admin", chip)
+    for h in (peer, me):
+        pid = (await client.get("/auth/me/profile", headers=h)).json()["id"]
+        r = await client.delete(f"/clients/{cid}/contacts/{pid}", headers=me)
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["code"] == "restricted_contact"
+
+
 async def test_staff_remove_deletes_chips(client, seeded_user, db):
     s = await seed_grouped_client(db)
     h = await _headers(client)

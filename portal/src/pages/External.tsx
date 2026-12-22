@@ -54,6 +54,7 @@ import {
   tierText,
   typeLabel,
 } from '../lib/external';
+import { REMOVE_CONTACT_ERRORS } from '../lib/orgs';
 import { avatarGradient, initials } from '../lib/format';
 import { GodCell, GodEditToggle, useGodEdit } from '../lib/godEdit';
 import { usePendingDeletes } from '../lib/pendingDeletes';
@@ -703,14 +704,14 @@ export function EditPersonModal({
     return () => { alive = false; };
   }, [clientKey, isStaff, person.person_id]);
 
-  const run = async (fn: () => Promise<unknown>, fallback: string) => {
+  const run = async (fn: () => Promise<unknown>, fallback: string, errors = LINK_ERRORS) => {
     setBusy(true);
     setError('');
     try {
       await fn();
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? (LINK_ERRORS[err.code] ?? fallback) : 'Network error.');
+      setError(err instanceof ApiError ? (errors[err.code] ?? fallback) : 'Network error.');
     } finally {
       setBusy(false);
     }
@@ -732,7 +733,7 @@ export function EditPersonModal({
     l.kind === 'client' && (clientInfo[l.org_id]?.restricted ?? true); // fail closed until loaded
   const removeLink = (link: ExternalLinkItem) =>
     run(() => removeContactLink(link.kind, link.org_id, person.person_id),
-      'Could not remove the link — try again.');
+      'Could not remove the link — try again.', { ...LINK_ERRORS, ...REMOVE_CONTACT_ERRORS });
   const addLink = () => {
     if (!addOrg) return;
     const { kind, orgId } = parseOrgKey(addOrg);

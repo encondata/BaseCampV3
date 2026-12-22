@@ -129,6 +129,102 @@ it('global staff: Edit modal keeps the Notes field and the PATCH sends notes', a
   expect(patchBody().notes).toBe('late payer');
 });
 
+/* ── tier, status and account manager are set by staff ──────────────── */
+
+/** The form cell under a label: its text, and whether it holds a control. */
+function formCell(modal: ReturnType<typeof within>, label: string) {
+  const cell = modal.getByText(label).parentElement as HTMLElement;
+  return {
+    text: cell.querySelector('.pf-static')?.textContent ?? null,
+    control: cell.querySelector('input, select, button'),
+  };
+}
+
+const MANAGED: Partial<OrgItem> = {
+  status: 'inactive', account_manager: { id: 'm1', display_name: 'Dana Reyes' },
+};
+
+it('client login: tier, status and account manager are plain text, and the phone number saves', async () => {
+  auth.global = false;
+  const org = { ...ORG, ...MANAGED };
+  const base = api.apiFetch.getMockImplementation()!;
+  api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) =>
+    path === '/clients' && !init?.method ? jsonResponse([org]) : base(path, init));
+  const modal = await openEditModal();
+
+  expect(formCell(modal, 'Tier')).toEqual({ text: 'Preferred', control: null });
+  expect(formCell(modal, 'Status')).toEqual({ text: 'In-Active', control: null });
+  expect(formCell(modal, 'Account manager')).toEqual({ text: 'Dana Reyes', control: null });
+
+  fireEvent.change(modal.getByText('Phone').parentElement!.querySelector('input')!,
+    { target: { value: '555-0100' } });
+  fireEvent.click(modal.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(document.querySelector('.modal-card')).toBeNull());
+  const body = patchBody();
+  expect(body.phone).toBe('555-0100');
+  for (const key of ['tier', 'status', 'account_manager_id']) expect(key in body).toBe(false);
+});
+
+it('vendor login: status and account manager are plain text and not sent', async () => {
+  auth.global = false;
+  mockPartnerApi();
+  const modal = await openPartnerEdit('Other Staffing');
+
+  expect(formCell(modal, 'Status')).toEqual({ text: 'Active', control: null });
+  expect(formCell(modal, 'Account manager')).toEqual({ text: '—', control: null });
+  expect(formCell(modal, 'Service region').control).not.toBeNull();
+
+  fireEvent.click(modal.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(document.querySelector('.modal-card')).toBeNull());
+  const body = partnerPatchBody('po');
+  for (const key of ['tier', 'status', 'account_manager_id']) expect(key in body).toBe(false);
+});
+
+it('staff: tier, status and account manager stay controls and are sent', async () => {
+  auth.global = true;
+  const modal = await openEditModal();
+  for (const label of ['Tier', 'Status', 'Account manager']) {
+    expect(formCell(modal, label).control).not.toBeNull();
+  }
+  fireEvent.change(formCell(modal, 'Tier').control!, { target: { value: 'strategic' } });
+  fireEvent.click(modal.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(patchCall()).toBeDefined());
+  expect(patchBody()).toMatchObject({
+    tier: 'strategic', status: 'active', account_manager_id: null });
+});
+
+it('removing a contact above your rank says why', async () => {
+  auth.global = false;
+  const base = api.apiFetch.getMockImplementation()!;
+  api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/clients/c1/contacts') {
+      return jsonResponse([{
+        person_id: 'p1', display_name: 'Olive Owner', email: null, phone: null,
+        job_title: null, avatar_url: null, has_account: true,
+        granted_at: '2026-01-01T00:00:00Z', tier: 'owner', org_title: null,
+        functions: [], group_ids: [], restricted: false,
+      }]);
+    }
+    if (path === '/clients/c1/contacts/p1' && init?.method === 'DELETE') {
+      return jsonResponse({ detail: { code: 'rank_too_low' } }, 403);
+    }
+    return base(path, init);
+  });
+  render(
+    <MemoryRouter>
+      <OrgDirectory cfg={{
+        kind: 'client', apiBase: '/clients', title: 'Clients', blurb: '',
+        addLabel: 'Add client', hasType: false,
+      }} />
+    </MemoryRouter>,
+  );
+  fireEvent.click((await screen.findByText('Acme')).closest('.row-main') as HTMLElement);
+  fireEvent.click(await screen.findByTitle('Remove contact'));
+  expect(await screen.findByText(
+    "Their rank is at or above yours, so you can't remove them.")).not.toBeNull();
+  expect(screen.getByText('Olive Owner')).not.toBeNull();
+});
+
 it('Clients list: column floors, shared template + minimum, sideways-scroll card', async () => {
   render(
     <MemoryRouter>
