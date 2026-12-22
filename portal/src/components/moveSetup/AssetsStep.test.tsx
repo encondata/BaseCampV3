@@ -82,6 +82,18 @@ it('Check again queues a new check over the same file', async () => {
   expect(await screen.findByText('Checking the file…')).toBeTruthy();
 });
 
+it('says that an interrupted check imported nothing', async () => {
+  const user = userEvent.setup();
+  api.uploadMoveSetupAssets.mockResolvedValue(job({ status: 'failed', error: 'interrupted' }));
+  render(<Harness />);
+  await user.upload(document.querySelector('input[type=file]') as HTMLInputElement,
+    new File(['x'], 'ft.csv', { type: 'text/csv' }));
+  await user.click(screen.getByRole('button', { name: 'Check file' }));
+  await screen.findByText('The check did not finish');
+  expect(screen.getByText('The check stopped partway and was not restarted. Nothing was imported. '
+    + 'Upload the file again.', { exact: false })).toBeTruthy();
+});
+
 it('Skip this step hands off to the page', async () => {
   const user = userEvent.setup();
   const onSkip = vi.fn(async () => {});

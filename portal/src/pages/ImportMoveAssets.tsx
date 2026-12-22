@@ -21,7 +21,7 @@ import {
   type ClientChoice, type ImportJobOut, type InitiativeDetail,
 } from '../lib/api';
 import {
-  CHOICES_HINT, conflictSerials, countDetails, etaSeconds, IMPORT_ERRORS, importErrorMessage, jobIsActive,
+  CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure, jobIsActive,
   rowsPerSecond, type SpeedSample,
 } from '../lib/moveAssetImport';
 import { clearHandedOffImportFile, peekHandedOffImportFile } from '../lib/importHandoff';
@@ -251,7 +251,7 @@ export default function ImportMoveAssets() {
               {job.status === 'failed' && (
                 <div className="dir-empty">
                   <b>Import failed</b>
-                  {IMPORT_ERRORS[job.error ?? ''] ?? 'Something went wrong — try again.'}
+                  {jobFailure(job.error, job.phase, 'Something went wrong — try again.')}
                 </div>
               )}
 

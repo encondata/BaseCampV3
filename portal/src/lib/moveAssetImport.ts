@@ -106,9 +106,12 @@ export const IMPORT_ERRORS: Record<string, string> = {
   invalid_csv: 'The file could not be read as CSV.',
   invalid_xlsx: 'The file could not be read as a spreadsheet.',
   file_unreadable: 'The stored file could not be read back — upload again.',
-  // the worker stopped mid-job and the job was given up on (imports/jobs.py)
+  // the worker stopped mid-job and the job was given up on (imports/jobs.py);
+  // jobFailure words it differently for a check. A new upload draws new
+  // serials for rows without one, so it can't always find the saved rows.
   interrupted: 'The import stopped partway and was not restarted. Rows saved before it stopped are kept. '
-    + 'Upload the file again to finish.',
+    + 'Upload the file again to finish. Rows without a serial number may be added twice, so check '
+    + 'those afterward.',
   import_job_not_found: 'Import job not found.',
   job_not_ready: 'Validation must finish before the import can run.',
   job_already_finished: 'This import has already finished.',
@@ -119,6 +122,18 @@ export const IMPORT_ERRORS: Record<string, string> = {
   check_stale_client: "The move's client changed after the file was checked. Check the file again.",
   check_only: 'This file check belongs to a move setup. Its rows are imported when the move is created.',
 };
+
+const CHECK_INTERRUPTED = 'The check stopped partway and was not restarted. Nothing was imported. '
+  + 'Upload the file again.';
+
+/** Why a job failed, as text. `phase` matters when the job was interrupted:
+ *  a check writes nothing, an import keeps the rows it had saved. */
+export function jobFailure(
+  error: string | null | undefined, phase: ImportJobOut['phase'], fallback: string,
+): string {
+  if (error === 'interrupted' && phase === 'validate') return CHECK_INTERRUPTED;
+  return IMPORT_ERRORS[error ?? ''] ?? fallback;
+}
 
 // ApiError stores the FastAPI detail code directly on `.code` (api.ts:141,
 // `constructor(public status: number, public code: string, ...)`), not
