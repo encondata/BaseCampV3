@@ -42,7 +42,7 @@ import {
   LABEL_TYPE_CUSTOM, applyPrintSettings, batchBounds, batchCount, blankLabelsZpl, bundleAtDpi,
   bundleByEntity, containerPrintOrder, defaultCopiesFor, dpisByEntity, labelDots, labelStatusFor,
   missingLabelIds, printOrder, rackOf, rackSeparatorZpl, readPrintSettings, settingsModified,
-  showsRackName, staleLabelCount, writePrintSettings,
+  showsRackName, staleLabelCount, staleSuffix, writePrintSettings,
   type LabelStatus, type PrintSettings,
 } from '../lib/printLabels';
 import { useZebraPrinter } from '../lib/useZebraPrinter';
@@ -575,10 +575,9 @@ export default function PrintLabels() {
     setNotice({ type: 'info', message: `Printing ${ids.length} label(s)...` });
     try {
       const { formatsSent, skipped } = await sendRange(ids, 0, ids.length, (n) => setInlineProgress({ done: n, total: ids.length }));
-      const staleSuffix = stale > 0 ? `. ${stale} used an older template — regenerate for the latest layout.` : '';
       setNotice(skipped > 0
         ? { type: 'warning', message: `Printed ${formatsSent} label(s), skipped ${skipped} (no label data)` }
-        : { type: 'success', message: `Successfully printed ${ids.length} label(s)${staleSuffix}` });
+        : { type: 'success', message: `Successfully printed ${ids.length} label(s)${staleSuffix(stale, true)}` });
     } catch (err) {
       setNotice({ type: 'error', message: err instanceof Error ? err.message : 'Print failed' });
     } finally {
@@ -596,8 +595,7 @@ export default function PrintLabels() {
   const closeBatch = () => {
     if (batch?.allComplete) {
       const stale = batchStaleRef.current;
-      const staleSuffix = stale > 0 ? `. ${stale} used an older template — regenerate for the latest layout.` : '';
-      setNotice({ type: 'success', message: `Successfully printed ${batch.total} label(s)${staleSuffix}` });
+      setNotice({ type: 'success', message: `Successfully printed ${batch.total} label(s)${staleSuffix(stale, true)}` });
     }
     setBatch(null);
   };

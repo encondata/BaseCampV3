@@ -43,7 +43,7 @@ import {
   LABEL_TYPE_CUSTOM, batchBounds, batchCount, blankLabelsZpl, bundleAtDpi, bundleByEntity,
   containerPrintOrder, defaultCopiesFor, dpisByEntity, labelDots, labelStatusFor, missingLabelIds,
   printOrder, rackOf, rackSeparatorZpl, readPrintSettings, showsRackName, staleLabelCount,
-  type LabelStatus, type PrintSettings,
+  staleSuffix, type LabelStatus, type PrintSettings,
 } from '@portal/lib/printLabels';
 import PrintAssetList from '@portal/components/labels/PrintAssetList';
 import PrintContainerList from '@portal/components/labels/PrintContainerList';
@@ -549,10 +549,9 @@ export default function BulkPrint() {
     try {
       const { formatsSent, skipped } = await sendRange(ids, 0, ids.length, gen, (n) => setInlineProgress({ done: n, total: ids.length }));
       if (printGen.current !== gen) return;
-      const staleSuffix = stale > 0 ? `. ${stale} used an older template — regenerate for the latest layout.` : '';
       setNotice(skipped > 0
         ? { type: 'warning', message: `Printed ${formatsSent} label(s), skipped ${skipped} (no label data)` }
-        : { type: 'success', message: `Successfully printed ${ids.length} label(s)${staleSuffix}` });
+        : { type: 'success', message: `Successfully printed ${ids.length} label(s)${staleSuffix(stale, false)}` });
     } catch (err) {
       if (err instanceof PrintStopped || printGen.current !== gen) return;
       setNotice({ type: 'error', message: err instanceof Error ? err.message : 'Print failed' });
@@ -576,8 +575,7 @@ export default function BulkPrint() {
   const closeBatch = () => {
     if (batch?.allComplete) {
       const stale = batchStaleRef.current;
-      const staleSuffix = stale > 0 ? `. ${stale} used an older template — regenerate for the latest layout.` : '';
-      setNotice({ type: 'success', message: `Successfully printed ${batch.total} label(s)${staleSuffix}` });
+      setNotice({ type: 'success', message: `Successfully printed ${batch.total} label(s)${staleSuffix(stale, false)}` });
     }
     setBatch(null);
   };
