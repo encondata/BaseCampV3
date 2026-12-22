@@ -171,6 +171,10 @@ it('keeps the row\'s known fields when getTruck fails, and saves them (not blank
   expect(screen.getByDisplayValue('Ada Lovelace')).not.toBeNull();
   expect(screen.getByDisplayValue('Created')).not.toBeNull();
   expect(screen.getByText("Couldn't load the containers on this truck.")).not.toBeNull();
+  // whatever is on the truck would come off if a list were saved from here
+  expect(screen.queryByPlaceholderText('Type to search containers…')).toBeNull();
+  expect(screen.queryByText('Add container')).toBeNull();
+  expect(screen.queryByText('No containers on this truck yet.')).toBeNull();
 
   await user.click(screen.getByRole('button', { name: /^save$/i }));
 

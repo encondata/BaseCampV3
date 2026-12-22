@@ -8,7 +8,9 @@
  * error banner, save/cancel). The containers section lists only the
  * truck's own containers (Remove on each) plus one Add container search,
  * scoped to the truck's move when it has one; both stage until Save,
- * which sends the containers only when they were changed here.
+ * which sends the containers only when they were changed here. When the
+ * truck's containers could not be loaded the section is left out: a list
+ * saved from here would take whatever is on the truck off it.
  */
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -85,7 +87,8 @@ export default function TruckEditModal({ truck, onClose, onSaved }: Props) {
       if (cancelled) return;
       // Leave the form exactly as seeded from the row above — every field
       // but `containers` already has its real value. Just surface a
-      // non-blocking notice; the rest stays editable and saveable.
+      // non-blocking notice, which also hides the containers section; the
+      // rest stays editable and saveable.
       setDetailNotice("Couldn't load the containers on this truck.");
       setLoadingDetail(false);
     });
@@ -270,38 +273,42 @@ export default function TruckEditModal({ truck, onClose, onSaved }: Props) {
                   /></div>
               </div>
 
-              <div className="modal-section">
-                Containers on truck{form.container_ids.length ? ` — ${form.container_ids.length}` : ''}
-              </div>
-              <div className="mini-list truck-containers">
-                {onTruck.length === 0 && (
-                  <p className="page-hint">No containers on this truck yet.</p>
-                )}
-                {onTruck.map((c) => (
-                  <div key={c.id} className="mini-row flex">
-                    <span className="cell-top">{c.name}</span>
-                    {statusChip(c.status_label, c.status_color)}
-                    <span className="mono">{c.asset_count}</span>
-                    <button type="button" className="mini-btn" disabled={saving}
-                            aria-label={`Remove ${c.name}`}
-                            onClick={() => removeContainer(c.id)}>
-                      Remove
-                    </button>
+              {!detailNotice && (
+                <>
+                  <div className="modal-section">
+                    Containers on truck{form.container_ids.length ? ` — ${form.container_ids.length}` : ''}
                   </div>
-                ))}
-              </div>
-              <div className="pf-form">
-                <div style={{ gridColumn: '1 / -1' }}>
-                  <label>Add container</label>
-                  <ComboBox
-                    placeholder="Type to search containers…"
-                    value=""
-                    disabled={saving}
-                    onChange={addContainer}
-                    options={addOptions}
-                  />
-                </div>
-              </div>
+                  <div className="mini-list truck-containers">
+                    {onTruck.length === 0 && (
+                      <p className="page-hint">No containers on this truck yet.</p>
+                    )}
+                    {onTruck.map((c) => (
+                      <div key={c.id} className="mini-row flex">
+                        <span className="cell-top">{c.name}</span>
+                        {statusChip(c.status_label, c.status_color)}
+                        <span className="mono">{c.asset_count}</span>
+                        <button type="button" className="mini-btn" disabled={saving}
+                                aria-label={`Remove ${c.name}`}
+                                onClick={() => removeContainer(c.id)}>
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="pf-form">
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <label>Add container</label>
+                      <ComboBox
+                        placeholder="Type to search containers…"
+                        value=""
+                        disabled={saving}
+                        onChange={addContainer}
+                        options={addOptions}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
             <div className="modal-foot">
               <button className="btn-solid" type="submit" disabled={saving}>
