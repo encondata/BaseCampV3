@@ -31,7 +31,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Respon
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 
 from serversherpa.access.defaults import SUPER_ADMIN_RANK
 from serversherpa.access.resources import live_role_filter
@@ -90,6 +90,7 @@ from serversherpa.labels.generate.payloads import (
     asset_payload, label_context, load_status_labels,
 )
 from serversherpa.labels.generate.select import candidate_templates
+from serversherpa.labels.generate.staleness import out_of_date_ids
 from serversherpa.labels.kiosk_templates import family_name
 from serversherpa.labels.mock_render import MockRenderError, render_mock_label
 from serversherpa.labels.model import Design, DesignError, ImageEl, parse_design
@@ -1885,6 +1886,9 @@ async def preview_generation(
 ) -> LabelGeneratePreviewOut:
     """What a run at `dpi_key` (300 by default, like a run) would do: each
     type's templates at that DPI and the counts of its labels at that DPI.
+    `current` labels are the ones a run on that type's own template would
+    skip; `stale` ones are from another template or version, or no longer
+    match their server or crate.
     An ID badge (PERSON_LABEL_TYPES) is never offered: it never generates."""
     ini = await _scoped_initiative(db, actor, initiative_id)
 
@@ -1915,6 +1919,13 @@ async def preview_generation(
                                  LabelVocab.key.not_in(PERSON_LABEL_TYPES))
         .order_by(LabelVocab.sort_order, natural(LabelVocab.key)))).scalars().all()
 
+    existing = (await db.scalars(
+        select(GeneratedLabel).options(defer(GeneratedLabel.code))
+        .where(GeneratedLabel.initiative_id == ini.id,
+               GeneratedLabel.label_type.in_([vocab.key for vocab in type_rows]),
+               GeneratedLabel.dpi_key == dpi_key))).all()
+    out_of_date = await out_of_date_ids(db, existing)
+
     types: list[LabelGeneratePreviewTypeOut] = []
     for vocab in type_rows:
         candidates = await candidate_templates(db, vocab.key, template_site_id, dpi_key)
@@ -1933,16 +1944,13 @@ async def preview_generation(
             for c in candidates]
 
         current = stale = 0
-        existing_rows = (await db.execute(
-            select(GeneratedLabel.template_id, GeneratedLabel.template_version,
-                   GeneratedLabel.stale)
-            .where(GeneratedLabel.initiative_id == ini.id,
-                   GeneratedLabel.entity_type == entity_for_type(vocab.key),
-                   GeneratedLabel.label_type == vocab.key,
-                   GeneratedLabel.dpi_key == dpi_key))).all()
-        for template_id, template_version, is_stale in existing_rows:
-            if (template is not None and template_id == template.id
-                    and template_version == template.version and not is_stale):
+        for label in existing:
+            if (label.label_type != vocab.key
+                    or label.entity_type != entity_for_type(vocab.key)):
+                continue
+            if (template is not None and label.template_id == template.id
+                    and label.template_version == template.version
+                    and not label.stale and label.id not in out_of_date):
                 current += 1
             else:
                 stale += 1
@@ -1972,6 +1980,8 @@ async def list_generated_labels(
     limit: int = GENERATED_DEFAULT_LIMIT, before: datetime | None = None,
     actor: AuthContext = require_permission("labels", "view"),
 ) -> list[GeneratedLabelOut]:
+    """Generated labels, newest first. `stale` marks one that no longer
+    matches its server or crate (labels/generate/staleness.py)."""
     q = (select(GeneratedLabel, Asset.legacy_id, Asset.serial_number, Asset.name,
                 LabelTemplate.name, LabelTemplate.version)
          .outerjoin(Asset, Asset.id == GeneratedLabel.entity_id)
@@ -1998,6 +2008,7 @@ async def list_generated_labels(
     q = (q.order_by(GeneratedLabel.generated_at.desc(), GeneratedLabel.id.desc())
           .limit(max(1, min(limit, GENERATED_MAX_LIMIT))))
     rows = (await db.execute(q)).all()
+    out_of_date = await out_of_date_ids(db, [row[0] for row in rows])
     out = []
     for gl, legacy_id, serial, name, template_name, template_version in rows:
         is_asset = gl.entity_type == "asset"
@@ -2008,7 +2019,8 @@ async def list_generated_labels(
             name=name if is_asset else None,
             label_type=gl.label_type, template_name=template_name,
             template_version=template_version, dpi_key=gl.dpi_key,
-            generated_at=gl.generated_at, stale=gl.stale, code=gl.code))
+            generated_at=gl.generated_at, stale=gl.stale or gl.id in out_of_date,
+            code=gl.code))
     return out
 
 
@@ -2032,7 +2044,9 @@ async def generated_label_bundle(
     db: AsyncSession, ini: Initiative, label_type: str,
 ) -> GeneratedLabelBundleOut:
     """The bundle query shared by the portal route and the kiosk's
-    `GET /kiosk/labels/bundle`: every label of one type on one initiative."""
+    `GET /kiosk/labels/bundle`: every label of one type on one initiative.
+    `stale` marks a label that no longer matches its server or crate
+    (labels/generate/staleness.py); it still has its code and still prints."""
     # The entity filter is the whole point of the mapping: a container type
     # must never serve asset labels (or the reverse), whatever rows happen
     # to share the initiative. Display names are deliberately NOT joined —
@@ -2046,6 +2060,7 @@ async def generated_label_bundle(
                     GeneratedLabel.label_type == label_type)
              .order_by(GeneratedLabel.generated_at, GeneratedLabel.id))
     rows = (await db.execute(query)).all()
+    out_of_date = await out_of_date_ids(db, [gl for gl, _ in rows])
     return GeneratedLabelBundleOut(
         initiative_id=ini.id, label_type=label_type, fetched_at=datetime.now(UTC),
         labels=[
@@ -2053,7 +2068,8 @@ async def generated_label_bundle(
                 id=gl.id, entity_type=gl.entity_type, entity_id=gl.entity_id,
                 template_id=gl.template_id, template_name=template_name,
                 template_version=gl.template_version, language_key=gl.language_key,
-                size_key=gl.size_key, dpi_key=gl.dpi_key, stale=gl.stale,
+                size_key=gl.size_key, dpi_key=gl.dpi_key,
+                stale=gl.stale or gl.id in out_of_date,
                 generated_at=gl.generated_at, code=gl.code)
             for gl, template_name in rows])
 

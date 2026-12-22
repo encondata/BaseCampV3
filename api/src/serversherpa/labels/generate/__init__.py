@@ -1,13 +1,15 @@
 """Generate Labels — the package behind `label-worker`.
 
 `values` builds the per-asset or per-container placeholder catalog (+ a
-template's generation_rules); `select` resolves the active template for
-a label type/site; `engine` renders one label (code or design kind) and
-reports unknown tokens; `runner` drives one queued run end to end,
-walking whichever roster (assets or containers) the run's label types
-call for; `jobs` is the run-table queue (claim/requeue, same shape as
-reports/jobs.py); `worker` is the `serversherpa label-worker` process
-loop.
+template's generation_rules); `roster` loads a move's assets or
+containers and builds the values a template prints for one of them;
+`select` resolves the active template for a label type/site; `engine`
+renders one label (code or design kind) and reports unknown tokens;
+`staleness` tells which stored labels no longer match their server;
+`runner` drives one queued run end to end, walking whichever roster
+(assets or containers) the run's label types call for; `jobs` is the
+run-table queue (claim/requeue, same shape as reports/jobs.py); `worker`
+is the `serversherpa label-worker` process loop.
 
 `enqueue_run` is the single entry point any surface (the future API
 route, other packages) uses to queue a run — it owns label-type and DPI
