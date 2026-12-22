@@ -143,6 +143,15 @@ def build_rows_csv(rows: list[dict], columns: list[str]) -> str:
     return buf.getvalue()
 
 
+def _pin_text(ws: Any, row_no: int, width: int) -> None:
+    """A cell openpyxl would otherwise store as a formula is pinned to text,
+    so a name like "=HYPERLINK(…)" can never execute on open."""
+    for col_no in range(1, width + 1):
+        c = ws.cell(row=row_no, column=col_no)
+        if isinstance(c.value, str) and c.value[:1] in FORMULA_LEAD:
+            c.data_type = "s"
+
+
 def build_rows_xlsx(rows: list[dict], columns: list[str], sheet: str,
                     reference: list[tuple[str, list[str]]]) -> bytes:
     """`sheet` + a Reference sheet: each (title, keys) block is a title row,
@@ -159,19 +168,17 @@ def build_rows_xlsx(rows: list[dict], columns: list[str], sheet: str,
     # max_column behind ws[n]) by walking every cell, which is quadratic
     for row_no, row in enumerate(rows, start=2):      # row 1 is the header
         ws.append([row[c] for c in columns])
-        # a cell openpyxl would otherwise store as a formula is pinned to
-        # text, so a name like "=HYPERLINK(…)" can never execute on open
-        for col_no in range(1, len(columns) + 1):
-            c = ws.cell(row=row_no, column=col_no)
-            if isinstance(c.value, str) and c.value[:1] in FORMULA_LEAD:
-                c.data_type = "s"
+        _pin_text(ws, row_no, len(columns))
     ref = wb.create_sheet("Reference")
+    lines: list[list[str]] = []
     for i, (title, keys) in enumerate(reference):
         if i:
-            ref.append([])
-        ref.append([title])
-        for key in keys:
-            ref.append([key])
+            lines.append([])
+        lines.append([title])
+        lines.extend([key] for key in keys)
+    for row_no, line in enumerate(lines, start=1):
+        ref.append(line)
+        _pin_text(ref, row_no, len(line))
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

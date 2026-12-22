@@ -59,6 +59,18 @@ def test_formula_text_stays_text():
         ("plain", "s"), ("+1", "s"), ("=1+1", "s")]
 
 
+def test_reference_sheet_formula_text_stays_text():
+    # the Reference sheet lists names people typed (workers, sites, clients...)
+    link = '=HYPERLINK("http://example.com","x")'
+    keys = [link, "+1+1", "-2+3", "@SUM(A1)", "Ana Lopez"]
+    data = bulk.build_rows_xlsx([], COLS, "S", [("=1+1", keys), ("Sites", ["=2+2"])])
+    ws = openpyxl.load_workbook(io.BytesIO(data))["Reference"]
+    assert [(c.value, c.data_type) for c in ws["A"]] == [
+        ("=1+1", "s"), *((k, "s") for k in keys),
+        (None, "n"),                                # the blank row between blocks
+        ("Sites", "s"), ("=2+2", "s")]
+
+
 @pytest.mark.parametrize("export", ["workers", "sites", "trucks", "assets", "team"])
 async def test_exports_build_off_the_event_loop(export, client, db, admin_hdrs, monkeypatch):
     job = await mk_job(db)
