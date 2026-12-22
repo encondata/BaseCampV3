@@ -14,6 +14,13 @@ All nullable and NULL on every existing row: unknown, which refuses nothing.
 own time as it came, so a kiosk with a fast clock may have left one in the future. That would
 refuse every real audit until the date passes, so a future one becomes the time of this upgrade.
 
+Requests read these three tables in every order, so no two of them may be locked at once: one that
+had read `initiative_assets` and went on to `assets` deadlocked with the upgrade. Each statement
+therefore commits on its own, outside the migration's transaction. One that stops partway (a lock
+it can't get, a lost connection) leaves the finished statements in place and the revision as it
+was; run the same command again and they are skipped. After a downgrade that stopped, that means
+the downgrade: the revision still says 0138, so an upgrade would not put the columns back.
+
 Rolling back drops the columns; an audit time brought back to now stays as it is.
 
 Revision ID: 0138
@@ -31,14 +38,17 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.execute("ALTER TABLE assets ADD COLUMN status_at timestamptz, "
-               "ADD COLUMN location_at timestamptz")
-    op.execute("ALTER TABLE initiative_assets ADD COLUMN status_at timestamptz")
-    op.execute("ALTER TABLE containers ADD COLUMN status_at timestamptz")
-    op.execute("UPDATE containers SET last_audit_at = now() WHERE last_audit_at > now()")
+    with op.get_context().autocommit_block():
+        op.execute("ALTER TABLE assets ADD COLUMN IF NOT EXISTS status_at timestamptz, "
+                   "ADD COLUMN IF NOT EXISTS location_at timestamptz")
+        op.execute("ALTER TABLE initiative_assets ADD COLUMN IF NOT EXISTS status_at timestamptz")
+        op.execute("ALTER TABLE containers ADD COLUMN IF NOT EXISTS status_at timestamptz")
+        op.execute("UPDATE containers SET last_audit_at = now() WHERE last_audit_at > now()")
 
 
 def downgrade() -> None:
-    op.execute("ALTER TABLE containers DROP COLUMN status_at")
-    op.execute("ALTER TABLE initiative_assets DROP COLUMN status_at")
-    op.execute("ALTER TABLE assets DROP COLUMN location_at, DROP COLUMN status_at")
+    with op.get_context().autocommit_block():
+        op.execute("ALTER TABLE containers DROP COLUMN IF EXISTS status_at")
+        op.execute("ALTER TABLE initiative_assets DROP COLUMN IF EXISTS status_at")
+        op.execute("ALTER TABLE assets DROP COLUMN IF EXISTS location_at, "
+                   "DROP COLUMN IF EXISTS status_at")

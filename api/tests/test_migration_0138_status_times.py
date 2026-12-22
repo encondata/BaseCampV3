@@ -85,3 +85,70 @@ def test_upgrade_over_existing_rows_and_downgrade(throwaway_url):
         assert conn.execute(FIND).fetchall() == []
         assert conn.execute("SELECT status FROM assets").fetchall() == [("racked",)]
     _alembic(throwaway_url, "upgrade", "0138")
+
+
+# Raised inside the migration, so it stops right there, as a lost connection or a full disk would.
+STOP = ("CREATE FUNCTION stop() RETURNS trigger LANGUAGE plpgsql AS "
+        "$$ BEGIN RAISE EXCEPTION 'stopped here'; END $$")
+
+
+def test_it_can_stop_at_any_step_and_run_again(throwaway_url):
+    """Its statements commit one by one, so a run that stops leaves the finished ones, still
+    stamped 0137 (or 0138, on the way down). Every run here starts from the last one's leftovers."""
+    sync = throwaway_url.set(drivername="postgresql").render_as_string(hide_password=False)
+    _alembic(throwaway_url, "upgrade", "0137")
+
+    def stops(command, version, why):
+        with pytest.raises(AssertionError, match=why):
+            _alembic(throwaway_url, command, version)
+
+    with psycopg.connect(sync, autocommit=True) as conn, psycopg.connect(sync) as request:
+        conn.execute("INSERT INTO assets (serial_number, status) VALUES ('SN-1', 'racked')")
+        conn.execute("INSERT INTO containers (name, last_audit_at) "
+                     "VALUES ('fast', now() + interval '1 year')")
+        conn.execute(STOP)
+
+        def state():
+            return (conn.execute("SELECT version_num FROM alembic_version").fetchone()[0],
+                    {tuple(r[:2]) for r in conn.execute(FIND).fetchall()},
+                    conn.execute("SELECT last_audit_at <= now() FROM containers").fetchone()[0])
+
+        assets = {("assets", "status_at"), ("assets", "location_at")}
+        roster = {("initiative_assets", "status_at")}
+
+        # a request keeps one of the tables: the migration gives up waiting for it
+        for table, done in (("assets", set()), ("initiative_assets", assets),
+                            ("containers", assets | roster)):
+            request.execute(f"SELECT 1 FROM {table}")
+            stops("upgrade", "0138", "lock timeout")
+            request.rollback()
+            assert state() == ("0137", done, False)
+        # the columns are all there, the audit times are not brought back
+        conn.execute("CREATE TRIGGER stop BEFORE UPDATE ON containers "
+                     "FOR EACH ROW EXECUTE FUNCTION stop()")
+        stops("upgrade", "0138", "stopped here")
+        conn.execute("DROP TRIGGER stop ON containers")
+        assert state() == ("0137", COLUMNS, False)
+        # everything is done but the stamp
+        conn.execute("CREATE TRIGGER stop BEFORE UPDATE ON alembic_version "
+                     "FOR EACH ROW EXECUTE FUNCTION stop()")
+        stops("upgrade", "0138", "stopped here")
+        assert state() == ("0137", COLUMNS, True)
+        conn.execute("DROP TRIGGER stop ON alembic_version")
+        # the old version is still running, and writes to what is there
+        conn.execute("UPDATE assets SET status = 'in_transit'")
+        _alembic(throwaway_url, "upgrade", "0138")
+        assert state() == ("0138", COLUMNS, True)
+
+        for table, left in (("containers", COLUMNS), ("initiative_assets", assets | roster),
+                            ("assets", assets)):
+            request.execute(f"SELECT 1 FROM {table}")
+            stops("downgrade", "0137", "lock timeout")
+            request.rollback()
+            assert state() == ("0138", left, True)
+        _alembic(throwaway_url, "downgrade", "0137")
+        assert state() == ("0137", set(), True)
+        _alembic(throwaway_url, "upgrade", "0138")
+        assert state() == ("0138", COLUMNS, True)
+        assert conn.execute("SELECT status, status_at FROM assets").fetchall() == [
+            ("in_transit", None)]
