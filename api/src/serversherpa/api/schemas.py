@@ -4302,8 +4302,8 @@ class KioskRfidEnrollIn(BaseModel):
     `scan_status` is the checkpoint the enrollment scan records (the
     Admin tab's "RFID Enroll checkpoint"); `site_id` / `initiative_id`
     come from Kiosk Setup and fall back to the Device's own setup.
-    `client_scan_id` makes the whole call idempotent, exactly as it does
-    for /kiosk/scans."""
+    `client_scan_id` makes the scan idempotent, exactly as it does for
+    /kiosk/scans. It does not guard the tag write itself."""
 
     serial: str = Field(min_length=1, max_length=120)
     rfid_tag: str = Field(min_length=1, max_length=200)
@@ -4609,7 +4609,7 @@ class KioskContainerAssetIn(BaseModel):
     Admin tab's "Container pack/unpack checkpoint"); `site_id` /
     `initiative_id` come from Kiosk Setup and fall back to the Device's
     own setup. `client_scan_id` makes the scan idempotent, exactly as it
-    does for /kiosk/scans."""
+    does for /kiosk/scans. It does not guard the pack/unpack itself."""
 
     serial: str = Field(min_length=1, max_length=120)
     asset_id: uuid.UUID
@@ -4741,7 +4741,7 @@ class KioskTruckContainerIn(BaseModel):
     Admin tab's "Truck load/unload checkpoint"); `site_id` /
     `initiative_id` come from Kiosk Setup and fall back to the Device's
     own setup. `client_scan_id` makes the scan idempotent, exactly as it
-    does for /kiosk/scans."""
+    does for /kiosk/scans. It does not guard the load/unload itself."""
 
     serial: str = Field(min_length=1, max_length=120)
     container_id: uuid.UUID

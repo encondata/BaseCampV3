@@ -6,6 +6,12 @@ match_attempted_at and logs an error execution so the slow sweep
 retries it. No signal handlers, matching the import worker: safety is
 per-scan commits + idempotent re-runs.
 
+A kiosk that never heard back sends a scan again. While the raw row is
+still there the insert drops it; after the match it is gone, so a scan
+whose `client_scan_id` is already on a processed scan is deleted here,
+before matching, and runs no rule ("duplicate"). The unique index on
+processed_scans (migration 0137) is the backstop.
+
 Every attempt saves the matcher's trace (scans/matching.py trace_record)
 on the scan: on the raw row when it doesn't match or a rule fails, on the
 processed row when it matches (migration 0125).
@@ -122,6 +128,12 @@ async def process_raw_scan(maker, raw_id: int) -> str:
                 .with_for_update(skip_locked=True))
             if raw is None:
                 return "gone"
+            if raw.client_scan_id is not None and await db.scalar(
+                    select(ProcessedScan.id).where(
+                        ProcessedScan.client_scan_id == raw.client_scan_id)):
+                await db.delete(raw)
+                await db.commit()
+                return "duplicate"
             steps: list = []
             attempted_at = datetime.now(UTC)
             match = await match_scan(db, raw.scanned_value,

@@ -1119,8 +1119,10 @@ class RawScan(Base):
         comment="last matcher attempt; NULL = never tried")
     # kiosk ingest (migration 0063)
     client_scan_id: Mapped[uuid.UUID | None] = mapped_column(
-        comment="kiosk-generated scan id; UNIQUE where set, which is what "
-                "makes POST /kiosk/scans idempotent on a retried batch")
+        comment="kiosk-generated scan id; UNIQUE where set, so a retried "
+                "batch adds no second raw row (once the row has been "
+                "processed, the worker drops the resend by the same id on "
+                "processed_scans)")
     scan_status: Mapped[str | None] = mapped_column(
         comment="checkpoint the scanning device was set to, as reported — "
                 "un-FK'd device data (cf. devices.scan_status); `status` is "
@@ -1156,6 +1158,11 @@ class ProcessedScan(Base):
             "(match_type = 'container' AND container_id IS NOT NULL) OR "
             "(match_type = 'person' AND person_id IS NOT NULL)",
             name="processed_scans_match_target_chk"),
+        # migration 0137: a kiosk scan is processed once, however often the
+        # kiosk sends it
+        Index("uq_processed_scans_client_scan_id", "client_scan_id",
+              unique=True,
+              postgresql_where=text("client_scan_id IS NOT NULL")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

@@ -4,6 +4,7 @@ pickup, and the slow retry sweep. run_forever smoke modeled on
 test_notification_worker.py."""
 
 import asyncio
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -51,6 +52,48 @@ async def test_match_moves_row_and_sets_last_seen(db):
         assert moved.scanned_value == "SN-1"
         seen = await check.get(Asset, a.id)
         assert seen.last_seen_at == moved.scanned_at
+
+
+async def test_resent_scan_is_dropped_and_runs_no_rules(db):
+    a = Asset(serial_number="SN-R", status="unknown")
+    rule = StatusRule(name="Rack it", trigger_status="rfid_4_into_cage",
+                      trigger_match_type="asset")
+    rule.actions.append(StatusRuleAction(
+        position=1, action_type="set_asset_status",
+        params={"status": "racked"}))
+    client_id = uuid.uuid4()
+    first = _raw("SN-R")
+    first.client_scan_id = client_id
+    db.add_all([a, rule, first])
+    await db.commit()
+    assert await worker.process_raw_scan(get_sessionmaker(), first.id) == "matched"
+
+    await db.refresh(a)
+    assert a.status == "racked"
+    a.status = "complete"   # the server moved on
+    resent = _raw("SN-R")   # the kiosk never heard back and sends it again
+    resent.client_scan_id = client_id
+    db.add(resent)
+    await db.commit()
+
+    assert await worker.process_raw_scan(get_sessionmaker(), resent.id) == "duplicate"
+    async with get_sessionmaker()() as check:
+        assert (await check.get(Asset, a.id)).status == "complete"
+        assert len((await check.scalars(select(ProcessedScan))).all()) == 1
+        assert len((await check.scalars(select(StatusRuleExecution))).all()) == 1
+        assert (await check.scalars(select(RawScan))).all() == []
+
+
+async def test_scans_without_a_client_id_are_never_duplicates(db):
+    db.add(Asset(serial_number="SN-NOID"))
+    await db.commit()
+    for _ in range(2):
+        scan = _raw("SN-NOID")
+        db.add(scan)
+        await db.commit()
+        assert await worker.process_raw_scan(get_sessionmaker(), scan.id) == "matched"
+    async with get_sessionmaker()() as check:
+        assert len((await check.scalars(select(ProcessedScan))).all()) == 2
 
 
 async def test_no_match_stamps_and_row_stays(db):
