@@ -27,6 +27,7 @@ another copy took the run over drops what it made (`_let_go`)."""
 import asyncio
 import logging
 import time
+import traceback
 import uuid
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -57,6 +58,7 @@ logger = logging.getLogger("serversherpa.reports.worker")
 RUN_TIMEOUT_SECONDS = 300.0
 STALE_SWEEP_SECONDS = 60
 ERROR_MAX = 2000
+TRACEBACK_MAX = 20_000
 # reports whose file stays on the run: their data is gated, Files are not
 # (a project plan is project_plans:view data; Files need only attachments:view)
 NOT_ATTACHED = ("timesheet", "learning_compliance", "project_plan")
@@ -79,6 +81,19 @@ def _finish(run: ReportRun, status: str, error: str | None = None) -> None:
     run.status = status
     run.error = error[:ERROR_MAX] if error else None
     run.finished_at = datetime.now(UTC)
+
+
+def _traceback(exc: Exception) -> str:
+    """The error's traceback for the log, at most TRACEBACK_MAX characters
+    of it. The end is kept, where it says what went wrong, below a line that
+    says how much is missing. A page nested a few hundred deep fails that
+    many calls down in WeasyPrint, which is half a million characters."""
+    text = "".join(traceback.format_exception(exc)).rstrip()
+    if len(text) <= TRACEBACK_MAX:
+        return text
+    kept = text[-TRACEBACK_MAX:]
+    kept = kept[kept.find("\n") + 1:]              # whole lines only
+    return f"[the first {len(text) - len(kept):,} characters of the traceback are cut]\n{kept}"
 
 
 async def _ours(db: AsyncSession, run_id: uuid.UUID, attempt: int) -> ReportRun | None:
@@ -251,7 +266,7 @@ async def process_run(db: AsyncSession, run: ReportRun, *, sessionmaker,
     except TimeoutError:
         error = f"timed out after {RUN_TIMEOUT_SECONDS:g}s"
     except Exception as exc:                                    # run must terminate
-        logger.exception("run %s failed: %s", run_id, exc)
+        logger.error("run %s failed: %s\n%s", run_id, str(exc)[:ERROR_MAX], _traceback(exc))
         error = f"{type(exc).__name__}: {exc}"
 
     status = "completed" if error is None else "failed"

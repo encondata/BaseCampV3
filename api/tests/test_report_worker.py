@@ -6,6 +6,7 @@ so no Node/WeasyPrint is needed, except where a test says so."""
 import asyncio
 import logging
 import multiprocessing
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -23,6 +24,7 @@ from serversherpa.reports.jobs import (
 )
 from serversherpa.reports.registry import ReportResult
 from serversherpa.services.storage import get_object, list_keys
+from tests.test_report_child_pdf import HANG_SECONDS, _gone, time_passes
 
 ALL_ON = {"summary": True, "assets_by_source": True, "assets_by_destination": True,
           "size_weight": True, "rail_usage": True, "collisions": True,
@@ -409,6 +411,29 @@ async def test_the_traceback_of_a_failed_render_is_in_the_log(db, monkeypatch, c
     assert "in _print_html" in logged and "weasyprint" in logged       # where it went wrong
 
 
+async def test_a_long_traceback_is_cut_to_its_last_part(db, monkeypatch, caplog):
+    """A page nested a few hundred deep fails that many calls down in WeasyPrint: half a million
+    characters."""
+    from serversherpa.reports.child_pdf import RenderFailed
+    deep = RenderFailed("RecursionError: too deep")
+    deep.add_note("In the child process:\n" + "".join(
+        f'  File "blocks.py", line {n}, in layout\n' for n in range(20_000))
+        + "RecursionError: too deep")
+    monkeypatch.setattr(worker, "get_module", lambda t: FakeModule(fail=deep))
+    run_id, *_ = await _run(db)
+    with caplog.at_level(logging.ERROR, logger="serversherpa.reports.worker"):
+        assert await worker.run_once(get_sessionmaker()) is True
+    assert (await _row(db, run_id)).error == "RenderFailed: RecursionError: too deep"
+    [record] = [r for r in caplog.records if str(run_id) in r.getMessage()]
+    first, cut, *rest = logging.Formatter().format(record).splitlines()
+    assert first == f"run {run_id} failed: RecursionError: too deep"
+    assert re.fullmatch(r"\[the first [\d,]+ characters of the traceback are cut\]", cut)
+    assert worker.TRACEBACK_MAX - 100 < len("\n".join(rest)) <= worker.TRACEBACK_MAX
+    # whole lines, and what went wrong comes last
+    assert rest[0].startswith('  File "blocks.py", line ')
+    assert rest[-2:] == ['  File "blocks.py", line 19999, in layout', "RecursionError: too deep"]
+
+
 async def test_a_child_that_dies_fails_the_run_and_the_worker_goes_on(db, monkeypatch):
     from serversherpa.reports.child_pdf import RenderFailed
     died = RenderFailed("the PDF renderer stopped (exit code -9)")
@@ -774,17 +799,28 @@ async def test_worker_pdf_reports_render_in_a_child(db, monkeypatch, report_type
     assert (await get_object(run.storage_key)).startswith(b"%PDF")
 
 
+async def _child() -> multiprocessing.Process:
+    """The process a render runs in, once it is there."""
+    async with asyncio.timeout(HANG_SECONDS):
+        while not (children := multiprocessing.active_children()):
+            await asyncio.sleep(0.01)
+    [child] = children
+    return child
+
+
 async def test_a_run_past_its_time_stops_its_render(db, monkeypatch):
     """The timeout ends the work, not only the wait for it."""
     from serversherpa.reports import learning_compliance
 
     monkeypatch.setattr(learning_compliance, "render_html",
                         lambda *args, **kwargs: "<p>x</p>" * 200_000)      # minutes to print
-    monkeypatch.setattr(worker, "RUN_TIMEOUT_SECONDS", 1.5)
     run_id, *_ = await _run(db, report_type="learning_compliance",
                             definition_name="Learning compliance", options={"format": "pdf"},
                             with_initiative=False)
-    assert await worker.run_once(get_sessionmaker()) is True
+    running = asyncio.create_task(worker.run_once(get_sessionmaker()))
+    child = await _child()
+    time_passes(monkeypatch, worker.RUN_TIMEOUT_SECONDS + 1)
+    assert await asyncio.wait_for(running, HANG_SECONDS) is True
     run = await _row(db, run_id)
-    assert (run.status, run.error) == ("failed", "timed out after 1.5s")
-    assert multiprocessing.active_children() == []
+    assert (run.status, run.error) == ("failed", "timed out after 300s")
+    assert _gone(child.pid)
