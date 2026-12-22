@@ -4,6 +4,8 @@ of 0135's plain index).
 Run on a throwaway database (`<SS_TEST_DB>_m0139`) so the shared one stays at head."""
 
 import os
+import threading
+import time
 import uuid
 
 import psycopg
@@ -105,3 +107,39 @@ def test_upgrade_over_crates_on_several_trucks_and_downgrade(throwaway_url):
             f"CREATE INDEX {PLAIN} ON public.truck_containers USING btree (container_id)")
         assert len(conn.execute(LINKS).fetchall()) == 4      # what was taken off stays off
         conn.execute(LINK, (trucks["B"], crates["once"], "2026-12-04T00:00:00Z"))
+
+
+@pytest.mark.parametrize(("command", "start", "end"),
+                         [("upgrade", "0138", "0139"), ("downgrade", "0139", "0138")])
+def test_a_request_that_read_the_table_can_still_write(throwaway_url, command, start, end):
+    """The old API still runs during a deploy. A request of its has read the links when the
+    migration starts, and writes one while the migration waits for it: had the migration locked
+    out writers first and readers later, each would wait for the other."""
+    sync = throwaway_url.set(drivername="postgresql").render_as_string(hide_password=False)
+    _alembic(throwaway_url, "upgrade", start)
+    failed = []
+
+    def migrate():
+        try:
+            _alembic(throwaway_url, command, end)
+        except AssertionError as exc:
+            failed.append(str(exc))
+
+    with psycopg.connect(sync, autocommit=True) as watch, psycopg.connect(sync) as request:
+        truck = watch.execute("INSERT INTO trucks (name) VALUES ('A') RETURNING id").fetchone()[0]
+        crate = watch.execute(
+            "INSERT INTO containers (name) VALUES ('1') RETURNING id").fetchone()[0]
+        assert request.execute(LINKS).fetchall() == []
+        migrating = threading.Thread(target=migrate)
+        migrating.start()
+        deadline = time.monotonic() + 60
+        while not watch.execute("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                                "AND datname = current_database()").fetchone():
+            assert migrating.is_alive() and time.monotonic() < deadline, failed
+            time.sleep(0.02)
+        request.execute(LINK, (truck, crate, "2026-12-01T00:00:00Z"))
+        request.commit()
+        migrating.join(60)
+        assert failed == [] and not migrating.is_alive()
+        assert watch.execute(LINKS).fetchall() == [("1", "A")]
+        assert (UNIQUE in _indexes(watch)) is (end == "0139")

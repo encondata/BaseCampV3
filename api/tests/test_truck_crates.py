@@ -98,7 +98,7 @@ async def test_an_import_holds_no_truck_while_it_waits_for_a_crate(db, seeded_us
     actor = seeded_user.id
     (a, b, c), (_, _, three) = await _seed(db, 3, [0, None, 2])
     rows = bulk_import.number_json_rows([{"name": "Truck B", "containers": "Crate 1"},
-                                         {"name": "Truck C", "containers": "Crate 2"}])
+                                         {"name": "Truck C", "containers": "Crate 2; Crate 3"}])
     make = get_sessionmaker()
     async with make() as kiosk, make() as upload:
         await kiosk.execute(select(Container.id).where(Container.id == three).with_for_update())
@@ -110,4 +110,35 @@ async def test_an_import_holds_no_truck_while_it_waits_for_a_crate(db, seeded_us
             await put_on_truck(kiosk, await kiosk.get(Truck, a), [three])
         await kiosk.commit()
         assert (await importing)["updated"] == 2
-    assert await _on(db) == {"Crate 1": "Truck B", "Crate 2": "Truck C", "Crate 3": "Truck A"}
+    assert await _on(db) == {"Crate 1": "Truck B", "Crate 2": "Truck C", "Crate 3": "Truck C"}
+
+
+async def test_an_import_and_a_crate_loaded_as_it_starts(db, seeded_user):
+    """A kiosk is loading crate 3 onto truck A when an import of truck A starts, and scans it a
+    second time. The import, which does not name crate 3, holds A when it finds it there; asking
+    for the crate then would wait for the second scan, which has it and waits for A."""
+    actor = seeded_user.id
+    (a,), (_, _, three) = await _seed(db, 1, [0, None, None])
+    rows = bulk_import.number_json_rows([{"name": "Truck A", "containers": "Crate 1; Crate 2"}])
+    make = get_sessionmaker()
+    async with make() as kiosk, make() as again, make() as upload:
+        await put_on_truck(kiosk, await kiosk.get(Truck, a), [three])
+        importing = asyncio.create_task(bulk_import.commit_rows(
+            upload, actor, rows, access=MAY_CHANGE, approved_updates={str(a)},
+            source_label="t.csv"))
+        await _waiting(db, 1)
+
+        async def second_scan():
+            await put_on_truck(again, await again.get(Truck, a), [three])
+            await again.commit()
+
+        scanning = asyncio.create_task(second_scan())
+        await _waiting(db, 2)
+        await kiosk.commit()
+        async with asyncio.timeout(15):
+            results = await asyncio.gather(importing, scanning, return_exceptions=True)
+    assert [r for r in results if isinstance(r, Exception)] == []
+    assert results[0]["updated"] == 1
+    # crate 3 is on A or on nothing: whichever of the two got truck A last decides
+    on = await _on(db)
+    assert (on["Crate 1"], on["Crate 2"]) == ("Truck A", "Truck A")

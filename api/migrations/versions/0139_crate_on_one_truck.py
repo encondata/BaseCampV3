@@ -27,8 +27,10 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    # Nobody may add a second link between the clean-up and the index; readers carry on.
-    op.execute("LOCK TABLE truck_containers IN SHARE ROW EXCLUSIVE MODE")
+    # Nobody may add a second link between the clean-up and the index. Readers wait too: DROP
+    # INDEX needs this lock anyway, and taking it only then could deadlock with a request of the
+    # API still running that has read the table and goes on to write to it.
+    op.execute("LOCK TABLE truck_containers IN ACCESS EXCLUSIVE MODE")
     op.execute("""
         WITH ranked AS (
             SELECT truck_id, container_id, row_number() OVER (
@@ -52,6 +54,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # DROP INDEX first: it takes the lock the upgrade asks for, so nothing is raised here either.
     op.execute("DROP INDEX uq_truck_containers_container_id")
     op.execute("CREATE INDEX ix_truck_containers_container_id "
                "ON truck_containers USING btree (container_id)")

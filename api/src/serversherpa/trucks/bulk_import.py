@@ -458,10 +458,12 @@ async def commit_rows(db: AsyncSession, actor_id: uuid.UUID,
 
 
 async def _lock_everything(db: AsyncSession, numbered: list[tuple[int, dict]]) -> None:
-    """Every lock the commit needs, taken before it reads or writes anything and in the order
-    trucks/crates.py sets: the crates the file names and those on the trucks it names, then
-    those trucks and the ones its crates are on. Row by row, two imports (or an import and a
-    kiosk) could each hold what the other needs next. Names are compared as the preview does."""
+    """The crates and trucks the file names, and the trucks those crates are on, locked in the
+    order trucks/crates.py sets before the commit checks or writes anything. Row by row, two
+    imports (or an import and a kiosk) could each hold what the other needs next. The other
+    crates on these trucks are not locked: they can only come off, which needs just the truck.
+    Names are compared as the preview does; one given to a crate or truck after they are read
+    here is not covered."""
     crate_names = {c.lower() for _, row in numbered for c in split_names(row["containers"])}
     truck_names = {row["name"].lower() for _, row in numbered}
     crates = {i for i, name in (await db.execute(select(Container.id, Container.name))).tuples()
@@ -469,8 +471,7 @@ async def _lock_everything(db: AsyncSession, numbered: list[tuple[int, dict]]) -
     trucks = {i for i, name in (await db.execute(select(Truck.id, Truck.name).where(
                   Truck.archived_at.is_(None)))).tuples()
               if name.lower() in truck_names}
-    aboard = await crates_on(db, trucks)
-    await lock_for_loading(db, crates.union(*aboard.values()), trucks)
+    await lock_for_loading(db, crates, trucks)
 
 
 def _ref_id(ref: dict, col: str, name: str) -> uuid.UUID | None:

@@ -5,10 +5,14 @@ the truck import and the kiosk all load and unload through here, so they agree.
 
 Locks, always in this order, so that no two of them wait for each other:
 
-1. the crates, by id. Two requests for one crate queue up here, and the second then reads where
-   the first left it.
+1. the crates to be loaded, by id. Two requests for one crate queue up here, and the second then
+   reads where the first left it.
 2. the trucks, by id: the ones being loaded or unloaded and those the crates come off.
 3. the links, which only change while the truck they are on is locked.
+
+A crate that only comes off a truck need not be in step 1: that truck's lock covers it. Nobody
+may ask for a crate while holding a truck that others can see, unless they have that crate
+already: someone else may have it and be waiting for the truck.
 
 `lock_for_loading` takes 1 and 2. A caller that also changes a truck's own columns calls in here
 first, because its UPDATE locks that truck and the next query sends it.
@@ -140,12 +144,9 @@ async def set_crates(
     """Make these the crates on `truck`: the others come off it, and those on another truck come
     off that one. Returns the ids of the crates it had, and what `put_on_truck` returns. Nothing
     changes when it has exactly these already."""
-    async def aboard() -> set[uuid.UUID]:
-        return set((await crates_on(db, [truck.id])).get(truck.id, {}))
-
     want = set(container_ids)
-    await lock_for_loading(db, want | await aboard(), [truck.id])
-    had = await aboard()
+    await lock_for_loading(db, want, [truck.id])
+    had = set((await crates_on(db, [truck.id])).get(truck.id, {}))
     if had - want:
         await take_off_truck(db, truck, had - want)
     return had, await put_on_truck(db, truck, want - had)
