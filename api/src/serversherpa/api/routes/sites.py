@@ -2,6 +2,7 @@
 legacy BaseCamp sites table: real lat/lon columns, editable type/status
 lookups, one M:N client relationship (not two), and a validated survey."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
@@ -185,7 +186,7 @@ async def bulk_import_export(
         select(StatusValue.key).where(StatusValue.record_type == "site")
         .order_by(StatusValue.sort_order)))
     return Response(
-        bulk.build_rows_xlsx(rows, types, statuses),
+        await asyncio.to_thread(bulk.build_rows_xlsx, rows, types, statuses),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="sites-export.xlsx"'})
 

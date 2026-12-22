@@ -146,17 +146,23 @@ def build_rows_csv(rows: list[dict], columns: list[str]) -> str:
 def build_rows_xlsx(rows: list[dict], columns: list[str], sheet: str,
                     reference: list[tuple[str, list[str]]]) -> bytes:
     """`sheet` + a Reference sheet: each (title, keys) block is a title row,
-    one key per row, and a blank row between blocks."""
+    one key per row, and a blank row between blocks.
+
+    CPU-bound, so callers exporting real data run it with asyncio.to_thread:
+    pass plain values only, never anything that can load from the database."""
     import openpyxl
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = sheet
     ws.append(columns)
-    for row in rows:
+    # the row number is counted here: openpyxl works out ws.max_row (and the
+    # max_column behind ws[n]) by walking every cell, which is quadratic
+    for row_no, row in enumerate(rows, start=2):      # row 1 is the header
         ws.append([row[c] for c in columns])
         # a cell openpyxl would otherwise store as a formula is pinned to
         # text, so a name like "=HYPERLINK(…)" can never execute on open
-        for c in ws[ws.max_row]:
+        for col_no in range(1, len(columns) + 1):
+            c = ws.cell(row=row_no, column=col_no)
             if isinstance(c.value, str) and c.value[:1] in FORMULA_LEAD:
                 c.data_type = "s"
     ref = wb.create_sheet("Reference")

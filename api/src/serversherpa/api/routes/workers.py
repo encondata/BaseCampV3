@@ -6,6 +6,7 @@ disables their login account and revokes every session; leaving blacklist
 re-enables the account (noted in the UI).
 """
 
+import asyncio
 import uuid
 from datetime import UTC, date, datetime
 
@@ -203,8 +204,9 @@ async def bulk_import_export(
         return Response(bulk.build_export_csv(rows), media_type="text/csv",
                         headers=_attachment("workers-export.csv"))
     levels, statuses, partners = await bulk.reference_lists(db)
-    return Response(bulk.build_export_xlsx(rows, levels, statuses, partners),
-                    media_type=_XLSX, headers=_attachment("workers-export.xlsx"))
+    content = await asyncio.to_thread(bulk.build_export_xlsx, rows, levels,
+                                      statuses, partners)
+    return Response(content, media_type=_XLSX, headers=_attachment("workers-export.xlsx"))
 
 
 @router.post("/bulk-import/preview")

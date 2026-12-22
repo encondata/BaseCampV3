@@ -11,6 +11,7 @@ are updated only where the sheet sets a different value (blank = no
 change) and only when the update is approved; people not in the sheet are
 never touched."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -369,4 +370,6 @@ async def export_rows(db: AsyncSession, initiative_id: uuid.UUID) -> list[dict]:
 
 
 async def build_export_xlsx(db: AsyncSession, initiative_id: uuid.UUID) -> bytes:
-    return build_rows_xlsx(await export_rows(db, initiative_id), *await _reference_lists(db))
+    rows = await export_rows(db, initiative_id)
+    workers, sites, roles = await _reference_lists(db)
+    return await asyncio.to_thread(build_rows_xlsx, rows, workers, sites, roles)

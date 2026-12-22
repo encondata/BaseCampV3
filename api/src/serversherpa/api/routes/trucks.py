@@ -1,6 +1,7 @@
 """Trucks — logistics truckloads on a move (V2 parity). Internal-only
 resource; all actors are globally anchored (mirrors containers.py)."""
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
@@ -458,8 +459,9 @@ async def bulk_import_export(
         return Response(bulk.build_rows_csv(rows), media_type="text/csv",
                         headers=_attachment("trucks-export.csv"))
     statuses, initiatives, sites = await bulk.reference_lists(db)
-    return Response(bulk.build_rows_xlsx(rows, statuses, initiatives, sites),
-                    media_type=_XLSX, headers=_attachment("trucks-export.xlsx"))
+    content = await asyncio.to_thread(bulk.build_rows_xlsx, rows, statuses,
+                                      initiatives, sites)
+    return Response(content, media_type=_XLSX, headers=_attachment("trucks-export.xlsx"))
 
 
 @router.post("/bulk-import/preview")

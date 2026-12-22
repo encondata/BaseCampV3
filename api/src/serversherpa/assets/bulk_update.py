@@ -20,6 +20,7 @@ preview with the stored picks, then every approved update in one
 transaction — status changes as manual scans through the rules engine,
 a placement recheck for each move holding an asset whose model changed."""
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -772,5 +773,6 @@ async def export_rows(db: AsyncSession) -> list[dict]:
 
 
 async def build_export_xlsx(db: AsyncSession, *, developer: bool) -> bytes:
-    return build_rows_xlsx(await export_rows(db),
-                          await _reference_lists(db, developer=developer))
+    rows = await export_rows(db)
+    reference = await _reference_lists(db, developer=developer)
+    return await asyncio.to_thread(build_rows_xlsx, rows, reference)
