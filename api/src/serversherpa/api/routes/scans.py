@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union_all
 
 from serversherpa.api.deps import AuthContext, DbSession, require_permission
 from serversherpa.api.schemas import (
@@ -216,24 +216,32 @@ async def export_raw_scans(
 
 
 @router.get("/stats/daily", response_model=list[ScanDailyStat])
-async def raw_scan_daily_stats(
+async def scan_daily_stats(
     db: DbSession,
     actor: AuthContext = require_permission("scans", "view"),
     days: int = Query(14, ge=1, le=90),
 ) -> list[ScanDailyStat]:
-    """Raw-scan counts per UTC day, oldest first, today included.
+    """Device scans per UTC day of `scanned_at`, oldest first, today
+    included: raw scans plus the processed scans that came from a raw scan
+    (the worker removes the raw row when it matches one). A status set by
+    hand in the portal has no `raw_scan_id` and is not counted.
 
-    GROUP BY server-side because raw_scans is the one table too big to
-    ship to the portal and count client-side. Zero-filled so charts get
-    a continuous axis without reconstructing missing days.
+    Counted server-side because the scan tables are too big to ship to the
+    portal. Zero-filled so charts get a continuous axis without
+    reconstructing missing days.
     """
     start_day = datetime.now(UTC).date() - timedelta(days=days - 1)
     start = datetime.combine(start_day, time.min, tzinfo=UTC)
-    day_col = func.date_trunc("day", RawScan.scanned_at)
+    scanned = union_all(
+        select(RawScan.scanned_at).where(RawScan.scanned_at >= start),
+        select(ProcessedScan.scanned_at).where(
+            ProcessedScan.scanned_at >= start,
+            ProcessedScan.raw_scan_id.is_not(None)),
+    ).subquery()
+    # truncated in UTC whatever the database session's time zone is
+    day_col = func.date_trunc("day", scanned.c.scanned_at, "UTC")
     rows = (await db.execute(
-        select(day_col.label("day"), func.count())
-        .where(RawScan.scanned_at >= start)
-        .group_by(day_col).order_by(day_col))).all()
+        select(day_col.label("day"), func.count()).group_by(day_col))).all()
     counts = {row[0].date(): row[1] for row in rows}
     return [
         ScanDailyStat(day=start_day + timedelta(days=i),

@@ -1,5 +1,6 @@
 """Step 1 of the Move Scan History report: read the initiative, its asset
-roster, and the earliest-per-(asset, status) scan progress into plain
+roster, and the earliest-per-(asset, status) scan progress (of the scans
+that count for this move, see `_counts_for_move`) into plain
 dataclasses. Port of V2's `run()` (api/reports/scan_history_report.py)
 — see docs/superpowers/specs/2026-09-11-move-scan-history-design.md.
 
@@ -13,8 +14,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from serversherpa.db.models import (
     Asset, Client, Initiative, InitiativeAsset, ProcessedScan, Site, StatusValue,
@@ -128,6 +130,34 @@ def _other_status_sort_key(row: StatusValue) -> tuple[bool, int, str]:
     return (weight is None, weight or 0, row.sort_order, row.label)
 
 
+def _counts_for_move(initiative_id: uuid.UUID) -> ColumnElement[bool]:
+    """Which of a rostered server's scans count for this move, for a query
+    that joins this move's InitiativeAsset row to ProcessedScan.
+
+    A scan counts when it is not an off-move sighting and it names this
+    move. A scan that names another move never counts. A scan that names no
+    move counts when its server is on no other move's roster, or when this
+    move's roster was the only one that already had the server when the
+    scan was taken. Archived moves count as other moves.
+
+    Correlated EXISTS, so no list of moves or servers is bound.
+    """
+    other = aliased(InitiativeAsset)
+    on_another = (
+        select(other.id)
+        .where(other.asset_id == ProcessedScan.asset_id,
+               other.initiative_id != initiative_id)
+        .correlate(ProcessedScan))
+    only_roster_then = and_(
+        InitiativeAsset.created_at <= ProcessedScan.scanned_at,
+        ~on_another.where(other.created_at <= ProcessedScan.scanned_at).exists())
+    return and_(
+        ProcessedScan.off_move.is_(False),
+        or_(ProcessedScan.initiative_id == initiative_id,
+            and_(ProcessedScan.initiative_id.is_(None),
+                 or_(~on_another.exists(), only_roster_then))))
+
+
 async def gather(db: AsyncSession, initiative_id: uuid.UUID, *,
                  developer: bool = False) -> ScanHistoryData:
     ini = await db.get(Initiative, initiative_id)
@@ -165,6 +195,7 @@ async def gather(db: AsyncSession, initiative_id: uuid.UUID, *,
                 ProcessedScan.match_type == "asset",
                 ProcessedScan.status.isnot(None),
                 ProcessedScan.archived_at.is_(None),
+                _counts_for_move(initiative_id),
             )
             .group_by(Asset.legacy_id, ProcessedScan.status))).all()
 

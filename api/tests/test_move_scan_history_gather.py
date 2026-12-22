@@ -20,8 +20,10 @@ from serversherpa.reports.move_scan_history.gather import (
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
 
-def _scan(asset_id, status, scanned_at, *, archived_at=None):
+def _scan(asset_id, status, scanned_at, *, archived_at=None, initiative_id=None,
+          off_move=False):
     return ProcessedScan(
+        initiative_id=initiative_id, off_move=off_move,
         scanned_value=f"EPC-{asset_id}-{status}-{scanned_at.isoformat()}",
         scan_type="rfid", scanned_at=scanned_at, processed_at=scanned_at,
         match_type="asset", asset_id=asset_id, status=status, archived_at=archived_at)
@@ -260,3 +262,116 @@ async def test_report_hides_unscanned_dev_only_column(db):
     assert "cabling" in keys and "e_waste" not in keys
     keys = {c.key for c in (await gather(db, ini.id, developer=True)).statuses}
     assert "cabling" in keys and "e_waste" in keys
+
+
+# ── which scans count for a move ────────────────────────────────────
+
+
+async def _server(db):
+    asset = Asset(legacy_id=500, serial_number="SN-R", name="Reused")
+    db.add(asset)
+    await db.flush()
+    return asset
+
+
+async def _move(db, name, asset, *, added_at=T0, archived_at=None):
+    """A move whose roster got `asset` at `added_at`."""
+    ini = Initiative(name=name, initiative_type="move", status="planned",
+                     archived_at=archived_at)
+    db.add(ini)
+    await db.flush()
+    db.add(InitiativeAsset(initiative_id=ini.id, asset_id=asset.id, created_at=added_at))
+    await db.flush()
+    return ini
+
+
+async def _counted(db, ini):
+    data = await gather(db, ini.id)
+    return {h.status_key for h in data.scan_progress.get(500, ())}
+
+
+async def test_scans_from_another_move_are_left_out(db):
+    server = await _server(db)
+    old = await _move(db, "Old Move", server)
+    new = await _move(db, "New Move", server, added_at=T0 + timedelta(days=30))
+    db.add_all([
+        _scan(server.id, "complete", T0 + timedelta(hours=1), initiative_id=old.id),
+        _scan(server.id, "labeled", T0 + timedelta(days=31), initiative_id=new.id),
+    ])
+    await db.commit()
+
+    data = await gather(db, new.id)
+    assert [h.status_key for h in data.scan_progress[500]] == ["labeled"]
+    assert data.completed == 0
+    assert await _counted(db, old) == {"complete"}
+
+
+async def test_off_move_sightings_are_left_out(db):
+    server = await _server(db)
+    ini = await _move(db, "Move", server)
+    db.add_all([
+        _scan(server.id, "complete", T0 + timedelta(hours=1), initiative_id=ini.id,
+              off_move=True),
+        _scan(server.id, "qa", T0 + timedelta(hours=2), off_move=True),
+    ])
+    await db.commit()
+
+    data = await gather(db, ini.id)
+    assert data.scan_progress == {}
+    assert data.scanned_assets == 0 and data.completed == 0
+
+
+async def test_scan_naming_no_move_counts_when_the_server_has_one_move(db):
+    server = await _server(db)
+    ini = await _move(db, "Move", server)
+    db.add_all([
+        _scan(server.id, "complete", T0 + timedelta(hours=1)),
+        # taken before the server was on the roster: still the only move
+        _scan(server.id, "qa", T0 - timedelta(days=1)),
+    ])
+    await db.commit()
+
+    assert await _counted(db, ini) == {"complete", "qa"}
+
+
+@pytest.mark.parametrize("archived_at", [None, T0])
+async def test_scan_naming_no_move_is_left_out_when_the_server_has_two(db, archived_at):
+    """An archived move counts as another move too."""
+    server = await _server(db)
+    other = await _move(db, "Other Move", server, archived_at=archived_at)
+    ini = await _move(db, "Move", server, added_at=T0 + timedelta(days=1))
+    db.add_all([
+        _scan(server.id, "complete", T0 + timedelta(days=2)),
+        _scan(server.id, "qa", T0 + timedelta(days=2), initiative_id=ini.id),
+    ])
+    await db.commit()
+
+    assert await _counted(db, ini) == {"qa"}
+    if archived_at is None:
+        assert await _counted(db, other) == set()
+
+
+async def test_old_scan_between_two_rosters_counts_for_the_first_move_only(db):
+    server = await _server(db)
+    first = await _move(db, "First", server)
+    second = await _move(db, "Second", server, added_at=T0 + timedelta(days=30))
+    db.add_all([
+        _scan(server.id, "complete", T0 + timedelta(days=1)),
+        # taken the moment the first roster got the server
+        _scan(server.id, "qa", T0),
+    ])
+    await db.commit()
+
+    assert await _counted(db, first) == {"complete", "qa"}
+    assert await _counted(db, second) == set()
+
+
+async def test_scan_older_than_both_rosters_is_left_out_of_both(db):
+    server = await _server(db)
+    first = await _move(db, "First", server)
+    second = await _move(db, "Second", server, added_at=T0 + timedelta(days=30))
+    db.add(_scan(server.id, "complete", T0 - timedelta(days=1)))
+    await db.commit()
+
+    assert await _counted(db, first) == set()
+    assert await _counted(db, second) == set()

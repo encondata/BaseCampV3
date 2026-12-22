@@ -378,7 +378,7 @@ export default function Home() {
               <>
                 <DailyBars
                   days={barDays}
-                  ariaLabel={`Raw scans per day over the last ${SCAN_DAYS} days`}
+                  ariaLabel={`Scans per day over the last ${SCAN_DAYS} days`}
                   formatTooltip={(d) => `${nf.format(d.value)} scans — ${d.label}`}
                 />
                 <p className="dash-chart-note">

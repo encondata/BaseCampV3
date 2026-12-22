@@ -3341,7 +3341,7 @@ export async function getStatusProvenance(
   return resp.json();
 }
 
-/** One UTC day's raw-scan count — zero-filled, oldest first. */
+/** One UTC day's device-scan count (raw plus matched) — zero-filled, oldest first. */
 export interface ScanDailyStat { day: string; count: number }
 
 export async function listScanDailyStats(days: number): Promise<ScanDailyStat[]> {
