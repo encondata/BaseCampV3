@@ -12,6 +12,11 @@ whose `client_scan_id` is already on a processed scan is deleted here,
 before matching, and runs no rule ("duplicate"). The unique index on
 processed_scans (migration 0137) is the backstop.
 
+Scans run in the order they arrive, not the order they were taken: a kiosk
+that was offline sends them late. The rules get the time each one was
+received (`created_at`) and refuse to overwrite a newer status or location
+with an older scan's (status_rules/recency.py).
+
 Every attempt saves the matcher's trace (scans/matching.py trace_record)
 on the scan: on the raw row when it doesn't match or a rule fails, on the
 processed row when it matches (migration 0125).
@@ -168,7 +173,8 @@ async def process_raw_scan(maker, raw_id: int) -> str:
             # (raw.initiative_id; any other scan ignores it).
             await apply_rules(db, processed,
                               off_move_initiative_id=raw.initiative_id,
-                              matched_on=match.matched_on)
+                              matched_on=match.matched_on,
+                              received_at=raw.created_at)
             await db.delete(raw)
             await db.commit()
             return "matched"

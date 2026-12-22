@@ -17,6 +17,7 @@ from serversherpa.status_rules.catalog import (
     validate_action, validate_condition,
 )
 from serversherpa.status_rules.context import Context
+from serversherpa.status_rules.recency import happened_at
 
 
 def test_operator_truth_table():
@@ -34,7 +35,7 @@ def test_operator_truth_table():
 
 
 def test_context_get_missing_entity_is_none():
-    ctx = Context(scan=None)
+    ctx = Context(scan=None, happened_at=datetime.now(UTC))
     assert ctx.get("asset.status") is None
 
 
@@ -88,12 +89,16 @@ async def _scan(db, *, asset=None, container=None, person=None,
     return s
 
 
+def _ctx(scan, **entities) -> Context:
+    return Context(scan=scan, happened_at=happened_at(scan), **entities)
+
+
 async def test_set_asset_status_applies(db):
     a = Asset(status="unknown")
     db.add(a)
     await db.flush()
     scan = await _scan(db, asset=a)
-    ctx = Context(scan=scan, asset=a)
+    ctx = _ctx(scan, asset=a)
     out = await ACTIONS["set_asset_status"].apply(
         db, ctx, {"status": "rfid_4_into_cage"})
     assert out.applied is True
@@ -105,7 +110,7 @@ async def test_initiative_action_skips_without_context(db):
     db.add(a)
     await db.flush()
     scan = await _scan(db, asset=a)
-    ctx = Context(scan=scan, asset=a)          # no active initiative
+    ctx = _ctx(scan, asset=a)          # no active initiative
     out = await ACTIONS["set_initiative_asset_status"].apply(
         db, ctx, {"status": "rfid_4_into_cage"})
     assert out.applied is False
@@ -125,7 +130,7 @@ async def test_set_asset_location_from_initiative_composes_rack_ru(db):
     db.add(ia)
     await db.flush()
     scan = await _scan(db, asset=a)
-    ctx = Context(scan=scan, asset=a, initiative_asset=ia, initiative=init)
+    ctx = _ctx(scan, asset=a, initiative_asset=ia, initiative=init)
     out = await ACTIONS["set_asset_location_from_initiative"].apply(
         db, ctx, {"side": "destination"})
     assert out.applied is True
@@ -139,7 +144,7 @@ async def test_touch_container_audit(db):
     await db.flush()
     scan = await _scan(db, container=c, raw_scan_id=1)
     scan.operator_id = p.id
-    ctx = Context(scan=scan, container=c)
+    ctx = _ctx(scan, container=c)
     out = await ACTIONS["touch_container_audit"].apply(db, ctx, {})
     assert out.applied is True
     assert c.last_audit_at == scan.scanned_at
@@ -153,7 +158,7 @@ async def test_touch_container_audit_skips_non_presence_read(db):
     db.add(c)
     await db.flush()
     scan = await _scan(db, container=c, raw_scan_id=None)
-    ctx = Context(scan=scan, container=c)
+    ctx = _ctx(scan, container=c)
     out = await ACTIONS["touch_container_audit"].apply(db, ctx, {})
     assert out.applied is False
     assert out.reason == "not_a_presence_read"
@@ -169,7 +174,7 @@ async def test_clear_actions(db):
     db.add(a)
     await db.flush()
     scan = await _scan(db, asset=a)
-    ctx = Context(scan=scan, asset=a)
+    ctx = _ctx(scan, asset=a)
     out = await ACTIONS["clear_asset_location"].apply(db, ctx, {})
     assert out.applied is True
     assert a.location_detail == ""
@@ -184,12 +189,12 @@ async def test_set_asset_location_from_container(db):
     db.add_all([a, c])
     await db.flush()
     scan = await _scan(db, asset=a)
-    ctx = Context(scan=scan, asset=a, container=c)
+    ctx = _ctx(scan, asset=a, container=c)
     out = await ACTIONS["set_asset_location_from_container"].apply(db, ctx, {})
     assert out.applied is True
     assert a.location_detail == "scan-verify-crate"
 
-    bare = Context(scan=scan, asset=a)          # not in any container
+    bare = _ctx(scan, asset=a)          # not in any container
     out = await ACTIONS["set_asset_location_from_container"].apply(db, bare, {})
     assert out.applied is False
     assert out.reason == "not_in_container"
@@ -203,7 +208,7 @@ async def test_location_from_scan_fields_param(db):
     db.add(a)
     await db.flush()
     scan = await _scan(db, asset=a, site_id=site.id, location_detail="")
-    ctx = Context(scan=scan, asset=a)
+    ctx = _ctx(scan, asset=a)
 
     out = await ACTIONS["set_asset_location_from_scan"].apply(
         db, ctx, {"fields": "site"})
@@ -225,7 +230,7 @@ async def test_location_from_scan_manual_edit_touches_nothing(db):
     await db.flush()
     scan = await _scan(db, asset=a, site_id=None, location_detail="",
                        raw_scan_id=None)
-    ctx = Context(scan=scan, asset=a)
+    ctx = _ctx(scan, asset=a)
 
     out = await ACTIONS["set_asset_location_from_scan"].apply(
         db, ctx, {"fields": "both"})
@@ -245,7 +250,7 @@ async def test_location_from_scan_copies_only_carried_field(db):
     db.add(a)
     await db.flush()
     scan = await _scan(db, asset=a, site_id=None, location_detail="R9 RU3")
-    ctx = Context(scan=scan, asset=a)
+    ctx = _ctx(scan, asset=a)
 
     out = await ACTIONS["set_asset_location_from_scan"].apply(
         db, ctx, {"fields": "both"})

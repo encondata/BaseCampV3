@@ -893,6 +893,11 @@ class Asset(Base):
     status: Mapped[str] = mapped_column(server_default="unknown")
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'asset'"))  # GENERATED column; never written
+    # Migration 0138: when the status, and the site and location together,
+    # became true; NULL = unknown. An older scan never overwrites them
+    # (status_rules/recency.py), so whoever writes one writes its time.
+    status_at: Mapped[datetime | None]
+    location_at: Mapped[datetime | None]
     has_rails: Mapped[bool | None] = mapped_column(Boolean)
     last_seen_at: Mapped[datetime | None]
     legacy_id: Mapped[int] = mapped_column(  # the human Asset ID (0047)
@@ -917,6 +922,7 @@ class Container(Base):
     status: Mapped[str] = mapped_column(server_default="available")
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'container'"))  # GENERATED column; never written
+    status_at: Mapped[datetime | None]  # when the status became true (0138), as on assets
     type_record_type: Mapped[str] = mapped_column(
         server_default=text("'container_type'"))  # GENERATED; never written
     site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id"))
@@ -1650,6 +1656,7 @@ class InitiativeAsset(Base):
     status: Mapped[str] = mapped_column(server_default="loaded_in_system")
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'asset'"))  # GENERATED column; never written
+    status_at: Mapped[datetime | None]  # when the status became true (0138), as on assets
     added_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id"))
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

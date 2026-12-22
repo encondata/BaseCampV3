@@ -13,7 +13,12 @@ whole replay back and marks the job failed: an Apply is all or nothing.
 The replay uses the stored match of each `ProcessedScan` (and the
 `matched_on` its trace recorded); it never re-matches a scan and never
 touches `Asset.last_seen_at`. Only scans from the 24 hours before the job
-started are ever replayed."""
+started are ever replayed.
+
+A live scan never overwrites a newer status or location
+(status_rules/recency.py); a replayed one does. The job runs oldest first
+anyway, and its review names the hand edits it would overwrite. What a
+replayed scan writes is still dated with that scan's own time."""
 
 import logging
 import uuid

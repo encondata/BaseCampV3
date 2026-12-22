@@ -245,7 +245,7 @@ async def test_a_container_sighting_gets_the_stations_move(db, seen):
 
 
 def test_context_rule_defaults_to_none():
-    ctx = Context(scan=None)
+    ctx = Context(scan=None, happened_at=datetime.now(UTC))
     assert ctx.rule_id is None and ctx.rule_name is None
 
 

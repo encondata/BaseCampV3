@@ -312,7 +312,10 @@ async def update_container(
         setattr(container, field, value)
     changes = diff(before, snapshot(container, fields))
     if changes:
-        container.updated_at = datetime.now(UTC)
+        now = container.updated_at = datetime.now(UTC)
+        if "status" in changes:
+            # so a scan taken earlier but sent late doesn't undo it
+            container.status_at = now
         audit(db, actor_id=actor.person.id, entity_type="container",
               entity_id=str(container_id), action="update", changes=changes)
     await db.commit()

@@ -52,6 +52,7 @@ from serversherpa.scans.manual import (
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.status.availability import person_is_developer, pickable_asset_statuses
 from serversherpa.status_rules.engine import RuleExecutionError
+from serversherpa.status_rules.recency import LOCATION_FIELDS
 
 __all__ = ["BulkImportError"]
 
@@ -623,6 +624,8 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
                 for attr, value in changes.items():
                     setattr(asset, attr, uuid.UUID(value) if attr in UUID_ATTRS else value)
                 asset.updated_at = now
+                if changes.keys() & LOCATION_FIELDS:
+                    asset.location_at = now
                 audit(db, actor_id=actor, entity_type="asset", entity_id=str(asset.id),
                       action="update", changes=diff(before, snapshot(asset, list(changes))))
                 if "status" in changes:

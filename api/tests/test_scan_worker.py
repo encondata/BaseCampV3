@@ -84,6 +84,27 @@ async def test_resent_scan_is_dropped_and_runs_no_rules(db):
         assert (await check.scalars(select(RawScan))).all() == []
 
 
+async def test_a_scan_is_dated_no_later_than_it_was_received(db):
+    """The worker hands the rules the time the scan was received, not the
+    time it got round to processing it."""
+    a = Asset(serial_number="SN-FAST", status="unknown")
+    rule = StatusRule(name="Rack it", trigger_status="rfid_4_into_cage",
+                      trigger_match_type="asset")
+    rule.actions.append(StatusRuleAction(
+        position=1, action_type="set_asset_status", params={"status": "racked"}))
+    received = datetime.now(UTC) - timedelta(hours=3)
+    scan = _raw("SN-FAST")
+    scan.scanned_at = datetime.now(UTC) + timedelta(days=1)   # a fast clock
+    scan.created_at = received
+    db.add_all([a, rule, scan])
+    await db.commit()
+
+    assert await worker.process_raw_scan(get_sessionmaker(), scan.id) == "matched"
+    async with get_sessionmaker()() as check:
+        asset = await check.get(Asset, a.id)
+        assert (asset.status, asset.status_at) == ("racked", received)
+
+
 async def test_scans_without_a_client_id_are_never_duplicates(db):
     db.add(Asset(serial_number="SN-NOID"))
     await db.commit()

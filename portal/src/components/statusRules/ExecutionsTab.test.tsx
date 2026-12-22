@@ -496,6 +496,22 @@ it('a scan for a move the asset is not on says so in plain words', async () => {
   expect(await screen.findByText("The asset isn't on the move this scan was for")).not.toBeNull();
 });
 
+it('an action refused for an older scan says a newer one already set it', async () => {
+  const user = userEvent.setup();
+  api.listStatusRules.mockResolvedValue(RULES);
+  api.listStatusRuleExecutions.mockResolvedValue([mkExec({
+    id: 11, scanned_value: 'LATE', match: MATCH,
+    actions_applied: [
+      { action_type: 'set_asset_status', applied: false, reason: 'older_than_current' },
+    ],
+  })]);
+
+  render(<Held />);
+  await openRow(user, 'LATE');
+
+  expect(await screen.findByText('Skipped: a newer scan or edit already set this')).not.toBeNull();
+});
+
 it('opening a row shows what the scan matched and how, in its own table', async () => {
   const user = userEvent.setup();
   api.listStatusRules.mockResolvedValue(RULES);

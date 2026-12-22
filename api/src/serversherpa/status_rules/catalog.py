@@ -9,7 +9,12 @@ objects already in the caller's session and never commits (the Notify
 action instead records when it notified and leaves its notice for the
 commit to announce, status_rules/notify.py); an action whose required
 context is missing returns applied=False with a reason instead of
-failing the scan."""
+failing the scan.
+
+An older scan never overwrites something newer (status_rules/recency.py):
+an action that sets a status, a site or a location first asks whether
+what is there now is newer than the scan (`_is_older`). If so it writes
+nothing and says so; if not it writes and leaves the scan's time."""
 
 import uuid
 from dataclasses import dataclass, field
@@ -17,10 +22,12 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Awaitable, Callable
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.status_rules import notify
 from serversherpa.status_rules.context import Context
+from serversherpa.status_rules.recency import OLDER_REASON, is_older
 
 # ── operators ────────────────────────────────────────────────────────
 
@@ -153,6 +160,7 @@ class ActionDef:
 
 
 _SKIP = ActionOutcome(applied=False)
+_OLDER = ActionOutcome(False, OLDER_REASON)
 
 
 def _touch(entity) -> None:
@@ -166,10 +174,31 @@ def _ru_str(ru: Decimal | None) -> str | None:
     return f"RU{text.removesuffix('.0')}" if text.endswith(".0") else f"RU{text}"
 
 
+async def _is_older(db, ctx, row, stamp: str) -> bool:
+    """Whether what this action would write is already set by something
+    newer than the scan; `stamp` is the column of `row` that dates it.
+
+    The row is locked and read again first, and stays locked until the
+    scan commits: an edit committing at this moment is waited for and
+    seen, and nothing newer can land between the comparison and the
+    write. The lock is the one the write takes anyway (FOR NO KEY
+    UPDATE). A replay runs its scans oldest first and never asks."""
+    if ctx.replay:
+        return False
+    model = type(row)
+    await db.scalar(select(model).where(model.id == row.id)
+                    .with_for_update(key_share=True)
+                    .execution_options(populate_existing=True))
+    return is_older(ctx.happened_at, getattr(row, stamp))
+
+
 async def _set_asset_status(db, ctx, params) -> ActionOutcome:
     if ctx.asset is None:
         return ActionOutcome(False, "no_asset")
+    if await _is_older(db, ctx, ctx.asset, "status_at"):
+        return _OLDER
     ctx.asset.status = params["status"]
+    ctx.asset.status_at = ctx.happened_at
     _touch(ctx.asset)
     return ActionOutcome(True)
 
@@ -183,7 +212,10 @@ def _no_move_row(ctx) -> ActionOutcome:
 async def _set_initiative_asset_status(db, ctx, params) -> ActionOutcome:
     if ctx.initiative_asset is None:
         return _no_move_row(ctx)
+    if await _is_older(db, ctx, ctx.initiative_asset, "status_at"):
+        return _OLDER
     ctx.initiative_asset.status = params["status"]
+    ctx.initiative_asset.status_at = ctx.happened_at
     _touch(ctx.initiative_asset)
     return ActionOutcome(True)
 
@@ -191,7 +223,10 @@ async def _set_initiative_asset_status(db, ctx, params) -> ActionOutcome:
 async def _set_container_status(db, ctx, params) -> ActionOutcome:
     if ctx.container is None:
         return ActionOutcome(False, "no_container")
+    if await _is_older(db, ctx, ctx.container, "status_at"):
+        return _OLDER
     ctx.container.status = params["status"]
+    ctx.container.status_at = ctx.happened_at
     _touch(ctx.container)
     return ActionOutcome(True)
 
@@ -206,15 +241,17 @@ async def _set_asset_location_from_scan(db, ctx, params) -> ActionOutcome:
     # this guard this action would blank out real location data on
     # every plain status edit. The same guard protects worker scans from
     # readers that were never configured with a site/location.
-    copied = False
-    if fields in ("site", "both") and ctx.scan.site_id is not None:
-        ctx.asset.site_id = ctx.scan.site_id
-        copied = True
-    if fields in ("location", "both") and ctx.scan.location_detail:
-        ctx.asset.location_detail = ctx.scan.location_detail
-        copied = True
-    if not copied:
+    copy_site = fields in ("site", "both") and ctx.scan.site_id is not None
+    copy_location = fields in ("location", "both") and bool(ctx.scan.location_detail)
+    if not (copy_site or copy_location):
         return ActionOutcome(False, "no_scan_location")
+    if await _is_older(db, ctx, ctx.asset, "location_at"):
+        return _OLDER
+    if copy_site:
+        ctx.asset.site_id = ctx.scan.site_id
+    if copy_location:
+        ctx.asset.location_detail = ctx.scan.location_detail
+    ctx.asset.location_at = ctx.happened_at
     _touch(ctx.asset)
     return ActionOutcome(True)
 
@@ -230,21 +267,30 @@ async def _set_asset_location_from_initiative(db, ctx, params) -> ActionOutcome:
     parts = [p for p in (rack, ru) if p]
     if not parts:
         return ActionOutcome(False, "no_location_on_move_asset")
+    if await _is_older(db, ctx, ctx.asset, "location_at"):
+        return _OLDER
     ctx.asset.location_detail = " ".join(parts)
     site_attr = ("origin_site_id" if side == "source"
                  else "destination_site_id")
     site = getattr(ctx.initiative, site_attr)
     if site is not None:
         ctx.asset.site_id = site
+    ctx.asset.location_at = ctx.happened_at
     _touch(ctx.asset)
     return ActionOutcome(True)
 
 
 async def _set_initiative_asset_verified(db, ctx, params) -> ActionOutcome:
+    """Marking a side verified counts however late the scan arrives: the
+    check did happen. Clearing it is refused when the row's status is
+    newer. Neither dates the row: `status_at` is about its status."""
     if ctx.initiative_asset is None:
         return _no_move_row(ctx)
-    setattr(ctx.initiative_asset, f"{params['side']}_verified",
-            bool(params["value"]))
+    verified = bool(params["value"])
+    if not verified and await _is_older(db, ctx, ctx.initiative_asset,
+                                        "status_at"):
+        return _OLDER
+    setattr(ctx.initiative_asset, f"{params['side']}_verified", verified)
     _touch(ctx.initiative_asset)
     return ActionOutcome(True)
 
@@ -262,7 +308,9 @@ async def _touch_container_audit(db, ctx, params) -> ActionOutcome:
         return ActionOutcome(False, "no_container")
     if not _is_presence_read(ctx.scan):
         return ActionOutcome(False, "not_a_presence_read")
-    ctx.container.last_audit_at = ctx.scan.scanned_at
+    if await _is_older(db, ctx, ctx.container, "last_audit_at"):
+        return _OLDER
+    ctx.container.last_audit_at = ctx.happened_at
     ctx.container.audit_by = ctx.scan.operator_id
     _touch(ctx.container)
     return ActionOutcome(True)
@@ -271,7 +319,10 @@ async def _touch_container_audit(db, ctx, params) -> ActionOutcome:
 async def _clear_asset_location(db, ctx, params) -> ActionOutcome:
     if ctx.asset is None:
         return ActionOutcome(False, "no_asset")
+    if await _is_older(db, ctx, ctx.asset, "location_at"):
+        return _OLDER
     ctx.asset.location_detail = ""
+    ctx.asset.location_at = ctx.happened_at
     _touch(ctx.asset)
     return ActionOutcome(True)
 
@@ -279,7 +330,10 @@ async def _clear_asset_location(db, ctx, params) -> ActionOutcome:
 async def _clear_asset_site(db, ctx, params) -> ActionOutcome:
     if ctx.asset is None:
         return ActionOutcome(False, "no_asset")
+    if await _is_older(db, ctx, ctx.asset, "location_at"):
+        return _OLDER
     ctx.asset.site_id = None
+    ctx.asset.location_at = ctx.happened_at
     _touch(ctx.asset)
     return ActionOutcome(True)
 
@@ -291,7 +345,10 @@ async def _set_asset_location_from_container(db, ctx, params) -> ActionOutcome:
         return ActionOutcome(False, "no_asset")
     if ctx.container is None:
         return ActionOutcome(False, "not_in_container")
+    if await _is_older(db, ctx, ctx.asset, "location_at"):
+        return _OLDER
     ctx.asset.location_detail = ctx.container.name
+    ctx.asset.location_at = ctx.happened_at
     _touch(ctx.asset)
     return ActionOutcome(True)
 

@@ -845,10 +845,11 @@ async def test_soft_states_skip_without_raising(db):
     everyone = {"people": [], "groups": [], "watchers": True}
 
     # a context built outside the engine names no rule
-    assert await notify.apply(db, Context(scan=scan, asset=asset), everyone) == ActionOutcome(
-        False, "no_rule")
+    assert await notify.apply(db, Context(scan=scan, happened_at=scan.scanned_at, asset=asset),
+                              everyone) == ActionOutcome(False, "no_rule")
     # the matched thing is missing from the context
-    assert await notify.apply(db, Context(scan=scan, rule_id=uuid.uuid4(), rule_name="Rule A"),
+    assert await notify.apply(db, Context(scan=scan, happened_at=scan.scanned_at,
+                                          rule_id=uuid.uuid4(), rule_name="Rule A"),
                               everyone) == ActionOutcome(False, "no_asset")
     assert notify.NOTICES not in db.info
     await db.rollback()

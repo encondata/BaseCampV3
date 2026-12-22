@@ -385,6 +385,7 @@ async def run_import(
     ok_rows = [r for r in rows if r["status"] == "ok"]
     assets, rfid_map, literal_map, model_map, roster = await _lookups(
         db, initiative_id, ok_rows)
+    already_on_move = frozenset(roster)     # serials; `roster` gains this run's rows
     force = make_model_mode in ("force", "hybrid")
 
     client_names: dict[uuid.UUID, str] = {}
@@ -582,6 +583,10 @@ async def run_import(
             assoc = roster[serial]
             if write and isinstance(assoc, InitiativeAsset):
                 _apply_row(assoc, r, now)
+                if serial in already_on_move:
+                    # the reset counts from now: a scan taken before it but
+                    # sent late doesn't undo it (status_rules/recency.py)
+                    assoc.status_at = now
                 touched.append(assoc)
             updated += 1
             status, message = "updated", "Asset updated in move"
