@@ -303,8 +303,8 @@ finish.
 
 Two slots that share one database (Blue/Green): update them one right after
 the other. Until the second one has the new version, its old version runs
-against the migrated database, and an action a new rule of the database
-forbids fails there.
+against the migrated database, and what that no longer allows (a crate on
+two trucks, for example) fails there.
 
 Roll back: its images are still on the host. Warning: the restore
 discards everything written after the dump, and files in object storage (SeaweedFS) are not
