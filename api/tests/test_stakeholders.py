@@ -1342,6 +1342,19 @@ async def test_client_admin_can_remove_a_viewer(client, db, seeded_user):
     assert await _active_roles(db, viewer_id) == []
 
 
+async def test_client_owner_can_remove_an_admin(client, db, seeded_user):
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    admin_id = await _contact(db, "client_admin", client_id=org["id"])
+    owner = await _anchored_login(db, client, "client_owner",
+                                  "rm-owner@test.example.com", client_id=org["id"])
+
+    resp = await client.delete(f"/clients/{org['id']}/contacts/{admin_id}",
+                               headers=owner)
+    assert resp.status_code == 204, resp.text
+    assert await _active_roles(db, admin_id) == []
+
+
 async def test_contact_can_remove_themselves(client, db, seeded_user):
     """Nobody ranks below themselves, so leaving is its own case."""
     staff = await _headers(client)

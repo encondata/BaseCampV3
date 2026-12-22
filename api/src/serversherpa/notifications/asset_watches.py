@@ -136,7 +136,7 @@ async def snapshot(db: AsyncSession, asset_ids: Sequence[uuid.UUID]) -> dict[uui
             "initiative_id": str(row.initiative_id), "status": row.status,
             "updated_at": _iso(row.updated_at)}
 
-    # asset id -> container id (an asset is in one container at most)
+    # asset id -> container id (an asset is in one container at most, a container on one truck)
     containers = dict((await db.execute(
         select(ContainerAsset.asset_id, ContainerAsset.container_id)
         .join(Container, Container.id == ContainerAsset.container_id)
@@ -149,7 +149,7 @@ async def snapshot(db: AsyncSession, asset_ids: Sequence[uuid.UUID]) -> dict[uui
                 .where(TruckContainer.container_id.in_(list(set(containers.values()))),
                        Truck.archived_at.is_(None))
                 .order_by(TruckContainer.added_at.desc(), Truck.id)):
-            trucks.setdefault(container_id, truck_id)          # the first row is the latest
+            trucks.setdefault(container_id, truck_id)          # one row a container (0139)
         for asset_id, container_id in containers.items():
             out[asset_id]["container_id"] = str(container_id)
             out[asset_id]["truck_id"] = _str(trucks.get(container_id))

@@ -37,8 +37,10 @@ class DbLogHandler(logging.Handler):
     # ── producer side (any thread) ─────────────────────────────
     def emit(self, record: logging.LogRecord) -> None:
         """Queue a record at or above the configured level. A lower one is
-        dropped before it is formatted, so a burst of DEBUG noise cannot
-        push real errors out of the bounded queue. The level is the one the
+        dropped before it is formatted, so while the level is above DEBUG a
+        burst of DEBUG noise cannot push real errors out of the bounded
+        queue. At DEBUG it can: everything is queued, and a full queue drops
+        its oldest record, whatever that is. The level is the one the
         flusher thread last read (emit never reads the database): it is INFO
         until the first read, about a second after start, so DEBUG records
         from that second are lost when the level is DEBUG."""

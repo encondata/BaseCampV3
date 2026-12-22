@@ -15,10 +15,10 @@ import pytest
 from sqlalchemy import select
 
 from serversherpa.db.models import AuditLog
-from serversherpa.plans import templates
+from serversherpa.plans import service, templates
 from serversherpa.plans.models import PlanTemplate
 from serversherpa.plans.service import load_state
-from tests.test_plans_api import _admin, _create, _initiative, _plan_row
+from tests.test_plans_api import _admin, _create, _initiative, _plan_row, dt
 from tests.test_plans_links import _assign, _resources
 from tests.test_plans_ops import _add, _get, _ok, _update
 from tests.test_sites_api import login
@@ -74,7 +74,9 @@ async def _list(client, hdrs) -> list[dict]:
 # ── save → create from it ───────────────────────────────────────────
 
 
-async def test_create_from_a_template_shifts_the_dates(client, db):
+async def test_create_from_a_template_shifts_the_dates(client, db, monkeypatch):
+    # the new plan has no status date, so what is late goes by the clock: stop it before the start
+    monkeypatch.setattr(service, "plan_now", lambda zone: dt("2026-11-01 12:00"))
     hdrs, _move, plan, _ids = await _source(client, db)
     source = _tasks(await _get(client, hdrs, plan))
     saved = await _save(client, hdrs, plan)

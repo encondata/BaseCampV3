@@ -3,6 +3,7 @@
 import logging
 import time
 
+import pytest
 from sqlalchemy import create_engine, select, text
 
 from serversherpa.config import get_settings
@@ -29,6 +30,23 @@ def _count(process):
             {"p": process}).scalar()
     engine.dispose()
     return n
+
+
+@pytest.fixture
+def logger_levels():
+    """Puts back every logger level a test changes. For each test that calls install(), which
+    sets the root to DEBUG and holds noisy libraries at WARNING for the whole process."""
+    def levels() -> dict[str | None, int]:
+        known = logging.Logger.manager.loggerDict.items()
+        return {None: logging.getLogger().level,               # None is the root
+                **{name: logger.level for name, logger in list(known)
+                   if isinstance(logger, logging.Logger)}}
+
+    before = levels()
+    yield
+    for name, level in levels().items():
+        if level != before.get(name, logging.NOTSET):          # absent: it was made since
+            logging.getLogger(name).setLevel(before.get(name, logging.NOTSET))
 
 
 async def test_records_land_in_batches(db):
@@ -111,7 +129,7 @@ async def test_bounded_queue_drops_oldest(db):
     assert msgs[-1] == "msg 19"             # newest kept, oldest dropped
 
 
-async def test_close_detaches_from_root_and_registry(db):
+async def test_close_detaches_from_root_and_registry(db, logger_levels):
     import logging as _logging
 
     from serversherpa.system import db_logging
@@ -122,7 +140,7 @@ async def test_close_detaches_from_root_and_registry(db):
     assert "t-close-detach" not in db_logging._installed
 
 
-async def test_reinstall_after_close_returns_live_handler(db):
+async def test_reinstall_after_close_returns_live_handler(db, logger_levels):
     from serversherpa.system import db_logging
     first = db_logging.install("t-reinstall")
     first.close()
@@ -206,15 +224,12 @@ async def test_raised_level_filters_records_already_queued(db):
     assert _count("t-raised") == 0
 
 
-async def test_install_quiets_the_storage_client(db):
+async def test_install_quiets_the_storage_client(db, logger_levels):
     quieted = ("botocore", "boto3", "s3transfer", "urllib3")
-    names = (None, "httpx", "httpcore", *quieted)     # None is the root
-    saved = {name: logging.getLogger(name).level for name in names}
-    handler = None
+    for name in quieted:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    handler = db_logging.install("t-quiet")
     try:
-        for name in quieted:
-            logging.getLogger(name).setLevel(logging.NOTSET)
-        handler = db_logging.install("t-quiet")
         for name in quieted:
             assert logging.getLogger(name).level == logging.WARNING
         # the loggers that wrote the noise stay quiet under a DEBUG root
@@ -224,7 +239,4 @@ async def test_install_quiets_the_storage_client(db):
             assert not logging.getLogger(child).isEnabledFor(logging.INFO)
             assert logging.getLogger(child).isEnabledFor(logging.WARNING)
     finally:
-        if handler is not None:
-            handler.close()
-        for name, level in saved.items():
-            logging.getLogger(name).setLevel(level)
+        handler.close()

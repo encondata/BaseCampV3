@@ -2,7 +2,7 @@
 container is on: the helper, and the three responses that carry it."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import event, select
 
@@ -49,12 +49,11 @@ async def _box(db, asset, name="Crate 1", **kw):
     return c
 
 
-async def _truck(db, container, name="Truck 1", minutes=0, **kw):
+async def _truck(db, container, name="Truck 1", **kw):
     t = Truck(name=name, **kw)
     db.add(t)
     await db.flush()
-    db.add(TruckContainer(truck_id=t.id, container_id=container.id,
-                          added_at=T0 + timedelta(minutes=minutes)))
+    db.add(TruckContainer(truck_id=t.id, container_id=container.id))
     await db.flush()
     return t
 

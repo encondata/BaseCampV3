@@ -76,7 +76,7 @@ async def asset_placements(
             tq = tq.where(tcond)
         latest: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
         for cid, tid, tname in (await db.execute(tq)).all():
-            latest.setdefault(cid, (tid, tname))      # first row = latest
+            latest.setdefault(cid, (tid, tname))      # one row a crate (0139)
         for asset_id, p in out.items():
             hit = latest.get(p.container_id)
             if hit is not None:
