@@ -23,9 +23,10 @@ everything they had done. The job sits 'running' with nobody beating for it
 (`_beating`), and within minutes any worker's `recover_stale` puts it back in
 the queue, to run again from the first row. That second run writes the rows
 the first one saved once more: same serials (`_settle_serials`), and each
-status back to `loaded_in_system`. A job found only hours later is failed
-instead, because by then its assets have moved on, and so is one that has
-stopped more than `MAX_REQUEUES` times."""
+status back to `loaded_in_system`. A job found, or claimed again, only hours
+later is failed instead, because by then its assets have moved on, and so is
+one that has stopped more than `MAX_REQUEUES` times. One somebody asked to
+cancel is canceled."""
 
 import asyncio
 import contextlib
@@ -46,13 +47,16 @@ from serversherpa.imports import crate_estimate, move_setup
 from serversherpa.imports.job_options import GENERATED_SERIALS
 from serversherpa.imports.jobs import (
     BEAT_SECONDS,
+    INTERRUPTED,
     RECOVER_SECONDS,
     beat,
+    cancel,
     claim_next,
     fail,
     finish,
     recover_stale,
     sweep_stale,
+    waited_too_long,
 )
 from serversherpa.imports.move_assets import assign_generated_serials, parse_row, run_import
 from serversherpa.imports.notices import JobDone, count_left_out, notify_job_done, writes_data
@@ -159,9 +163,12 @@ async def _settle_serials(db: AsyncSession, job: ImportJob, rows: list[dict], *,
 async def process_job(db: AsyncSession, job: ImportJob) -> None:
     """Run one claimed (status='running') job to a terminal status."""
     if job.cancel_requested:
-        finish(job, "cancelled")
-        if job.kind == ASSET_BULK_UPDATE:
-            job.payload = None
+        cancel(job)
+        await db.commit()
+        return
+    if waited_too_long(job):
+        logger.warning("interrupted job %s was failed, not restarted", job.id)
+        fail(job, job.kind, INTERRUPTED)
         await db.commit()
         return
     if job.kind == ASSET_BULK_UPDATE:
@@ -353,9 +360,6 @@ async def _recover(maker, state: dict) -> None:
     try:
         async with maker() as db:
             recovered = await recover_stale(db)
-            given_up = (await db.execute(
-                select(ImportJob.id, ImportJob.kind, ImportJob.phase, ImportJob.created_by)
-                .where(ImportJob.id.in_(recovered.failed)))).all() if recovered.failed else []
         state["failed"] = False
     except Exception:
         if not state["failed"]:
@@ -365,9 +369,11 @@ async def _recover(maker, state: dict) -> None:
         return
     if recovered.requeued:
         logger.info("re-queued interrupted job(s) %s", ", ".join(map(str, recovered.requeued)))
-    for job_id, kind, phase, created_by in given_up:
-        logger.warning("interrupted job %s was failed, not restarted", job_id)
-        await _tell_the_owner(maker, job_id, kind, phase, created_by)
+    if recovered.cancelled:
+        logger.info("canceled interrupted job(s) %s", ", ".join(map(str, recovered.cancelled)))
+    for job in recovered.failed:
+        logger.warning("interrupted job %s was failed, not restarted", job.id)
+        await _tell_the_owner(maker, job.id, job.kind, job.phase, job.created_by)
 
 
 async def _sweep(maker) -> None:
@@ -398,6 +404,7 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     pause_state = {"paused": False}
     check_state = {}
     recover_state = {"failed": False}
+    claim_state = {"failed": False}
     heartbeat = start_heartbeat("import-worker", "worker",
                                 meta_fn=lambda: dict(pause_state))
 
@@ -424,7 +431,16 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if time.monotonic() - last_sweep >= SWEEP_SECONDS:
                 await _sweep(maker)
                 last_sweep = time.monotonic()      # even after a failure: retry next hour
-            worked = await run_once(maker)
+            # a database outage must not end the process. A job it hit partway
+            # still says "running": the sweep above finds it later
+            try:
+                worked = await run_once(maker)
+                claim_state["failed"] = False
+            except Exception:
+                if not claim_state["failed"]:
+                    logger.warning("could not poll the import queue; retrying", exc_info=True)
+                claim_state["failed"] = True
+                worked = False
             if not worked:
                 await asyncio.sleep(poll_seconds)
     finally:

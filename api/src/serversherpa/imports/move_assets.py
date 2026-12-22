@@ -402,7 +402,6 @@ async def run_import(
     conflicts = moved = skipped = 0
     created_models: list[str] = []
     cancelled = False
-    now = datetime.now(UTC)
     # Per-run cache for matches found through the RESOLVED display name
     # (see below) — never written into `model_map`, which is the
     # ambiguity-guarded normalized map `_lookups` built. `mm_key` here may
@@ -426,6 +425,8 @@ async def run_import(
 
         serial = r["serial_number"]
         notes = list(r["notes"])
+        # this row's own time, not the run's: a scan may land in between
+        now = datetime.now(UTC)
 
         # RFID skip-and-flag: a tag held by a DIFFERENT asset (DB or an
         # earlier row of this file) is not written; the row still imports.

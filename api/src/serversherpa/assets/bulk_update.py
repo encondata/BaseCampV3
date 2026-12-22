@@ -609,7 +609,6 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
         job.finished_at = datetime.now(UTC)
         return
 
-    now = datetime.now(UTC)
     counts = {"updated": 0, "skipped": 0, "unchanged": 0}
     applied: list[dict] = []
     model_changed: set[uuid.UUID] = set()
@@ -624,7 +623,8 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
                 before = snapshot(asset, list(changes))
                 for attr, value in changes.items():
                     setattr(asset, attr, uuid.UUID(value) if attr in UUID_ATTRS else value)
-                asset.updated_at = now
+                # this row's own time, not the run's: a scan may land in between
+                now = asset.updated_at = datetime.now(UTC)
                 if changes.keys() & LOCATION_FIELDS:
                     asset.location_at = now
                 audit(db, actor_id=actor, entity_type="asset", entity_id=str(asset.id),

@@ -208,7 +208,7 @@ async def test_given_up_move_setup_draft_stays_editable(client, db, admin_hdrs):
                              options={"requeues": 3}))
     await db.commit()
 
-    assert (await recover_stale(db)).failed == [job.id]
+    assert [j.id for j in (await recover_stale(db)).failed] == [job.id]
     failed = await reload(draft["id"])
     assert (failed.status, failed.error) == ("failed", "worker_error")
     # one transaction: nothing was saved, and the draft says so

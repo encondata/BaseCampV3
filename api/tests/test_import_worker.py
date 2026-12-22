@@ -146,6 +146,10 @@ def _ago(**kw) -> datetime:
     return datetime.now(UTC) - timedelta(**kw)
 
 
+def _ids(given_up) -> list[uuid.UUID]:
+    return [job.id for job in given_up]
+
+
 async def _run_and_kill_after_first_batch(monkeypatch) -> None:
     """Run the queued job and stop the worker the way a restart does, right
     after the first batch is committed: nothing marks the job as ended."""
@@ -211,7 +215,7 @@ async def test_job_stuck_for_hours_is_failed_not_rerun(db):
 
     recovered = await jobs.recover_stale(db)
 
-    assert (recovered.requeued, recovered.failed) == ([], [job_id])
+    assert (recovered.requeued, _ids(recovered.failed)) == ([], [job_id])
     job = await _fresh(job_id)
     assert (job.status, job.error) == ("failed", "interrupted")
     assert job.finished_at is not None
@@ -232,12 +236,15 @@ async def test_job_that_keeps_stopping_is_failed_after_three_requeues(db, kind):
                     created_by=me.id, options={"approve_all": True}, payload=[{"row": 2}])
     db.add(job)
     await db.commit()
+    first_start = None
     for n in (1, 2, 3):
         assert await _claim() == job.id
+        first_start = first_start or (await _fresh(job.id)).started_at.isoformat()
         await _set(job.id, progress_at=_ago(minutes=11))
         await worker._recover(get_sessionmaker(), {"failed": False})
         row = await _fresh(job.id)
-        assert (row.status, row.options) == ("queued", {"approve_all": True, "requeues": n})
+        assert (row.status, row.options) == ("queued", {
+            "approve_all": True, "requeues": n, "first_started_at": first_start})
     assert await db.scalar(select(func.count()).select_from(Notification)) == 0
 
     assert await _claim() == job.id
@@ -259,7 +266,7 @@ async def test_recover_stale_measures_from_the_given_time(db):
     await _set(job_id, progress_at=datetime.now(UTC))
     later = datetime.now(UTC) + timedelta(hours=jobs.GIVE_UP_HOURS, minutes=1)
     assert (await jobs.recover_stale(db)).requeued == []
-    assert (await jobs.recover_stale(db, now=later)).failed == [job_id]
+    assert _ids((await jobs.recover_stale(db, now=later)).failed) == [job_id]
 
 
 async def test_a_given_up_bulk_update_drops_its_payload(db):
@@ -268,7 +275,7 @@ async def test_a_given_up_bulk_update_drops_its_payload(db):
                     progress_at=_ago(hours=3))
     db.add(job)
     await db.commit()
-    assert (await jobs.recover_stale(db)).failed == [job.id]
+    assert _ids((await jobs.recover_stale(db)).failed) == [job.id]
     row = await _fresh(job.id)
     assert (row.status, row.error, row.payload) == ("failed", "interrupted", None)
 
@@ -292,6 +299,100 @@ async def test_given_up_job_tells_its_owner(db):
     # the next sweep has nothing to give up on, so nobody is told twice
     await worker._recover(get_sessionmaker(), {"failed": False})
     assert await db.scalar(select(func.count()).select_from(Notification)) == 1
+
+
+async def test_a_job_that_waited_too_long_after_a_stop_is_failed_when_claimed(db):
+    """Put back in the queue in time, but then no worker ran for hours: the first run's rows
+    have moved on by now, as they would for a job that was silent that long."""
+    me = Person(first_name="Ada", last_name="Owner")
+    db.add(me)
+    await db.commit()
+    job_id, ini_id = await _job(db, phase="commit")
+    assert await run_once(get_sessionmaker()) is True
+    async with get_sessionmaker()() as s:
+        await s.execute(update(InitiativeAsset).where(InitiativeAsset.initiative_id == ini_id)
+                        .values(status="racked"))
+        await s.commit()
+    # its worker stopped at the end, before the job could say it was done
+    await _set(job_id, status="running", finished_at=None, created_by=me.id,
+               started_at=_ago(hours=2, minutes=1), progress_at=_ago(minutes=11))
+    assert (await jobs.recover_stale(db)).requeued == [job_id]
+
+    assert await run_once(get_sessionmaker()) is True
+
+    job = await _fresh(job_id)
+    assert (job.status, job.error) == ("failed", "interrupted")
+    assert job.finished_at is not None
+    async with get_sessionmaker()() as s:
+        assert set(await s.scalars(select(InitiativeAsset.status).where(
+            InitiativeAsset.initiative_id == ini_id))) == {"racked"}
+        assert [(n.person_id, n.kind) for n in await s.scalars(select(Notification))] == [
+            (me.id, "bulk_action_failed")]
+
+
+async def test_a_job_runs_again_when_it_first_started_a_short_while_ago(db):
+    job_id, _ = await _job(db, phase="commit", status="running")
+    await _set(job_id, started_at=_ago(hours=1, minutes=55), progress_at=_ago(minutes=11))
+    assert (await jobs.recover_stale(db)).requeued == [job_id]
+    assert await run_once(get_sessionmaker()) is True
+    assert (await _fresh(job_id)).status == "completed"
+
+
+async def test_a_first_run_may_have_waited_in_the_queue_for_any_time(db):
+    """Nothing of it was written yet, so there is nothing to undo."""
+    job_id, _ = await _job(db, phase="commit")
+    await _set(job_id, created_at=_ago(hours=5))
+    assert await run_once(get_sessionmaker()) is True
+    assert (await _fresh(job_id)).status == "completed"
+
+
+@pytest.mark.parametrize("silent", [{"minutes": 11}, {"hours": 3}])
+@pytest.mark.parametrize("kind", ["move_assets", "asset_bulk_update"])
+async def test_a_dead_job_somebody_canceled_ends_canceled(db, kind, silent):
+    """Its worker stopped before it saw the cancel. That is no failure, so nobody is told."""
+    me = Person(first_name="Ada", last_name="Owner")
+    db.add(me)
+    await db.flush()
+    job = ImportJob(kind=kind, filename="a.csv", phase="commit", status="running",
+                    created_by=me.id, payload=[{"row": 2, "cells": {}}], cancel_requested=True,
+                    started_at=_ago(hours=4), progress_at=_ago(**silent))
+    db.add(job)
+    await db.commit()
+
+    await worker._recover(get_sessionmaker(), {"failed": False})
+
+    row = await _fresh(job.id)
+    assert (row.status, row.error) == ("cancelled", None)
+    assert row.finished_at is not None
+    assert row.payload == (None if kind == "asset_bulk_update" else [{"row": 2, "cells": {}}])
+    assert await db.scalar(select(func.count()).select_from(Notification)) == 0
+    assert await _claim() is None
+
+
+async def test_the_owner_is_told_even_when_the_database_goes_right_after(db, monkeypatch):
+    """The sweep has committed; its session is good for nothing more."""
+    me = Person(first_name="Ada", last_name="Owner")
+    db.add(me)
+    await db.commit()
+    job_id, _ = await _job(db, phase="commit", status="running")
+    await _set(job_id, created_by=me.id, progress_at=_ago(hours=3))
+    real = jobs.recover_stale
+
+    async def then_gone(session, **kw):
+        recovered = await real(session, **kw)
+
+        async def gone(*args, **kwargs):
+            raise RuntimeError("connection lost")
+        session.execute = session.scalars = session.scalar = gone
+        return recovered
+
+    monkeypatch.setattr(worker, "recover_stale", then_gone)
+    state = {"failed": False}
+    await worker._recover(get_sessionmaker(), state)
+
+    assert (await _fresh(job_id)).status == "failed" and state == {"failed": False}
+    [notice] = await db.scalars(select(Notification))
+    assert (notice.person_id, notice.kind) == (me.id, "bulk_action_failed")
 
 
 async def test_beating_job_is_not_requeued(db):
@@ -435,6 +536,35 @@ async def test_run_forever_survives_a_failing_recovery(db, monkeypatch, caplog):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
     assert len([r for r in caplog.records if "interrupted" in r.getMessage()]) == 1
+
+
+async def test_run_forever_survives_a_database_outage(db, monkeypatch, caplog):
+    """Claiming fails for a while: one line per outage, and the loop is still there when the
+    database is."""
+    monkeypatch.setattr("serversherpa.system.db_logging.install", lambda name: None)
+    calls = {"n": 0}
+    real = worker.claim_next
+
+    async def flaky(session):
+        calls["n"] += 1
+        if calls["n"] <= 3:
+            raise OSError("connection refused")
+        return await real(session)
+
+    monkeypatch.setattr(worker, "claim_next", flaky)
+    job_id, _ = await _job(db)
+    with caplog.at_level(logging.WARNING, logger="serversherpa.imports.worker"):
+        task = asyncio.create_task(worker.run_forever(poll_seconds=0.02))
+        try:
+            async def done() -> bool:
+                assert not task.done(), "the worker stopped"
+                return (await _fresh(job_id)).status == "completed"
+
+            assert await _until(done)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert len([r for r in caplog.records if "import queue" in r.getMessage()]) == 1
 
 
 async def test_nothing_is_recovered_while_paused(db, monkeypatch):

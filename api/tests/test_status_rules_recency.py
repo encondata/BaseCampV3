@@ -12,9 +12,10 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
+from serversherpa.assets import bulk_update
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
-    Asset, Container, ContainerAsset, Initiative, InitiativeAsset, ProcessedScan,
+    Asset, Container, ContainerAsset, ImportJob, Initiative, InitiativeAsset, ProcessedScan,
     RawScan, Site, StatusRuleExecution,
 )
 from serversherpa.imports.move_assets import run_import
@@ -539,6 +540,63 @@ async def test_reuploaded_list_dates_the_rows_it_resets(db):
     late = await _process(db, "sn-1", "racked", _at(15), received=datetime.now(UTC), move=move)
     assert late[0] == ("set_initiative_asset_status", False, OLDER)
     assert (await _now_says(rows["sn-1"])).status == "loaded_in_system"
+
+
+async def _scan_during_a_run(value, *, site=None, location="") -> datetime:
+    """A scan taken, received and processed right now, in sessions of its own, while an import
+    is between two of its lines. Returns when it was taken."""
+    async with get_sessionmaker()() as s:
+        taken = datetime.now(UTC)
+        raw_id = await _scan(s, value, "racked", taken, site=site, location=location)
+    assert await worker.process_raw_scan(get_sessionmaker(), raw_id) == "matched"
+    assert {(applied, reason) for _action, applied, reason in await _outcomes(
+        ProcessedScan.raw_scan_id == raw_id)} == {(True, None)}
+    return taken
+
+
+async def test_a_reuploaded_list_dates_each_row_when_it_comes_to_it(db):
+    """A scan of the second line's asset lands after the import started. The line is written
+    after it, so it is dated after it: the start of the run would be before the scan."""
+    move, _asset, row = await _on_move(db, serial="sn-2")
+    row.status = "in_transit"
+    db.add(_sets_both("racked"))
+    await db.commit()
+    scans = []
+
+    async def progress(processed, *_counts):
+        if processed == 1:
+            scans.append(await _scan_during_a_run("sn-2"))
+
+    await run_import(db, initiative_id=move.id, added_by=None, write=True,
+                     rows=[_row(2, serial_number="sn-1"), _row(3, serial_number="sn-2")],
+                     progress=progress, progress_every=1)
+
+    row = await _now_says(row)
+    assert row.status == "loaded_in_system"
+    assert scans[0] <= row.status_at <= datetime.now(UTC)
+
+
+async def test_a_bulk_update_dates_each_location_when_it_comes_to_it(db, monkeypatch):
+    monkeypatch.setattr(bulk_update, "PROGRESS_EVERY", 1)
+    me = await mk_person(db)
+    first, second = (Asset(legacy_id=100 + i, serial_number=f"SN-{i}", status="active")
+                     for i in range(2))
+    db.add_all([first, second, _rule("Place", status="racked", actions=(
+        ("set_asset_location_from_scan", {"fields": "location"}),))])
+    await db.commit()
+    job_id = await mk_job(db, me, "asset_id,location\n100,R7\n101,R8\n",
+                          options={"approve_all": True}, status="running")
+    scans = []
+
+    async def progress(processed):
+        if processed == 1:
+            scans.append(await _scan_during_a_run("SN-1", location="Dock"))
+
+    await bulk_update.apply_job(db, await db.get(ImportJob, job_id), progress=progress)
+
+    second = await _now_says(second)
+    assert second.location_detail == "R8"
+    assert scans[0] <= second.location_at <= datetime.now(UTC)
 
 
 async def test_placement_check_dates_nothing_so_a_late_scan_still_counts(db):
