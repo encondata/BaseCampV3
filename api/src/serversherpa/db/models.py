@@ -2130,10 +2130,11 @@ class GeneratedLabel(Base):
     """One row per (entity, initiative, label_type, dpi_key) — regenerating
     replaces the row (upsert); each DPI keeps its own (0103). `values`
     holds the values the label was printed from. A label whose server, crate
-    or move has changed since is out of date: labels/generate/staleness.py
-    works that out from `values` when labels are read, so the API can answer
-    stale for a row whose `stale` column is false. Nothing sets the column to
-    true today; one that is still counts, and generating again clears it."""
+    or move has changed since, or whose template has a newer version, is out
+    of date: labels/generate/staleness.py works that out from `values` and
+    `template_version` when labels are read, so the API can answer stale for
+    a row whose `stale` column is false. Nothing sets the column to true
+    today; one that is still counts, and generating again clears it."""
     __tablename__ = "generated_labels"
 
     id: Mapped[uuid.UUID] = mapped_column(

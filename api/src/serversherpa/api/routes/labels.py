@@ -1905,8 +1905,9 @@ async def preview_generation(
     # The container label types label containers, not assets, so the preview
     # carries both counts and the portal shows whichever the picked types
     # describe. Counted exactly as the runner's roster is built
-    # (`_load_container_roster`) — initiative match AND not archived — so the
-    # number the operator sees is the number of labels the run produces.
+    # (`_load_containers` in labels/generate/roster.py) — initiative match AND
+    # not archived — so the number the operator sees is the number of labels
+    # the run produces.
     container_count = await db.scalar(
         select(func.count()).select_from(Container)
         .where(Container.initiative_id == ini.id,
@@ -1981,7 +1982,8 @@ async def list_generated_labels(
     actor: AuthContext = require_permission("labels", "view"),
 ) -> list[GeneratedLabelOut]:
     """Generated labels, newest first. `stale` marks one that no longer
-    matches its server or crate (labels/generate/staleness.py)."""
+    matches its server or crate, or is from an earlier version of its
+    template (labels/generate/staleness.py)."""
     q = (select(GeneratedLabel, Asset.legacy_id, Asset.serial_number, Asset.name,
                 LabelTemplate.name, LabelTemplate.version)
          .outerjoin(Asset, Asset.id == GeneratedLabel.entity_id)
@@ -2045,8 +2047,9 @@ async def generated_label_bundle(
 ) -> GeneratedLabelBundleOut:
     """The bundle query shared by the portal route and the kiosk's
     `GET /kiosk/labels/bundle`: every label of one type on one initiative.
-    `stale` marks a label that no longer matches its server or crate
-    (labels/generate/staleness.py); it still has its code and still prints."""
+    `stale` marks a label that no longer matches its server or crate, or is
+    from an earlier version of its template (labels/generate/staleness.py);
+    it still has its code and still prints."""
     # The entity filter is the whole point of the mapping: a container type
     # must never serve asset labels (or the reverse), whatever rows happen
     # to share the initiative. Display names are deliberately NOT joined —

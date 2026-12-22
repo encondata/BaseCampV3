@@ -10,24 +10,40 @@ falls through to the next one, as the kiosk's pick does (labels/pick.py)."""
 
 import dataclasses
 import uuid
+from collections.abc import Collection
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from serversherpa.db.models import LabelTemplate, LabelTemplateSite, Site
+from serversherpa.db.models import LabelTemplate, LabelTemplateSite, LabelVocab, Site
 from serversherpa.db.ordering import natural_key
 
 # the row whose site links a template uses: a DPI child's are its parent's
 _LINK_OWNER = func.coalesce(LabelTemplate.parent_id, LabelTemplate.id)
+# an active row that prints: a builder child or an older single row, never a
+# builder parent
+_PRINTS = (LabelTemplate.is_active.is_(True),
+           (LabelTemplate.parent_id.is_not(None)) | (LabelTemplate.schema_version < 2))
 
 
 def _printing_at(label_type: str, dpi_key: str):
-    """Active templates of `label_type` that print at `dpi_key`: builder
-    children and older single rows, never a builder parent."""
+    """Active templates of `label_type` that print at `dpi_key`."""
     return select(LabelTemplate).where(
-        LabelTemplate.label_type == label_type, LabelTemplate.is_active.is_(True),
-        LabelTemplate.dpi_key == dpi_key,
-        (LabelTemplate.parent_id.is_not(None)) | (LabelTemplate.schema_version < 2))
+        LabelTemplate.label_type == label_type, LabelTemplate.dpi_key == dpi_key, *_PRINTS)
+
+
+async def usable_template_ids(
+    db: AsyncSession, template_ids: Collection[uuid.UUID],
+) -> set[uuid.UUID]:
+    """The `template_ids` a run could still generate labels from, picked for
+    it or by itself: active, and of a label type and DPI that are active in
+    the vocabulary (`enqueue_run` refuses any other). A template linked to
+    other sites only is one: an operator can pick it."""
+    active = select(LabelVocab.key).where(LabelVocab.is_active.is_(True))
+    return set(await db.scalars(select(LabelTemplate.id).where(
+        LabelTemplate.id.in_(template_ids), *_PRINTS,
+        LabelTemplate.label_type.in_(active.where(LabelVocab.kind == "type")),
+        LabelTemplate.dpi_key.in_(active.where(LabelVocab.kind == "dpi")))))
 
 
 async def select_template(

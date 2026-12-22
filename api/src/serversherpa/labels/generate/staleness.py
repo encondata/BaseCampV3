@@ -1,15 +1,17 @@
-"""Whether a generated label still matches its server.
+"""Whether a generated label still matches its server and its template.
 
-A label is out of date when a value it was printed from is different now: a
-new rack, another RU, a new name, a moved date. That is worked out when
-labels are read, from the values stored on the label
-(`generated_labels.values`) and fresh ones built the way the runner builds
-them (labels/generate/roster.py). Nothing that edits a server, a crate or a
-move has to mark anything, and an edit that is undone makes the label right
-again.
+A label is out of date when it was printed from an earlier version of its
+template, or when a value it was printed from is different now: a new rack,
+another RU, a new name, a moved date. That is worked out when labels are
+read, from the version and the values stored on the label
+(`generated_labels.values`) and fresh values built the way the runner
+builds them (labels/generate/roster.py). Nothing that edits a server, a
+crate, a move or a template has to mark anything, and an edit to a server
+that is undone makes the label right again.
 
-A label printed from an older version of its template is the version
-check's business (the runner's skip and the preview), not this module's."""
+Values are compared only when the template's version is the label's own:
+then the design, the tokens and the generation rules are the same too, and
+a difference comes from the server, the crate or the move."""
 
 import json
 import uuid
@@ -19,8 +21,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import GeneratedLabel, Initiative, LabelTemplate
-from serversherpa.labels.fields import FT_PREFIX
+from serversherpa.labels.fields import FT_PREFIX, design_field_keys
 from serversherpa.labels.generate.roster import MoveInputs, load_move, load_roster, row_values
+from serversherpa.labels.generate.select import usable_template_ids
 from serversherpa.labels.kiosk_templates import design_schema
 from serversherpa.labels.tokens import TOKEN_RE
 
@@ -44,47 +47,45 @@ def values_differ(stored: dict[str, str], fresh: dict[str, str]) -> bool:
     return False
 
 
-def printed_from(template: LabelTemplate, version: int) -> Callable[[str], bool]:
-    """Tells which values stored on a label that `template` printed at
-    `version` the label was really printed from.
+def printed_from(template: LabelTemplate) -> Callable[[dict[str, str]], dict[str, str]]:
+    """Picks what `template` prints out of a label's values: the fields a
+    builder design places, or the tokens an older template has (its label
+    stores the whole placeholder catalog).
 
-    A builder label stores only the fields its design places: all of them.
-    An older template's label stores the whole placeholder catalog, so what
-    counts is the tokens the template has, plus the whole location when it
-    prints a part of one (generation_rules split it): a part the new rack
-    does not have is unset, and only the whole shows the change.
-
-    Once an older template has a newer version, the label does not say which
-    tokens it had or which rules it printed under: every stored value counts
-    except the ones the rules set, which can differ with no change to the
-    server."""
+    Two kinds of value are left unset when a row has none, and print blank:
+    a From-To column, and a part of the location (an older template's
+    generation rules split it into named parts). They come out as ""."""
     if design_schema(template) >= 2:
-        return lambda key: True
-    rules = template.generation_rules or {}
-    parts = {f"{side}_raw": set(rules.get(side, {}).values())
-             for side in ("source", "destination")}
-    if version != template.version:
-        by_rule = set(rules.get("length_limits", {})).union(*parts.values())
-        return lambda key: key not in by_rule
-    text = template.code if template.kind == "code" else json.dumps(template.design)
-    tokens = set(TOKEN_RE.findall(text or ""))
-    tokens |= {whole for whole, names in parts.items() if names & tokens}
-    return tokens.__contains__
+        keys = design_field_keys(template.design)
+        blank = {key for key in keys if key.startswith(FT_PREFIX)}
+    else:
+        text = template.code if template.kind == "code" else json.dumps(template.design)
+        keys = set(TOKEN_RE.findall(text or ""))
+        rules = template.generation_rules or {}
+        blank = keys & {name for side in ("source", "destination")
+                        for name in rules.get(side, {}).values()}
+    return lambda values: {key: values.get(key, "") for key in keys
+                           if key in values or key in blank}
 
 
 def is_out_of_date(stored: dict[str, str], fresh: dict[str, str],
-                   printed: Callable[[str], bool]) -> bool:
-    """`values_differ` over the values the label was printed from
-    (`printed`, from `printed_from`)."""
-    return values_differ({k: v for k, v in stored.items() if printed(k)}, fresh)
+                   printed: Callable[[dict[str, str]], dict[str, str]]) -> bool:
+    """`values_differ` over what the label prints (`printed`, from
+    `printed_from`), for a label from its template's current version."""
+    return values_differ(printed(stored), printed(fresh))
 
 
 async def out_of_date_ids(db: AsyncSession, labels: Sequence[GeneratedLabel]) -> set[uuid.UUID]:
-    """The ids of the `labels` whose server, crate or move has changed since
-    they were generated. One roster query per move and entity kind, for the
-    entities asked about only. A label with no move, or whose server or
-    crate is no longer on the move (or is archived), is left out: there is
-    nothing to compare it to."""
+    """The ids of the `labels` that are from an earlier version of their
+    template, or whose server, crate or move has changed since they were
+    generated. One roster query per move and entity kind, for the entities
+    asked about only.
+
+    Left out, because generating again could not replace them: a label with
+    no move, or whose server or crate is no longer on the move (or is
+    archived), and one from an earlier version of a template no run can use
+    for it any more (select.usable_template_ids, or it has another type or
+    DPI now)."""
     groups: dict[tuple[uuid.UUID, str], list[GeneratedLabel]] = {}
     for label in labels:
         if label.initiative_id is not None:
@@ -94,8 +95,11 @@ async def out_of_date_ids(db: AsyncSession, labels: Sequence[GeneratedLabel]) ->
 
     templates = {t.id: t for t in await db.scalars(select(LabelTemplate).where(
         LabelTemplate.id.in_({label.template_id for label in labels})))}
+    newer = {label.template_id for label in labels if label.template_id in templates
+             and label.template_version != templates[label.template_id].version}
+    usable = await usable_template_ids(db, newer) if newer else set()
+    printed = {t.id: printed_from(t) for t in templates.values()}
     moves: dict[uuid.UUID, MoveInputs] = {}
-    printed: dict[tuple[uuid.UUID, int], Callable[[str], bool]] = {}
     out: set[uuid.UUID] = set()
     for (initiative_id, entity_type), group in groups.items():
         if initiative_id not in moves:
@@ -105,13 +109,14 @@ async def out_of_date_ids(db: AsyncSession, labels: Sequence[GeneratedLabel]) ->
             db, initiative_id, entity_type, {label.entity_id for label in group})}
         for label in group:
             row = rows.get(label.entity_id)
-            if row is None:
+            template = templates.get(label.template_id)
+            if row is None or template is None:     # None: deleted just now
                 continue
-            template = templates[label.template_id]
-            key = (template.id, label.template_version)
-            if key not in printed:
-                printed[key] = printed_from(template, label.template_version)
-            if is_out_of_date(label.values, row_values(template, row, moves[initiative_id]),
-                              printed[key]):
+            if label.template_version != template.version:
+                if (template.id in usable and template.label_type == label.label_type
+                        and template.dpi_key == label.dpi_key):
+                    out.add(label.id)
+            elif is_out_of_date(label.values, row_values(template, row, moves[initiative_id]),
+                                printed[template.id]):
                 out.add(label.id)
     return out

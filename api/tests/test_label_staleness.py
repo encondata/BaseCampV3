@@ -1,8 +1,9 @@
 """Labels that no longer match their server (labels/generate/staleness.py):
-a label is out of date when a value it was printed from is different now.
-It is worked out when labels are read, so these tests change a server, a
-crate or a move the way a person does (the PATCH routes) and read the
-labels back through the bundle, the generated list and the preview.
+a label is out of date when a value it was printed from is different now,
+or when it is from an earlier version of its template. It is worked out
+when labels are read, so these tests change a server, a crate, a move or a
+template the way a person does (the API's routes) and read the labels back
+through the bundle, the generated list and the preview.
 
 Most run twice: once on a label builder template (its field values), once
 on an older code template (the placeholder catalog)."""
@@ -24,6 +25,7 @@ from serversherpa.db.models import (
     InitiativeAsset,
     LabelGenerationRun,
     LabelTemplate,
+    LabelVocab,
     ProcessedScan,
     RawScan,
     Site,
@@ -152,6 +154,12 @@ async def hdrs(client, db, seeded_user):
     return await _make(db, client, "admin", "stale-labels@test.example.com")
 
 
+@pytest.fixture
+async def designer(client, db, seeded_user):
+    """Templates are a super admin's to change."""
+    return await _make(db, client, "super_admin", "stale-designer@test.example.com")
+
+
 # ── values_differ ────────────────────────────────────────────────────
 
 
@@ -274,6 +282,41 @@ async def test_an_older_label_that_prints_part_of_the_rack(client, db, seeded_us
     assert await _stale(client, hdrs, move) == {first.asset_id}
 
 
+async def test_another_part_of_the_rack_is_not_a_change(client, db, seeded_user, hdrs):
+    """Only the parts the template prints count, not the whole rack."""
+    move, (first, second), _ = await _move(db)
+    first.destination_rack = second.destination_rack = "NAP11.R04"
+    await db.commit()
+    await _template(db, "older", fields=("asset_id", "row"),
+                    rules={"destination": {"2": "row"}})
+    await _generate(db, move, seeded_user)
+
+    await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack="NAP12.R04")
+
+    assert await _stale(client, hdrs, move) == set()
+    assert (await _generate(db, move, seeded_user)).generated == 0
+
+
+async def test_a_printed_part_that_goes_shows_past_a_length_limit(
+        client, db, seeded_user, hdrs):
+    """The limit cuts the whole rack to the same text before and after: the
+    printed part is what is gone. A part that comes back is a change too."""
+    move, (first, second), _ = await _move(db)
+    first.destination_rack = second.destination_rack = "NAP11.R04"
+    await db.commit()
+    await _template(db, "older", fields=("asset_id", "row"), rules={
+        "destination": {"2": "row"}, "length_limits": {"destination_raw": 5}})
+    await _generate(db, move, seeded_user)
+
+    for rack, printed in (("NAP11", "9001|"), ("NAP11.R05", "9001|R05")):
+        await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack=rack)
+        assert await _stale(client, hdrs, move) == {first.asset_id}
+        run = await _generate(db, move, seeded_user)
+        assert (run.generated, run.skipped) == (1, 1)
+        assert (await _bundle(client, hdrs, move))[first.asset_id]["code"] == printed
+        assert await _stale(client, hdrs, move) == set()
+
+
 async def test_a_from_to_column_that_goes_or_comes(client, db, seeded_user, hdrs):
     """A From-To column the label places counts as blank on a row that does
     not have it, both when the label is generated and when it is read."""
@@ -295,6 +338,157 @@ async def test_a_from_to_column_that_goes_or_comes(client, db, seeded_user, hdrs
 
     assert (await _generate(db, move, seeded_user)).generated == 2
     assert await _stale(client, hdrs, move) == set()
+
+
+async def test_a_from_to_column_the_label_never_stored(client, db, seeded_user, hdrs):
+    """A label generated before a missing From-To column was stored as blank
+    has no key for it. It printed blank, so a value that arrives later is a
+    change."""
+    move, (first, _), _ = await _move(db)
+    await _template(db, "builder", fields=("asset_id", "ft:Cable"))
+    await _generate(db, move, seeded_user)
+    for label in (await db.scalars(select(GeneratedLabel))).all():
+        label.values = {"asset_id": label.values["asset_id"]}
+    await db.commit()
+    assert await _stale(client, hdrs, move) == set()
+    assert (await _generate(db, move, seeded_user)).generated == 0
+
+    first.raw_ft = {"Cable": "blue"}
+    await db.commit()
+
+    assert await _stale(client, hdrs, move) == {first.asset_id}
+    assert (await _generate(db, move, seeded_user)).generated == 1
+    assert "blue" in (await _bundle(client, hdrs, move))[first.asset_id]["code"]
+    assert await _stale(client, hdrs, move) == set()
+
+
+# ── a change to the template ─────────────────────────────────────────
+
+
+async def test_a_limited_value_that_changes_after_a_template_edit(
+        client, db, seeded_user, hdrs, designer):
+    """An edit that has nothing to do with the values, then a new name and a
+    new rack, both under a length limit."""
+    move, (first, second), _ = await _move(db)
+    template = await _template(
+        db, "older", fields=("asset_name", "destination_rack"),
+        rules={"length_limits": {"asset_name": 20, "destination_raw": 20}})
+    await _generate(db, move, seeded_user)
+
+    await _patch(client, designer, f"/labels/templates/{template.id}", description="Racks")
+    await _patch(client, hdrs, f"/assets/{first.asset_id}", name="renamed")
+    await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack="C9")
+
+    assert await _stale(client, hdrs, move) == {first.asset_id, second.asset_id}
+    assert await _preview(client, hdrs, move) == (0, 2)
+    assert (await _generate(db, move, seeded_user)).generated == 2
+    assert (await _bundle(client, hdrs, move))[first.asset_id]["code"] == "renamed|C9"
+    assert await _stale(client, hdrs, move) == set()
+    assert await _preview(client, hdrs, move) == (2, 0)
+
+
+@both_kinds
+async def test_an_edited_template_marks_its_labels(
+        client, db, seeded_user, hdrs, designer, kind):
+    """A new version of the template, no server changed: every label it
+    printed is from an earlier one, whatever the edit was. A rename is
+    enough for an older template. A builder template's design is what gives
+    its DPI versions a new version (the test below has its rename)."""
+    move, (first, second), _ = await _move(db)
+    template = await _template(db, kind)
+    top = f"/labels/templates/{template.parent_id or template.id}"
+    await _generate(db, move, seeded_user)
+    if kind == "builder":
+        await _patch(client, designer, top, design=_design(("asset_id",)))
+    else:
+        assert (await client.post(f"{top}/deactivate", headers=designer)).status_code == 204
+        await _patch(client, designer, top, name="Renamed")
+        assert (await client.post(f"{top}/activate", headers=designer)).status_code == 200
+
+    both = {first.asset_id, second.asset_id}
+    assert await _stale(client, hdrs, move) == both
+    kiosk = await _bundle(client, hdrs, move, url="/kiosk/labels/bundle")
+    assert {entity_id for entity_id, item in kiosk.items() if item["stale"]} == both
+    rows = (await client.get(f"/labels/generated?initiative_id={move.id}", headers=hdrs)).json()
+    assert [r["stale"] for r in rows] == [True, True]
+    assert await _preview(client, hdrs, move) == (0, 2)
+
+    run = await _generate(db, move, seeded_user)
+
+    assert (run.generated, run.skipped) == (2, 0)
+    assert await _stale(client, hdrs, move) == set()
+    assert await _preview(client, hdrs, move) == (2, 0)
+
+
+async def test_renaming_a_builder_template_changes_no_label(
+        client, db, seeded_user, hdrs, designer):
+    """The name prints nowhere, and the rename is a version of the parent
+    alone (templates_tree.record_rename): the DPI version that printed the
+    labels is the same one."""
+    move, _, _ = await _move(db)
+    child = await _template(db, "builder")
+    top = f"/labels/templates/{child.parent_id}"
+    await _generate(db, move, seeded_user)
+
+    assert (await client.post(f"{top}/deactivate", headers=designer)).status_code == 204
+    await _patch(client, designer, top, name="Renamed")
+    assert (await client.post(f"{top}/activate", headers=designer)).status_code == 200
+
+    await db.refresh(child)
+    assert child.name == "Renamed · 203"
+    assert await _stale(client, hdrs, move) == set()
+    assert (await _generate(db, move, seeded_user)).generated == 0
+
+
+@pytest.mark.parametrize(("kind", "state"), [
+    *((kind, state) for kind in ("builder", "older")
+      for state in ("off", "another type", "type off", "DPI off")),
+    ("older", "another DPI"),           # a builder's DPI version keeps its own
+])
+async def test_a_template_no_run_can_use_does_not_mark_its_earlier_labels(
+        client, db, seeded_user, hdrs, kind, state):
+    """Generating again could not replace them, so they are not called out
+    of date for being from an earlier version. They are once it can."""
+    move, rows, _ = await _move(db)
+    template = await _template(db, kind)
+    await _generate(db, move, seeded_user)
+    template.version += 1
+    await db.commit()
+    every = {row.asset_id for row in rows}
+    assert await _stale(client, hdrs, move) == every
+
+    changed, field, value = {
+        "off": (template, "is_active", False),
+        "another type": (template, "label_type", "front"),
+        "another DPI": (template, "dpi_key", "600"),
+        "type off": (await db.get(LabelVocab, ("type", "top")), "is_active", False),
+        "DPI off": (await db.get(LabelVocab, ("dpi", "203")), "is_active", False),
+    }[state]
+    before = getattr(changed, field)
+    setattr(changed, field, value)
+    await db.commit()
+    assert await _stale(client, hdrs, move) == set()
+
+    setattr(changed, field, before)
+    await db.commit()
+    assert await _stale(client, hdrs, move) == every
+
+
+@both_kinds
+async def test_a_template_turned_off_still_shows_a_changed_server(
+        client, db, seeded_user, hdrs, designer, kind):
+    """Turning a template off is not a new version of it, so its labels are
+    still compared to their servers."""
+    move, (first, _), _ = await _move(db)
+    template = await _template(db, kind)
+    await _generate(db, move, seeded_user)
+    top = f"/labels/templates/{template.parent_id or template.id}"
+    assert (await client.post(f"{top}/deactivate", headers=designer)).status_code == 204
+    assert await _stale(client, hdrs, move) == set()
+
+    await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack="C9")
+
+    assert await _stale(client, hdrs, move) == {first.asset_id}
 
 
 # ── a scan ───────────────────────────────────────────────────────────
@@ -458,24 +652,6 @@ async def test_a_label_with_no_move_or_no_longer_on_it_is_left_out(
     assert len(labels) == 3
     assert await out_of_date_ids(db, labels) == set()
     assert await out_of_date_ids(db, []) == set()
-
-
-async def test_an_older_template_edited_since_is_not_a_change_to_the_server(
-        client, db, seeded_user, hdrs):
-    """The label does not record the generation rules it was printed under,
-    so what they set is left out once the template has a newer version (the
-    version check covers it). A new rack still shows."""
-    move, (first, _), _ = await _move(db)
-    template = await _template(db, "older", rules={"length_limits": {"asset_name": 20}})
-    await _generate(db, move, seeded_user)
-    template.generation_rules = {"length_limits": {"asset_name": 4}}
-    template.version += 1
-    await db.commit()
-    assert await _stale(client, hdrs, move) == set()
-
-    await _patch(client, hdrs, f"/initiatives/assets/{first.id}", destination_rack="C9")
-
-    assert await _stale(client, hdrs, move) == {first.asset_id}
 
 
 # ── queries ──────────────────────────────────────────────────────────

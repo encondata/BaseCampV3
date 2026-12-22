@@ -168,7 +168,8 @@ async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID, run_id: u
 async def _generate_one(
     db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID,
     regenerate_existing: bool, row, item: str, label_type: str, entity_type: str,
-    template: LabelTemplate, printed: Callable[[str], bool], size_meta: dict, dpi_meta: dict,
+    template: LabelTemplate, printed: Callable[[dict[str, str]], dict[str, str]],
+    size_meta: dict, dpi_meta: dict,
     move: MoveInputs, seen_unknown: set[str],
     error_summary: dict[str, int], error_details: list[dict],
     existing_by_entity: dict[uuid.UUID, _Existing],
@@ -328,7 +329,7 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                 dpi_row = await db.get(LabelVocab, ("dpi", template.dpi_key))
                 size_meta = size_row.meta if size_row else {}
                 dpi_meta = dpi_row.meta if dpi_row else {}
-                printed = printed_from(template, template.version)
+                printed = printed_from(template)
                 existing_by_entity = await _load_existing_for_type(
                     db, initiative_id, label_type, entity_type=entity_type, dpi_key=dpi_key)
 
