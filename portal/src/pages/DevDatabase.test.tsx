@@ -17,7 +17,9 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-import type { DbBackupItem, PendingDeleteItem, PendingDeleteReference } from '../lib/api';
+import {
+  ApiError, type DbBackupItem, type PendingDeleteItem, type PendingDeleteReference,
+} from '../lib/api';
 import DevDatabase from './DevDatabase';
 import { LIST_FIT } from '../lib/listTools';
 
@@ -326,6 +328,23 @@ it('backups → Delete confirms, then deletes and reloads', async () => {
   await waitFor(() => expect(api.deleteDbBackup).toHaveBeenCalledWith('b1'));
 });
 
+it.each([
+  [new ApiError(409, 'snapshot_in_use'),
+    'This backup is the snapshot of the DB Testing session that is running. End the session first.'],
+  [new ApiError(500, 'unknown_error'), 'Delete failed — try again.'],
+])('backups → Delete says why it was refused (%s)', async (error, message) => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  api.deleteDbBackup.mockRejectedValue(error);
+  const user = await openBackups([backup({ purpose: 'testing_snapshot' })]);
+  const row = screen.getByText('backup_20260912.sql').closest('.dir-row') as HTMLElement;
+
+  await user.click(within(row).getByRole('button', { name: /actions/i }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('backup_20260912.sql')).not.toBeNull();
+});
+
 it('backups → Delete is absent without devtools:change, but Download stays', async () => {
   auth.canChange = false;
   const user = await openBackups([backup()]);
@@ -380,6 +399,26 @@ it('does not count a database-handled reference as a blocker', async () => {
   expect(screen.getByRole('button', { name: 'Force delete — detach references' })).toBeTruthy();
   expect(screen.getByRole('button', {
     name: 'Override — delete this and everything attached' })).toBeTruthy();
+});
+
+it('the force confirm says which rows are removed and which are only cleared', async () => {
+  await renderReconcileWithFailure([
+    { table: 'person_roles', column: 'client_id', nullable: true, purgeable: true,
+      check_guarded: false, db_handled: false, count: 2, labels: [] },
+    // ON DELETE CASCADE, then ON DELETE SET NULL
+    { table: 'notification_watches', column: 'initiative_id', nullable: true, purgeable: true,
+      check_guarded: false, db_handled: true, count: 1, labels: [] },
+    { table: 'containers', column: 'initiative_id', nullable: true, purgeable: false,
+      check_guarded: false, db_handled: true, count: 3, labels: [] },
+  ]);
+  const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Force delete — detach references' }));
+
+  expect(confirmSpy.mock.lastCall?.[0]).toContain(
+    'This will remove 2 person_roles rows, remove 1 notification_watches row, '
+    + 'clear containers.initiative_id on 3 rows, then permanently delete the record.');
+  expect(api.reconcilePendingDelete).not.toHaveBeenCalled();
 });
 
 it('opens the override modal and refreshes after it deletes', async () => {

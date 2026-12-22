@@ -16,10 +16,10 @@ from datetime import UTC, datetime, timedelta
 
 from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Response
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, false, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.schema import Table
+from sqlalchemy.sql.schema import Column, Table
 
 from serversherpa.api.deps import AuthContext, CurrentUser, DbSession, require_permission
 from serversherpa.api.schemas import (
@@ -36,8 +36,8 @@ from serversherpa.db.models import (
     ProcessedScan, Site, SystemConfig, SystemProcess,
 )
 from serversherpa.devtools.cascade import (
-    CascadeBlocked, check_guarded, execute_cascade, label_expr, plan_cascade,
-    references_to,
+    CascadeBlocked, Clears, clear_columns, deleted_with_target, execute_cascade,
+    fk_ondelete, guarded_columns, label_expr, plan_cascade, references_to,
 )
 from serversherpa.devtools.testing.jobs import WORKING_STATUSES
 from serversherpa.security.passwords import verify_password
@@ -208,14 +208,43 @@ def _other_fk(table: Table, matching_col):
     return None
 
 
+def _force_action(table: Table, col: Column) -> str | None:
+    """What a force delete does about one referencing column: "delete" its
+    rows, "clear" the column, or leave it to the database's own ON DELETE
+    CASCADE ("db_cascade") or SET NULL ("db_set_null"). None is a required
+    column: force can't detach it, so it stops the delete. The reference list
+    and the delete itself both ask here, so they can't disagree."""
+    if table.name in PURGE_ROW_TABLES or deleted_with_target(col):
+        return "delete"
+    ondelete = fk_ondelete(table, col)
+    if ondelete == "CASCADE":
+        return "db_cascade"
+    if ondelete == "SET NULL":
+        return "db_set_null"
+    return "clear" if col.nullable else None
+
+
 async def _find_references(
     db: DbSession, model: type, entity_id: uuid.UUID,
 ) -> list[PendingDeleteReference]:
     """Walks the schema for every column that FKs to `model`'s primary key
     and reports which ones currently have rows pointing at `entity_id` —
     the "what's still using this" detail behind an fk_violation failure."""
+    actions = {col: _force_action(table, col)
+               for table, col, _parent in references_to(model.__table__)}
+    clears: dict[Table, Clears] = {}
+    for col, action in actions.items():
+        if action == "clear":
+            clears.setdefault(col.table, {})[col] = [entity_id]
+    guarded: set[Column] = set()
+    for table, columns in clears.items():
+        gone = or_(false(), *(col == entity_id for col, action in actions.items()
+                              if col.table is table and action in ("delete", "db_cascade")))
+        guarded |= await guarded_columns(db, table, columns, gone)
+
     refs: list[PendingDeleteReference] = []
-    for table, col, _parent in references_to(model.__table__):
+    for col, action in actions.items():
+        table = col.table
         count = await db.scalar(
             select(func.count()).select_from(table).where(col == entity_id))
         if not count:
@@ -233,39 +262,55 @@ async def _find_references(
                         other.column.table, other.parent == other.column))
                     .where(col == entity_id).limit(3))
         labels = list(await db.scalars(label_query))
-        ondelete = next((fk.ondelete or "" for fk in table.foreign_keys
-                         if fk.parent is col), "").upper()
         refs.append(PendingDeleteReference(
             table=table.name, column=col.name, nullable=col.nullable,
-            purgeable=table.name in PURGE_ROW_TABLES,
-            check_guarded=check_guarded(table, col),
-            db_handled=ondelete in ("CASCADE", "SET NULL"),
+            purgeable=action in ("delete", "db_cascade"),
+            check_guarded=col in guarded,
+            db_handled=fk_ondelete(table, col) in ("CASCADE", "SET NULL"),
             count=count, labels=[str(v) for v in labels]))
     return refs
 
 
 async def _detach_references(
     db: DbSession, model: type, entity_id: uuid.UUID,
-) -> tuple[dict[str, int], dict[str, int]]:
-    """Force-mode mechanics, ahead of the delete: association rows in
-    PURGE_ROW_TABLES are deleted outright (their FK is non-nullable by
-    design — a link with a nulled end is meaningless), and every other
-    NULLABLE referencing column is nulled. Anything else is left
-    untouched — if it still blocks the delete, the IntegrityError path
-    below reports it as a reference like any other failure."""
-    nulled: dict[str, int] = {}
-    removed: dict[str, int] = {}
+) -> dict[str, dict[str, int]]:
+    """Force-mode mechanics, ahead of the delete, per `_force_action`: rows
+    that go with the record are deleted (association rows, and a client's or
+    partner's contact roles and profiles), and other nullable references are
+    nulled. Columns with an ON DELETE rule are only counted: the database
+    deletes or clears those rows with the record, and nulling them first
+    would change what the row means (a watch on one move would become a watch
+    on everything). A required column, or one a CHECK keeps non-null, is left
+    alone; if it still blocks the delete, the IntegrityError path below
+    reports it as a reference like any other failure.
+
+    Returns the audit row's `changes`: what was done, per kind."""
+    changes: dict[str, dict[str, int]] = {}
+
+    def add(kind: str, key: str, count: int) -> None:
+        if count:
+            counts = changes.setdefault(kind, {})
+            counts[key] = counts.get(key, 0) + count
+
+    clears: dict[Table, Clears] = {}
     for table, col, _parent in references_to(model.__table__):
-        if table.name in PURGE_ROW_TABLES:
+        action = _force_action(table, col)
+        if action == "delete":
             result = await db.execute(delete(table).where(col == entity_id))
-            if result.rowcount:
-                removed[table.name] = removed.get(table.name, 0) + result.rowcount
-        elif col.nullable:
-            result = await db.execute(
-                update(table).where(col == entity_id).values({col.name: None}))
-            if result.rowcount:
-                nulled[f"{table.name}.{col.name}"] = result.rowcount
-    return nulled, removed
+            add("removed_association_rows", table.name, result.rowcount)
+        elif action == "clear":
+            clears.setdefault(table, {})[col] = [entity_id]
+        elif action is not None:
+            count = await db.scalar(
+                select(func.count()).select_from(table).where(col == entity_id)) or 0
+            if action == "db_cascade":
+                add("db_deleted_rows", table.name, count)
+            else:
+                add("db_cleared_references", f"{table.name}.{col.name}", count)
+    for table, columns in clears.items():
+        for key, count in (await clear_columns(db, table, columns)).items():
+            add("nulled_references", key, count)
+    return changes
 
 
 async def _reconcile_markers(
@@ -277,10 +322,10 @@ async def _reconcile_markers(
     a poisoned marker further down the list still gets its chance.
 
     `force` (single-marker reconcile only — bulk reconcile never sets it)
-    nulls every NULLABLE reference to the target before deleting it;
-    non-nullable references are left alone, so if one still blocks the
-    delete the IntegrityError path reports it exactly like any other
-    fk_violation failure."""
+    detaches the target's references first (see _detach_references). What it
+    can't detach is left alone, so if that still blocks the delete the
+    IntegrityError path reports it exactly like any other fk_violation
+    failure."""
     deleted = 0
     failed: list[PendingDeleteFailure] = []
     for marker in markers:
@@ -292,9 +337,8 @@ async def _reconcile_markers(
                 exists = await db.scalar(
                     select(target_pk).where(target_pk == marker.entity_id))
                 if exists is not None:
-                    nulled, removed = (
-                        await _detach_references(db, model, marker.entity_id)
-                        if force else ({}, {}))
+                    changes = (await _detach_references(db, model, marker.entity_id)
+                               if force else {})
                     # Core DELETE, deliberately not db.delete(orm_obj): the ORM
                     # path runs relationship dependency rules that can raise a
                     # plain AssertionError (e.g. person ↔ user_account) instead
@@ -302,11 +346,6 @@ async def _reconcile_markers(
                     await db.execute(
                         delete(target_table).where(target_pk == marker.entity_id))
                     await db.flush()
-                    changes = {}
-                    if nulled:
-                        changes["nulled_references"] = nulled
-                    if removed:
-                        changes["removed_association_rows"] = removed
                     audit(db, actor_id=actor.person.id,
                           entity_type=marker.entity_type,
                           entity_id=str(marker.entity_id), action="hard_delete",
@@ -349,9 +388,9 @@ async def reconcile_pending_delete(
     force: bool = False,
 ) -> PendingDeleteReconcileOut:
     """Hard-delete a single marked target — same semantics and summary
-    shape as the bulk reconcile, scoped to one marker. `force=true` nulls
-    every nullable reference to the target before deleting it; bulk
-    reconcile has no such switch."""
+    shape as the bulk reconcile, scoped to one marker. `force=true` first
+    detaches what the reference list says it can (see _detach_references);
+    bulk reconcile has no such switch."""
     marker = await db.get(PendingDelete, marker_id)
     if marker is None:
         raise _err(404, "marker_not_found")
@@ -388,7 +427,8 @@ async def cascade_preview(
 ) -> CascadePlanOut:
     """Everything a cascade delete would destroy or detach for one marker.
     Writes nothing — the same walk the delete runs, reported instead of
-    applied, so the two can never disagree."""
+    applied, so the two can never disagree (see plan_cascade for what the
+    database does further down)."""
     marker = await _load_marker(db, marker_id)
     model = DELETABLE[marker.entity_type]
     plan = await plan_cascade(
@@ -544,9 +584,22 @@ async def delete_db_backup(
     db: DbSession,
     actor: AuthContext = require_permission("devtools", "change"),
 ) -> None:
-    backup = await db.get(DbBackup, backup_id)
+    """Delete a backup and its stored file. Refused with 409 `snapshot_in_use`
+    while an unfinished DB Testing session points at it: without the snapshot
+    the test changes could never be reverted. A session that ended or failed
+    never reads its snapshot again (only an `active` one can be ended, and the
+    worker only picks up WORKING_STATUSES), so that one can go."""
+    # Both locks last until the commit below. The backup's keeps a session
+    # from being pointed at it, the sessions' keep them in the state checked.
+    backup = await db.scalar(
+        select(DbBackup).where(DbBackup.id == backup_id).with_for_update())
     if backup is None:
         raise _err(404, "not_found")
+    sessions = await db.scalars(
+        select(DbTestingSession.status)
+        .where(DbTestingSession.snapshot_backup_id == backup_id).with_for_update())
+    if any(status in UNFINISHED_STATUSES for status in sessions):
+        raise _err(409, "snapshot_in_use")
     try:
         await delete_object(backup.storage_key)
     except ClientError as exc:

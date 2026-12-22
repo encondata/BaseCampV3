@@ -5,11 +5,13 @@ terminate-backends/schema-reset step are all monkeypatched onto
 devtools.testing.runner — the suite must never actually drop its own
 test schema."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import DBAPIError
 
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -689,3 +691,142 @@ def test_cli_db_testing_worker_command_exists():
     result = CliRunner().invoke(app, ["db-testing-worker", "--help"])
     assert result.exit_code == 0
     assert "--reload" in result.output
+
+
+# ── the snapshot a session needs can't be deleted ────────────────────
+
+
+@pytest.fixture
+def snapshot_storage(monkeypatch):
+    """The storage the Backups routes delete from, holding one snapshot."""
+    objects = {"backups/testing/snap.sql": FAKE_DUMP}
+
+    async def _delete(key):
+        objects.pop(key, None)
+
+    monkeypatch.setattr("serversherpa.api.routes.devtools.delete_object", _delete)
+    return objects
+
+
+async def _snapshot_of(db, status, **fields):
+    """A testing snapshot and the session in `status` that points at it."""
+    backup = DbBackup(filename="snap.sql", storage_key="backups/testing/snap.sql",
+                      size_bytes=1, encrypted=False, purpose="testing_snapshot")
+    db.add(backup)
+    await db.flush()
+    session = DbTestingSession(status=status, audit_watermark=datetime.now(UTC),
+                               snapshot_backup_id=backup.id, **fields)
+    db.add(session)
+    await db.commit()
+    return backup.id, session.id
+
+
+@pytest.mark.parametrize("status", ["snapshotting", "active", "reverting"])
+async def test_snapshot_of_an_active_session_cannot_be_deleted(
+        client, db, seeded_user, snapshot_storage, status):
+    hdrs = await _developer(db, client, seeded_user)
+    backup_id, session_id = await _snapshot_of(db, status)
+
+    resp = await client.delete(f"/devtools/backups/{backup_id}", headers=hdrs)
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == {"code": "snapshot_in_use"}
+    assert snapshot_storage == {"backups/testing/snap.sql": FAKE_DUMP}
+    db.expire_all()
+    assert await db.get(DbBackup, backup_id) is not None
+    assert (await db.get(DbTestingSession, session_id)).snapshot_backup_id == backup_id
+    assert await db.scalar(
+        select(AuditLog).where(AuditLog.action == "backup.delete")) is None
+
+
+@pytest.mark.parametrize("status,ended_with", [
+    ("ended", "kept"), ("ended", "reverted"), ("failed", None)])
+async def test_snapshot_of_an_ended_session_can(
+        client, db, seeded_user, snapshot_storage, testing_password, status, ended_with):
+    """Nothing reads the snapshot of a finished session again. That includes a
+    failed one: End testing refuses it and no worker picks it up, so blocking
+    its snapshot would only keep the backup for good."""
+    hdrs = await _developer(db, client, seeded_user)
+    backup_id, session_id = await _snapshot_of(db, status, ended_with=ended_with)
+    await _mark_worker(db)
+
+    resp = await client.post("/devtools/db-testing/end", headers=hdrs,
+                             json={"password": TESTING_PASSWORD, "revert": True})
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "session_not_active"
+    assert await claim_next(db) is None
+
+    resp = await client.delete(f"/devtools/backups/{backup_id}", headers=hdrs)
+
+    assert resp.status_code == 204, resp.text
+    assert snapshot_storage == {}
+    db.expire_all()
+    assert await db.get(DbBackup, backup_id) is None
+    assert (await db.get(DbTestingSession, session_id)).snapshot_backup_id is None
+
+
+async def test_another_backup_can_be_deleted_during_a_session(
+        client, db, seeded_user, snapshot_storage):
+    hdrs = await _developer(db, client, seeded_user)
+    await _snapshot_of(db, "active")
+    snapshot_storage["backups/manual.sql"] = FAKE_DUMP
+    manual = DbBackup(filename="manual.sql", storage_key="backups/manual.sql",
+                      size_bytes=1, encrypted=False, purpose="manual")
+    db.add(manual)
+    await db.commit()
+
+    resp = await client.delete(f"/devtools/backups/{manual.id}", headers=hdrs)
+
+    assert resp.status_code == 204, resp.text
+    assert snapshot_storage == {"backups/testing/snap.sql": FAKE_DUMP}
+
+
+async def test_deleting_a_snapshot_waits_for_a_session_that_is_changing(
+        client, db, seeded_user, snapshot_storage):
+    """End testing has flipped the session but not committed yet: the delete
+    waits for it and judges the state it ends in."""
+    hdrs = await _developer(db, client, seeded_user)
+    backup_id, session_id = await _snapshot_of(db, "active")
+
+    async with get_sessionmaker()() as ending:
+        session = await ending.get(DbTestingSession, session_id)
+        session.status = "reverting"
+        await ending.flush()
+        deleting = asyncio.create_task(
+            client.delete(f"/devtools/backups/{backup_id}", headers=hdrs))
+        done, _ = await asyncio.wait({deleting}, timeout=0.5)
+        assert done == set(), "the delete didn't wait for the session's lock"
+        await ending.commit()
+
+    resp = await deleting
+    assert resp.status_code == 409
+    assert resp.json()["detail"]["code"] == "snapshot_in_use"
+    assert snapshot_storage != {}
+
+
+async def test_no_session_changes_while_its_snapshot_is_being_deleted(
+        client, db, seeded_user, monkeypatch):
+    """From the check to the commit, nothing may move a session that points at
+    the backup, or point another session at it."""
+    hdrs = await _developer(db, client, seeded_user)
+    backup_id, session_id = await _snapshot_of(db, "ended", ended_with="kept")
+    refused = []
+
+    async def _delete(_key):
+        reopen = f"UPDATE db_testing_sessions SET status = 'active' WHERE id = '{session_id}'"
+        point_another = (
+            "INSERT INTO db_testing_sessions (status, audit_watermark, snapshot_backup_id) "
+            f"VALUES ('active', now(), '{backup_id}')")
+        for statement in (reopen, point_another):
+            async with get_sessionmaker()() as other:
+                await other.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                try:
+                    await other.execute(text(statement))
+                except DBAPIError as exc:
+                    refused.append(exc.orig.sqlstate)
+
+    monkeypatch.setattr("serversherpa.api.routes.devtools.delete_object", _delete)
+    resp = await client.delete(f"/devtools/backups/{backup_id}", headers=hdrs)
+
+    assert resp.status_code == 204, resp.text
+    assert refused == ["55P03", "55P03"]        # lock_not_available, twice

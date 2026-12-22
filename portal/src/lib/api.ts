@@ -4228,13 +4228,17 @@ export interface PendingDeleteReference {
   table: string;
   column: string;
   nullable: boolean;
-  /** pure association table: force deletes these rows instead of nulling */
+  /** force deletes these rows instead of nulling the column: association
+   *  rows, a client's or partner's contact roles and profiles, and rows the
+   *  database deletes itself (ON DELETE CASCADE) */
   purgeable: boolean;
-  /** a CHECK constraint keeps this column non-null even though it's
-   *  nullable — force can't clear it (processed_scans match FKs) */
+  /** a CHECK constraint refuses to null this column on at least one of these
+   *  rows even though it's nullable — force can't clear it (a scan matched
+   *  to this record) */
   check_guarded: boolean;
   /** the foreign key declares ON DELETE CASCADE or SET NULL, so the
-   *  database clears it on delete — it never blocked anything */
+   *  database deletes the rows or clears the column — it never blocked
+   *  anything */
   db_handled: boolean;
   count: number;
   labels: string[];
@@ -4375,6 +4379,8 @@ export async function getDbBackupDownload(backupId: string): Promise<{ url: stri
   return resp.json();
 }
 
+/** Errors: 409 `snapshot_in_use` while an unfinished DB Testing session
+ *  needs this backup to revert. A 404 counts as deleted. */
 export async function deleteDbBackup(backupId: string): Promise<void> {
   const resp = await apiFetch(`/devtools/backups/${backupId}`, { method: 'DELETE' });
   if (!resp.ok && resp.status !== 404) throw await errorFrom(resp);

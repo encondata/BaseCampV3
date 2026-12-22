@@ -261,7 +261,25 @@ class Role(Base):
 
 
 class PersonRole(Base):
+    """One role a person holds or held. A client or partner role names its org,
+    and no other role may: the CHECKs below (migrations 0128, 0009, 0002) are
+    declared here so the developer deletes (devtools/cascade.py) can see them."""
+
     __tablename__ = "person_roles"
+    __table_args__ = (
+        CheckConstraint(
+            "(role IN ('client_owner','client_admin','client_viewer','client_individual')) "
+            "= (client_id IS NOT NULL)",
+            name="person_roles_client_scope_check"),
+        CheckConstraint(
+            "(revoked_at IS NOT NULL) OR "
+            "((role IN ('vendor_owner','vendor_admin','vendor_viewer')) "
+            "= (partner_id IS NOT NULL))",
+            name="person_roles_partner_scope_check"),
+        CheckConstraint(
+            "(revoked_at IS NULL) = (revoked_by IS NULL) OR granted_by IS NULL",
+            name="person_roles_revoke_pair_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -287,6 +305,10 @@ class ContactProfile(Base):
     partial indexes in the migration, not by this table's declared PK."""
 
     __tablename__ = "contact_profiles"
+    __table_args__ = (
+        CheckConstraint("(client_id IS NOT NULL) != (partner_id IS NOT NULL)",
+                        name="contact_profiles_org_scope_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -377,6 +399,11 @@ asset_owner_current = Table(
 
 class AuthSession(Base):
     __tablename__ = "auth_sessions"
+    __table_args__ = (
+        # a rotated row must point at its successor
+        CheckConstraint("(rotated_at IS NULL) = (replaced_by IS NULL)",
+                        name="auth_sessions_rotation_pair_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -1946,6 +1973,10 @@ class LabelTemplate(Base):
     customized one kept inactive after an update from the parent. Rows
     from before the builder are schema 1 with no parent."""
     __tablename__ = "label_templates"
+    __table_args__ = (
+        CheckConstraint("parent_id IS NULL OR schema_version >= 2",
+                        name="ck_label_templates_child_schema"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))

@@ -438,6 +438,14 @@ function createErrorMessage(err: unknown): string {
   return 'Could not create the backup — try again.';
 }
 
+function deleteErrorMessage(err: unknown): string {
+  if (err instanceof ApiError && err.code === 'snapshot_in_use') {
+    return 'This backup is the snapshot of the DB Testing session that is running. '
+      + 'End the session first.';
+  }
+  return 'Delete failed — try again.';
+}
+
 function BackupsTab() {
   const { can, preferences } = useAuth();
   const canChange = can('devtools', 'change');
@@ -502,8 +510,8 @@ function BackupsTab() {
     try {
       await deleteDbBackup(item.id);
       await load();
-    } catch {
-      setListError('Delete failed — try again.');
+    } catch (err) {
+      setListError(deleteErrorMessage(err));
     } finally {
       setBusyId(null);
     }

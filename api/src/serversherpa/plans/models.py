@@ -12,6 +12,7 @@ from datetime import datetime
 from sqlalchemy import (
     TIMESTAMP,
     Boolean,
+    CheckConstraint,
     ForeignKey,
     Index,
     Integer,
@@ -160,6 +161,8 @@ class PlanAssignment(Base):
         ForeignKey("partners.id", ondelete="CASCADE"))
 
     __table_args__ = (
+        CheckConstraint("num_nonnulls(person_id, partner_id) = 1",
+                        name="plan_assignments_resource_check"),
         Index("plan_assignments_task_person_uniq", "task_id", "person_id", unique=True,
               postgresql_where=text("person_id IS NOT NULL")),
         Index("plan_assignments_task_partner_uniq", "task_id", "partner_id", unique=True,

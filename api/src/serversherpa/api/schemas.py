@@ -2137,17 +2137,19 @@ class PendingDeleteReference(BaseModel):
     table: str
     column: str
     nullable: bool
-    # True for pure association tables (PURGE_ROW_TABLES): force mode
-    # deletes these rows outright instead of nulling the column
+    # True when force mode deletes these rows instead of nulling the column:
+    # association rows (PURGE_ROW_TABLES), the contact roles and profiles of a
+    # client or partner, and rows the database deletes (ON DELETE CASCADE)
     purgeable: bool = False
-    # True when a CHECK constraint on the referencing table mentions this
-    # column (e.g. processed_scans_match_target_chk): the column may be
-    # nullable, but force mode still can't null it without tripping the
-    # CHECK — the whole force delete rolls back
+    # True when force mode would have to null this column and a CHECK refuses
+    # that on at least one of these rows (e.g. a scan matched to this record,
+    # processed_scans_match_target_chk): the force delete can't go through.
+    # A CHECK that only mentions the column doesn't count.
     check_guarded: bool = False
     # True when the foreign key itself declares ON DELETE CASCADE or SET
-    # NULL: the database clears this reference on delete, so it never
-    # blocked anything and must not be reported as a blocker.
+    # NULL: the database deletes the rows or clears the column with the
+    # record, so it never blocked anything and must not be reported as a
+    # blocker. Force mode leaves these to the database.
     db_handled: bool = False
     count: int
     labels: list[str] = []
