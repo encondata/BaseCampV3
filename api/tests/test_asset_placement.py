@@ -95,25 +95,6 @@ async def test_archived_truck_is_skipped(db):
     assert got == {a.id: Placement(box.id, "Crate 1")}
 
 
-async def test_two_trucks_latest_added_wins(db):
-    a = await _asset(db)
-    box = await _box(db, a)
-    await _truck(db, box, "Old", minutes=0)
-    newest = await _truck(db, box, "New", minutes=30)
-    await _truck(db, box, "Mid", minutes=10)
-    got = await asset_placements(db, [a.id], FULL, PID)
-    assert (got[a.id].truck_id, got[a.id].truck_name) == (newest.id, "New")
-
-
-async def test_same_added_at_is_deterministic_by_truck_id(db):
-    a = await _asset(db)
-    box = await _box(db, a)
-    t1 = await _truck(db, box, "A", minutes=5)
-    t2 = await _truck(db, box, "B", minutes=5)
-    got = await asset_placements(db, [a.id], FULL, PID)
-    assert got[a.id].truck_id == min(t1.id, t2.id)
-
-
 async def test_client_actor_gets_nothing(db, client):
     a = await _asset(db)
     box = await _box(db, a)

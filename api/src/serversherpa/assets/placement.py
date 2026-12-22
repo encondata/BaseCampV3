@@ -40,8 +40,8 @@ async def asset_placements(
 ) -> dict[uuid.UUID, Placement]:
     """asset id -> Placement for assets the actor may see in a container.
     Assets with no (visible) container are absent. A truck is reported only
-    alongside a visible container, and only when the actor may view trucks;
-    when a container is on several trucks the latest `added_at` wins."""
+    alongside a visible container, and only when the actor may view trucks.
+    A container is on one truck at most."""
     ids = list(set(asset_ids))
     if not ids or not access.can("containers", "view"):
         return {}
@@ -102,8 +102,8 @@ async def container_position(
     access: AccessInfo, person_id: uuid.UUID,
 ) -> Position:
     """Where a container is, for a map. The caller has loaded it and passed
-    the container gate. Its latest in-scope truck wins when the actor may
-    view trucks (coordinates from that truck's newest report that has them,
+    the container gate. The truck it is on wins, when it is in scope and the
+    actor may view trucks (coordinates from that truck's newest report that has them,
     none when it has none; never the site). Otherwise its live (not archived) site's pin when
     the actor may view sites; otherwise nothing."""
     if access.can("trucks", "view"):

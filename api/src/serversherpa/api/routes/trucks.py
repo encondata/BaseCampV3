@@ -26,6 +26,7 @@ from serversherpa.notifications.status_changes import announce_truck_status_chan
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.trucks import bulk_import as bulk
 from serversherpa.trucks.bulk_create import TRUCK_FIELDS
+from serversherpa.trucks.crates import audit_taken_off, put_on_truck, set_crates
 from serversherpa.trucks.feed import FeedCursorError, build_feed
 from serversherpa.trucks.location import LocationError, format_location, parse_location
 from serversherpa.trucks.macropoint import apply as mp
@@ -544,14 +545,14 @@ async def create_truck(
     start_trip_if_needed(truck)
     db.add(truck)
     await db.flush()
-    for container_id in dict.fromkeys(body.container_ids):
-        db.add(TruckContainer(truck_id=truck.id, container_id=container_id))
+    moved = await put_on_truck(db, truck, body.container_ids)
     initial = snapshot(truck, TRUCK_FIELDS)
     changes = {field: {"from": None, "to": value}
                for field, value in initial.items()
                if value not in (None, "", {}, False)}
     audit(db, actor_id=actor.person.id, entity_type="truck",
           entity_id=str(truck.id), action="create", changes=changes)
+    await audit_taken_off(db, actor.person.id, moved, via="portal")
     await db.commit()
     return await _detail(db, truck)
 
@@ -575,6 +576,12 @@ async def update_truck(
             raise _err(422, "name_required")
     await _check_refs(db, {**data, "container_ids": container_ids or []})
 
+    had: set[uuid.UUID] = set()
+    moved: dict[uuid.UUID, Truck] = {}
+    if container_ids is not None:
+        # before the truck's own fields: its crates are locked first (trucks/crates.py)
+        had, moved = await set_crates(db, truck, container_ids)
+
     fields = list(data.keys())
     before = snapshot(truck, fields)
     for field, value in data.items():
@@ -584,26 +591,16 @@ async def update_truck(
             setattr(truck, field, value)
     changes = diff(before, snapshot(truck, fields))
 
-    if container_ids is not None:
-        existing = set(await db.scalars(
-            select(TruckContainer.container_id)
-            .where(TruckContainer.truck_id == truck_id)))
-        new_ids = set(dict.fromkeys(container_ids))
-        if new_ids != existing:
-            for container_id in existing - new_ids:
-                await db.execute(delete(TruckContainer).where(
-                    TruckContainer.truck_id == truck_id,
-                    TruckContainer.container_id == container_id))
-            for container_id in new_ids - existing:
-                db.add(TruckContainer(truck_id=truck_id, container_id=container_id))
-            changes["container_ids"] = {
-                "from": [str(i) for i in existing],
-                "to": [str(i) for i in new_ids]}
+    if container_ids is not None and set(container_ids) != had:
+        changes["container_ids"] = {
+            "from": [str(i) for i in had],
+            "to": [str(i) for i in set(container_ids)]}
 
     if changes:
         truck.updated_at = datetime.now(UTC)
         audit(db, actor_id=actor.person.id, entity_type="truck",
               entity_id=str(truck_id), action="update", changes=changes)
+        await audit_taken_off(db, actor.person.id, moved, via="portal")
         if "status" in changes:
             await announce_truck_status_changed(
                 db, truck, old=changes["status"]["from"], new=changes["status"]["to"],

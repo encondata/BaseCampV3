@@ -42,5 +42,5 @@ it('shows a preview row note in the Details cell', async () => {
   fireEvent.change(input, { target: { files: [new File(['x'], 'a.csv')] } });
   fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
   const note = await waitFor(() => screen.getByText('person_id not found here'));
-  expect(note.className).toBe('muted');
+  expect(note.className).toBe('muted bulk-note');
 });

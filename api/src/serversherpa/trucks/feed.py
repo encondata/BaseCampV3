@@ -11,9 +11,11 @@ Sources (three set-based queries, each joined to the truck and its move):
         PATCH /trucks/{id}                                (via "portal")
       - `create`/`update` rows with `containers` {from, to} name lists,
         written by the bulk importer                      (via "import")
-    Container changes made when a truck is created through POST /trucks, and
-    the implicit unload from the previous truck when a kiosk load moves a
-    crate, are not audited anywhere, so they produce no events.
+      - the same `update` row on a truck that lost crates to another one,
+        however they were moved (trucks/crates.py)        (via its `source`)
+        or by migration 0139, which has a `note` instead  (no via)
+    Containers put on a truck created through POST /trucks are not audited
+    on that truck, so they produce no load events.
 
 Ordering and paging. Every event has a stable string `id` (`loc:<uuid>`,
 `audit:<uuid>` for a kiosk row, `audit:<uuid>:status` and
@@ -230,7 +232,8 @@ def _status_event(row: AuditLog, base: dict, vocab: dict) -> dict | None:
 
 def _container_events(row: AuditLog, base: dict) -> list[dict]:
     """Load/unload events for one audit row. Container ids (portal PATCH) or
-    names (bulk import) are diffed from -> to; one event per container."""
+    names (bulk import, a truck that lost crates to another) are diffed
+    from -> to; one event per container."""
     kind_of = KIOSK_ACTIONS.get(row.action)
     if kind_of is not None:
         c = row.changes
@@ -251,13 +254,18 @@ def _container_events(row: AuditLog, base: dict) -> list[dict]:
                             "container_id": _uuid(raw)})
     names = row.changes.get("containers")
     if isinstance(names, dict):
+        source = row.changes.get("source")
+        if isinstance(source, dict):
+            via = source.get("to")
+        else:
+            via = None if "note" in row.changes else "import"
         old, new = set(_ids(names.get("from"))), set(_ids(names.get("to")))
         for kind, group in (("load", new - old), ("unload", old - new)):
             ordered = sorted(group)
             tokens = _name_ids(ordered)
             for name in ordered:
                 out.append({**base, "id": f"audit:{row.id}:{kind}:{tokens[name]}",
-                            "kind": kind, "via": "import", "container_name": name})
+                            "kind": kind, "via": via, "container_name": name})
     return out
 
 

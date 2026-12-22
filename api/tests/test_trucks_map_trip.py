@@ -364,16 +364,16 @@ async def test_summary_counts(client, db, seeded_user):
     move = Initiative(name="Sum Move", initiative_type="move")
     db.add(move)
     await db.flush()
-    c1, c2, c3, c4 = (Container(name=f"crate-{i}") for i in range(4))
-    db.add_all([c1, c2, c3, c4])
+    c1, c2, c3, c4, c5 = (Container(name=f"crate-{i}") for i in range(5))
+    db.add_all([c1, c2, c3, c4, c5])
     await db.flush()
     t1 = await _truck(db, "S1", "in_transit", initiative_id=move.id)
-    t2 = await _truck(db, "S2", "in_transit")
+    await _truck(db, "S2", "in_transit")
     t3 = await _truck(db, "S3", "active")
     t4 = await _truck(db, "S4", "at_destination", initiative_id=move.id)
     t5 = await _truck(db, "S5", "in_transit", archived_at=NOW)
     t6 = await _truck(db, "S6", "historical")
-    for t, c in ((t1, c1), (t1, c2), (t3, c3), (t2, c1), (t5, c4), (t6, c4)):
+    for t, c in ((t1, c1), (t1, c2), (t3, c3), (t5, c4), (t6, c5)):
         db.add(TruckContainer(truck_id=t.id, container_id=c.id))
     del t4
     await db.commit()

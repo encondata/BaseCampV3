@@ -103,7 +103,7 @@ async def snapshot(db: AsyncSession, asset_ids: Sequence[uuid.UUID]) -> dict[uui
     as JSON and a later snapshot of an unchanged asset compares equal to it; None means none.
 
     The placement follows assets/placement.py without its per-person gating: an archived
-    container or truck is skipped, and of the trucks a container is on, the latest load wins.
+    container or truck is skipped. A container is on one truck at most.
     Every scan of the asset counts, archived or not. An id with no asset is left out. The cost
     doesn't grow with the number of assets: five queries at most."""
     ids = list(dict.fromkeys(asset_ids))

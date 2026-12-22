@@ -4731,11 +4731,12 @@ class KioskTrucksSyncOut(BaseModel):
 class KioskTruckContainerIn(BaseModel):
     """One container the kiosk just scanned onto (or off) a truck.
 
-    Trucks carry CONTAINERS, not assets — `truck_containers` is keyed on
-    (truck_id, container_id) and there is no asset-to-truck link. When the
-    operator scans an asset, the kiosk resolves it to the container it is
-    packed in and sends THAT container's id; `scanned_value` still carries
-    what was physically read, so the scan record is honest about it.
+    Trucks carry CONTAINERS, not assets — there is no asset-to-truck link —
+    and a container is on one truck at most (`truck_containers.container_id`
+    is unique), so loading it takes it off any other. When the operator
+    scans an asset, the kiosk resolves it to the container it is packed in
+    and sends THAT container's id; `scanned_value` still carries what was
+    physically read, so the scan record is honest about it.
 
     `scan_status` is the checkpoint the load/unload scan records (the
     Admin tab's "Truck load/unload checkpoint"); `site_id` /
@@ -5862,7 +5863,8 @@ class TruckCreateIn(BaseModel):
 
 class TruckUpdateIn(BaseModel):
     """PATCH /trucks/{id} — every field optional; None (unset) means
-    unchanged. container_ids, when present, REPLACES the link set."""
+    unchanged. container_ids, when present, REPLACES the crates on the
+    truck; one that is on another truck comes off it."""
 
     name: str | None = None
     driver_name: str | None = None

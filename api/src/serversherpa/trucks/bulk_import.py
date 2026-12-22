@@ -6,23 +6,31 @@ Blank-cell rule: on create rows a blank status / team_drive / contact_info
 takes the default (created / no / empty); on update rows a blank cell means
 "no change", never a clear. Each preview row carries `cells` (the uploaded
 cells before defaults) — the commit replays those, never `data`.
+
+A crate rides on one truck (trucks/crates.py): naming one that is on another
+truck moves it, whatever the order of the rows, and each preview row lists
+those in `crate_moves`. One file can't name a crate on two rows.
 """
 
 import uuid
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import (
-    Container, Initiative, Site, StatusValue, Truck, TruckContainer,
+    Container, Initiative, Site, StatusValue, Truck,
 )
 from serversherpa.db.ordering import natural
 from serversherpa.imports import bulk as core
 from serversherpa.imports.bulk import MAX_BYTES, MAX_ROWS, BulkImportError
 from serversherpa.notifications.status_changes import announce_truck_status_changed
 from serversherpa.services.audit import audit, snapshot
+from serversherpa.trucks.crates import (
+    audit_taken_off, crates_on, lock_for_loading, put_on_truck, set_crates, trucks_of,
+)
 from serversherpa.trucks.trip import apply_status_change, start_trip_if_needed
 
 __all__ = ["BulkImportError", "MAX_BYTES", "MAX_ROWS"]
@@ -129,22 +137,6 @@ async def reference_lists(db: AsyncSession) -> tuple[list[str], list[str], list[
 
 # ── export ──────────────────────────────────────────────────────────
 
-async def _linked_containers(
-    db: AsyncSession, truck_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, dict[uuid.UUID, str]]:
-    """truck_id → {container_id: container name} for the given trucks."""
-    out: dict[uuid.UUID, dict[uuid.UUID, str]] = {}
-    if not truck_ids:
-        return out
-    rows = (await db.execute(
-        select(TruckContainer.truck_id, Container.id, Container.name)
-        .join(Container, Container.id == TruckContainer.container_id)
-        .where(TruckContainer.truck_id.in_(truck_ids)))).all()
-    for truck_id, container_id, cname in rows:
-        out.setdefault(truck_id, {})[container_id] = cname
-    return out
-
-
 async def export_rows(db: AsyncSession) -> list[dict]:
     """Every live truck in template shape, so an export re-uploads clean."""
     trucks = list(await db.scalars(
@@ -152,7 +144,7 @@ async def export_rows(db: AsyncSession) -> list[dict]:
     initiative_names = dict((await db.execute(
         select(Initiative.id, Initiative.name))).all())
     site_names = dict((await db.execute(select(Site.id, Site.name))).all())
-    linked = await _linked_containers(db, [t.id for t in trucks])
+    linked = await crates_on(db, [t.id for t in trucks])
     out = []
     for t in trucks:
         tracking = t.tracking_type or {}
@@ -207,7 +199,7 @@ async def _reference_data(db: AsyncSession) -> dict:
         "containers_archived": _index(
             c for c in all_containers if c.archived_at is not None),
         "by_name": _index(trucks),
-        "linked": await _linked_containers(db, [t.id for t in trucks]),
+        "linked": await crates_on(db, [t.id for t in trucks]),
         "initiative_names": {i.id: i.name for group in initiatives.values() for i in group},
         "site_names": {s.id: s.name for s in all_sites},
     }
@@ -264,7 +256,7 @@ async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]]) -> di
         for cname in split_names(row["containers"]):
             obj = _resolve_one(ref["containers"], cname, "container", errors,
                                ref["containers_archived"])
-            if obj is not None:
+            if obj is not None and obj not in container_objs:
                 container_objs.append(obj)
 
         blank = {"status": row["status"] == "", "team_drive": row["team_drive"] == "",
@@ -321,12 +313,25 @@ async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]]) -> di
                 p["errors"].append("two rows match the same existing truck "
                                    f"'{p['target'].name}'")
 
+    # and a crate can't end up on two trucks: every row that names it is wrong
+    rows_naming = Counter(c.id for p in pending for c in p["container_objs"])
+    for p in pending:
+        p["errors"] += [f"container '{c.name}' is on more than one row"
+                        for c in p["container_objs"] if rows_naming[c.id] > 1]
+
+    # Where each crate is before any row is applied. No two rows name the same
+    # one, so that is the truck it comes off, whatever the other rows do.
+    on_now = await trucks_of(db, rows_naming)
     results = []
     for p in pending:
         errors, target = p["errors"], p["target"]
         action, diff_out, truck_id = "create", None, None
+        crate_moves = [
+            {"container": c.name, "from_truck": on_now[c.id].name}
+            for c in p["container_objs"]
+            if c.id in on_now and on_now[c.id] is not target]
         if errors:
-            action = "error"
+            action, crate_moves = "error", []
         elif target is not None:
             truck_id = str(target.id)
             changes = _diff_row(target, p["data"], p["blank"], p["refs"],
@@ -339,7 +344,8 @@ async def preview_rows(db: AsyncSession, numbered: list[tuple[int, dict]]) -> di
                         "matched_by": p["matched_by"] if action != "error" else None,
                         "matched_name": (target.name if target is not None
                                          and action != "error" else None),
-                        "errors": errors, "diff": diff_out, "truck_id": truck_id,
+                        "errors": errors, "diff": diff_out,
+                        "crate_moves": crate_moves, "truck_id": truck_id,
                         "cells": p["cells"],
                         "data": p["data"] if action != "error" else None})
 
@@ -401,6 +407,7 @@ async def commit_rows(db: AsyncSession, actor_id: uuid.UUID,
     Raises rows_invalid (carrying the full preview payload) if any row
     errors — nothing is written. `numbered` must be the ORIGINAL uploaded
     cells (the preview's `cells`), never its normalized `data`."""
+    await _lock_everything(db, numbered)
     preview = await preview_rows(db, numbered)
     if not preview["rows"] or any(r["action"] == "error" for r in preview["rows"]):
         raise BulkImportError("rows_invalid", rows=preview["rows"])
@@ -408,15 +415,20 @@ async def commit_rows(db: AsyncSession, actor_id: uuid.UUID,
     ref = await _reference_data(db)
     counts = {"created": 0, "updated": 0, "skipped": 0, "unchanged": 0}
     applied: list[dict] = []
+    moved: dict[uuid.UUID, Truck] = {}
+    own_account: set[uuid.UUID] = set()     # trucks whose own row audits their crates
     for r in preview["rows"]:
         if r["action"] == "unchanged":
             action = "unchanged"
         elif r["action"] == "create":
-            truck = await _create_truck(db, actor_id, r["data"], ref)
+            truck, taken = await _create_truck(db, actor_id, r["data"], ref)
+            moved |= taken
             r["truck_id"] = str(truck.id)
             action = "created"
         elif r["truck_id"] in approved_updates:
-            await _apply_update(db, actor_id, r, ref)
+            moved |= await _apply_update(db, actor_id, r, ref)
+            if "containers" in r["diff"]:
+                own_account.add(uuid.UUID(r["truck_id"]))
             action = "updated"
         else:
             action = "skipped"
@@ -424,10 +436,29 @@ async def commit_rows(db: AsyncSession, actor_id: uuid.UUID,
         applied.append({"row": r["row"], "name": r["name"],
                         "truck_id": r["truck_id"], "action": action,
                         "diff": r["diff"] if action in ("updated", "skipped") else None})
+    await audit_taken_off(
+        db, actor_id, {crate: truck for crate, truck in moved.items()
+                       if truck.id not in own_account}, via="import")
     audit(db, actor_id=actor_id, entity_type="truck", entity_id=None,
           action="bulk_import", changes={**counts, "source": source_label})
     await db.commit()
     return {**counts, "rows": applied}
+
+
+async def _lock_everything(db: AsyncSession, numbered: list[tuple[int, dict]]) -> None:
+    """Every lock the commit needs, taken before it reads or writes anything and in the order
+    trucks/crates.py sets: the crates the file names and those on the trucks it names, then
+    those trucks and the ones its crates are on. Row by row, two imports (or an import and a
+    kiosk) could each hold what the other needs next. Names are compared as the preview does."""
+    crate_names = {c.lower() for _, row in numbered for c in split_names(row["containers"])}
+    truck_names = {row["name"].lower() for _, row in numbered}
+    crates = {i for i, name in (await db.execute(select(Container.id, Container.name))).tuples()
+              if name.lower() in crate_names}
+    trucks = {i for i, name in (await db.execute(select(Truck.id, Truck.name).where(
+                  Truck.archived_at.is_(None)))).tuples()
+              if name.lower() in truck_names}
+    aboard = await crates_on(db, trucks)
+    await lock_for_loading(db, crates.union(*aboard.values()), trucks)
 
 
 def _ref_id(ref: dict, col: str, name: str) -> uuid.UUID | None:
@@ -460,7 +491,8 @@ def _container_ids(ref: dict, names: list[str]) -> set[uuid.UUID]:
 
 
 async def _create_truck(db: AsyncSession, actor_id: uuid.UUID, data: dict,
-                        ref: dict) -> Truck:
+                        ref: dict) -> tuple[Truck, dict[uuid.UUID, Truck]]:
+    """The new truck, and the trucks its crates came off (`put_on_truck`)."""
     tracking = {key: data[col] for col, key in TRACKING_KEYS.items() if data[col]}
     truck = Truck(
         name=data["name"], driver_name=data["driver_name"] or None,
@@ -475,8 +507,7 @@ async def _create_truck(db: AsyncSession, actor_id: uuid.UUID, data: dict,
     start_trip_if_needed(truck)
     db.add(truck)
     await db.flush()
-    for container_id in sorted(_container_ids(ref, data["containers"]), key=str):
-        db.add(TruckContainer(truck_id=truck.id, container_id=container_id))
+    moved = await put_on_truck(db, truck, _container_ids(ref, data["containers"]))
     changes = {field: {"from": None, "to": value}
                for field, value in snapshot(truck, AUDIT_FIELDS).items()
                if value not in (None, "", {}, False)}
@@ -484,13 +515,15 @@ async def _create_truck(db: AsyncSession, actor_id: uuid.UUID, data: dict,
         changes["containers"] = {"from": [], "to": sorted(data["containers"])}
     audit(db, actor_id=actor_id, entity_type="truck",
           entity_id=str(truck.id), action="create", changes=changes)
-    return truck
+    return truck, moved
 
 
 async def _apply_update(db: AsyncSession, actor_id: uuid.UUID, r: dict,
-                        ref: dict) -> None:
+                        ref: dict) -> dict[uuid.UUID, Truck]:
+    """Apply one approved row. Returns the trucks its crates came off (`put_on_truck`)."""
     truck = await db.get(Truck, uuid.UUID(r["truck_id"]))
     changes: dict = {}
+    moved: dict[uuid.UUID, Truck] = {}
     tracking = dict(truck.tracking_type or {})
     tracking_changed = False
     for col, change in (r["diff"] or {}).items():
@@ -504,19 +537,11 @@ async def _apply_update(db: AsyncSession, actor_id: uuid.UUID, r: dict,
         elif col in REF_COLUMNS:
             setattr(truck, REF_COLUMNS[col], _ref_id(ref, col, change["new"]))
         elif col == "containers":
-            want = _container_ids(ref, r["data"]["containers"])
-            current = set(await db.scalars(
-                select(TruckContainer.container_id)
-                .where(TruckContainer.truck_id == truck.id)))
-            for container_id in current - want:
-                await db.execute(delete(TruckContainer).where(
-                    TruckContainer.truck_id == truck.id,
-                    TruckContainer.container_id == container_id))
-            for container_id in want - current:
-                db.add(TruckContainer(truck_id=truck.id, container_id=container_id))
+            _, moved = await set_crates(db, truck, _container_ids(ref, r["data"]["containers"]))
             # the audit row speaks the single-record endpoint's vocabulary
             # ({from, to} full lists, which auditFormat.ts renders); the
-            # preview/commit response keeps its own {add, remove} diff
+            # preview/commit response keeps its own {add, remove} diff.
+            # `from` is before the file: an earlier row may have taken some.
             changes["containers"] = {
                 "from": sorted(ref["linked"].get(truck.id, {}).values()),
                 "to": sorted(r["data"]["containers"])}
@@ -531,3 +556,4 @@ async def _apply_update(db: AsyncSession, actor_id: uuid.UUID, r: dict,
         await announce_truck_status_changed(
             db, truck, old=changes["status"]["from"], new=changes["status"]["to"],
             actor_id=actor_id)
+    return moved

@@ -29,6 +29,8 @@ ADDED = {
     "ix_truck_containers_container_id":
         "ON public.truck_containers USING btree (container_id)",
 }
+# replaced by a unique index in 0139
+LATER_REPLACED = {"ix_truck_containers_container_id"}
 DROPPED = {
     "raw_scans_scanned_at_idx": "ON public.raw_scans USING btree (scanned_at DESC)",
     "initiative_assets_initiative_idx":
@@ -65,7 +67,8 @@ async def _defs(db):
 async def test_added_indexes_exist_and_dropped_are_gone(db):
     defs = await _defs(db)
     for name, fragment in ADDED.items():
-        assert defs[name].endswith(fragment), (name, defs[name])
+        if name not in LATER_REPLACED:
+            assert defs[name].endswith(fragment), (name, defs[name])
     assert not set(DROPPED) & set(defs)
 
 
@@ -90,7 +93,7 @@ async def test_planner_uses_the_log_index(db):
 
 
 def test_downgrade_restores_the_old_indexes_and_upgrade_again(throwaway_url):
-    _alembic(throwaway_url, "upgrade", "head")
+    _alembic(throwaway_url, "upgrade", "0135")
     _alembic(throwaway_url, "downgrade", "0134")
     sync = throwaway_url.set(drivername="postgresql").render_as_string(hide_password=False)
     with psycopg.connect(sync, autocommit=True) as conn:
@@ -100,7 +103,7 @@ def test_downgrade_restores_the_old_indexes_and_upgrade_again(throwaway_url):
     assert not set(ADDED) & set(defs)
     for name, fragment in DROPPED.items():
         assert defs[name].endswith(fragment), (name, defs[name])
-    _alembic(throwaway_url, "upgrade", "head")
+    _alembic(throwaway_url, "upgrade", "0135")
     with psycopg.connect(sync, autocommit=True) as conn:
         names = {r[0] for r in conn.execute("SELECT indexname FROM pg_indexes").fetchall()}
     assert set(ADDED) <= names and not set(DROPPED) & names

@@ -949,7 +949,8 @@ class Container(Base):
 
 class Truck(Base):
     """A truckload on a move (V2 parity). Status keys live in status_values
-    record_type='truck'; containers ride via truck_containers."""
+    record_type='truck'; containers ride via truck_containers, each on one
+    truck at most."""
 
     __tablename__ = "trucks"
 
@@ -984,7 +985,13 @@ class Truck(Base):
 
 
 class TruckContainer(Base):
+    """A crate on a truck. A crate is on one truck at most, archived and finished
+    trucks included; trucks/crates.py is the only writer."""
+
     __tablename__ = "truck_containers"
+    __table_args__ = (
+        Index("uq_truck_containers_container_id", "container_id", unique=True),
+    )
 
     truck_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("trucks.id", ondelete="CASCADE"), primary_key=True)

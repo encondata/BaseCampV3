@@ -1,7 +1,8 @@
 /**
  * TruckBulkUpload — the /bulk/trucks upload pane: the shared BulkUpload
- * configured for trucks (match by name, per-row update or skip, summary
- * linking to each truck's page).
+ * configured for trucks (match by name, per-row update or skip, a note for
+ * each crate that comes off another truck, summary linking to each truck's
+ * page).
  */
 import {
   commitTruckBulk,
@@ -21,7 +22,12 @@ const CONFIG: BulkUploadConfig<TruckBulkRowResult, TruckBulkAppliedRow> = {
   noun: 'truck',
   newLabel: 'new truck',
   errors: TRUCK_BULK_ERRORS,
-  preview: (file, name) => previewTruckBulk(file, name),
+  preview: async (file, name) => {
+    const result = await previewTruckBulk(file, name);
+    return { ...result, rows: result.rows.map((r) => ({
+      ...r, notes: r.crate_moves.map((m) => `${m.container} comes off ${m.from_truck}`),
+    })) };
+  },
   commit: (rows, approved, source) => commitTruckBulk(rows, approved, source),
   idOf: (r) => r.truck_id,
   summary: {

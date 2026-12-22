@@ -1637,6 +1637,8 @@ export interface TruckBulkRowResult {
   matched_name: string | null;
   errors: string[];
   diff: BulkDiff | null;
+  /** The crates this row takes off another truck, and which one. */
+  crate_moves: { container: string; from_truck: string }[];
   truck_id: string | null;
   cells: Record<string, string>;
   data: Record<string, unknown> | null;

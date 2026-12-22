@@ -242,6 +242,44 @@ async def test_portal_patch_container_changes_make_load_and_unload_events(
     assert all(e["actor_name"] for e in events)
 
 
+async def test_the_truck_a_crate_came_off_gets_an_unload_event(client, db, seeded_user):
+    """Loaded on one truck from the kiosk, then moved to the other in the
+    portal: each time the truck it left says so, by the way it happened."""
+    from tests.test_kiosk_trucks_api import _post, _seed
+    hdrs = await login(client)
+    *_, truck, other, crate, _crate2, _asset = await _seed(db)
+    db.add(TruckContainer(truck_id=other.id, container_id=crate.id))
+    await db.commit()
+    truck_id, other_id, crate_id = truck.id, other.id, crate.id
+    assert (await _post(client, hdrs, truck_id, crate_id)).status_code == 200
+    kiosk = (await _feed(client, hdrs))["events"]
+    assert {(e["truck_name"], e["kind"], e["container_name"], e["via"]) for e in kiosk} == {
+        ("TRUCK-1", "load", "LOAD-CRATE-1", "kiosk"),
+        ("TRUCK-2", "unload", "LOAD-CRATE-1", "kiosk")}
+
+    resp = await client.patch(f"/trucks/{other_id}", headers=hdrs,
+                              json={"container_ids": [str(crate_id)]})
+    assert resp.status_code == 200, resp.text
+    portal = (await _feed(client, hdrs))["events"][:2]
+    assert {(e["truck_name"], e["kind"], e["container_name"], e["via"]) for e in portal} == {
+        ("TRUCK-2", "load", "LOAD-CRATE-1", "portal"),
+        ("TRUCK-1", "unload", "LOAD-CRATE-1", "portal")}
+    assert all(e["actor_name"] for e in kiosk + portal)
+
+
+async def test_a_crate_taken_off_by_the_upgrade_says_no_way(client, db, seeded_user):
+    """Migration 0139's rows: nobody did it, from nowhere in particular."""
+    hdrs = await login(client)
+    t = await _truck(db, "Rig M")
+    _audit(db, t.id, 1, "update", {
+        "containers": {"from": ["Crate X"], "to": []},
+        "note": "The crate was on two trucks; the most recent one keeps it."})
+    await db.commit()
+    [ev] = (await _feed(client, hdrs))["events"]
+    assert (ev["kind"], ev["container_name"], ev["via"], ev["actor_name"]) == (
+        "unload", "Crate X", None, None)
+
+
 async def test_deleted_container_has_no_name_or_count(client, db, seeded_user):
     hdrs = await login(client)
     t = await _truck(db, "Rig D")

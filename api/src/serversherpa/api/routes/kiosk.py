@@ -122,6 +122,9 @@ from serversherpa.status.availability import (
     includes_developer_only, is_developer, pickable_asset_statuses, surface_for_sub_type,
 )
 from serversherpa.status.labels import UNKNOWN_COLOR, status_labels
+from serversherpa.trucks.crates import (
+    audit_taken_off, current_truck, lock_for_loading, put_on_truck, take_off_truck,
+)
 from serversherpa.wiki.share_links import IpRateLimiter
 
 router = APIRouter(prefix="/kiosk", tags=["kiosk"])
@@ -2539,13 +2542,13 @@ async def load_truck_container(
     it, in ONE transaction (the Containers shape), so a crate never moves
     without the scan or the other way round.
 
-    Trucks carry CONTAINERS. `truck_containers` is keyed on (truck_id,
-    container_id) and there is no asset-to-truck link at all, so an asset
-    scanned at the kiosk is resolved to its container there and this
+    Trucks carry CONTAINERS. There is no asset-to-truck link at all, so an
+    asset scanned at the kiosk is resolved to its container there and this
     endpoint only ever sees a container id. A crate rides one truck at a
-    time, so loading one that is already on a DIFFERENT truck is a MOVE,
-    not an error — the old row is deleted, the new one inserted, and
-    `moved_from` names the truck it came off so the screen can say so.
+    time, in the portal and the truck import too (trucks/crates.py), so
+    loading one that is already on a DIFFERENT truck is a MOVE, not an
+    error — it comes off the old truck, which gets an audit row of its own,
+    and `moved_from` names that truck so the screen can say so.
     Loading onto the truck it is already on is a no-op: nothing changed,
     so there is no second audit row — but the scan is still written,
     because the operator really did wave something at a reader.
@@ -2596,14 +2599,11 @@ async def load_truck_container(
             and await db.get(Initiative, body.initiative_id) is None):
         raise _err(422, "bad_initiative")
 
-    # Which truck is carrying this crate now. The primary key allows a
-    # crate on two trucks in principle; the kiosk and the portal both
-    # treat it as one, so the first row found is the holder.
-    current = (await db.execute(
-        select(TruckContainer, Truck)
-        .join(Truck, Truck.id == TruckContainer.truck_id)
-        .where(TruckContainer.container_id == container.id))).first()
-    link, holder = current if current else (None, None)
+    # Which truck is carrying this crate now, archived trucks included.
+    # Locked first, so of two kiosks with one crate the second reads where
+    # the first put it.
+    await lock_for_loading(db, [container.id], [truck.id])
+    holder = await current_truck(db, container.id)
 
     now = datetime.now(UTC)
     asset_count = await db.scalar(
@@ -2613,16 +2613,12 @@ async def load_truck_container(
     already_there = False
 
     if body.action == "load":
-        if link is not None and holder.id == truck.id:
+        if holder is not None and holder.id == truck.id:
             already_there = True
         else:
-            if link is not None:
-                moved_from = KioskTruckRef(id=holder.id, name=holder.name)
-                await db.delete(link)
-                await db.flush()
-                holder.updated_at = now
-            db.add(TruckContainer(truck_id=truck.id, container_id=container.id))
-            truck.updated_at = now
+            moved = await put_on_truck(db, truck, [container.id])
+            if came_off := moved.get(container.id):
+                moved_from = KioskTruckRef(id=came_off.id, name=came_off.name)
             audit(db, actor_id=actor.person.id, entity_type="truck",
                   entity_id=str(truck.id), action="kiosk_truck_load",
                   changes={"container_id": str(container.id),
@@ -2630,13 +2626,13 @@ async def load_truck_container(
                            "asset_count": asset_count,
                            "from_truck": moved_from.name if moved_from else None,
                            "device": device.name})
+            await audit_taken_off(db, actor.person.id, moved, via="kiosk")
     else:
-        if link is None or holder.id != truck.id:
+        if holder is None or holder.id != truck.id:
             extra = ({"truck_id": str(holder.id), "truck_name": holder.name}
                      if holder is not None else {})
             raise _err(409, "not_on_truck", **extra)
-        await db.delete(link)
-        truck.updated_at = now
+        await take_off_truck(db, truck, [container.id])
         audit(db, actor_id=actor.person.id, entity_type="truck",
               entity_id=str(truck.id), action="kiosk_truck_unload",
               changes={"container_id": str(container.id),
