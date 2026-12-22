@@ -12,7 +12,6 @@ from serversherpa.trucks import bulk_import
 from serversherpa.trucks.crates import current_truck, put_on_truck, set_crates
 from tests.test_trucks_api import _staff_without
 
-
 MAY_CHANGE = AccessInfo(perms={"trucks": {"add": True, "change": True}})
 
 
