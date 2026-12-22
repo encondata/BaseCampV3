@@ -3,6 +3,9 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
+
+from serversherpa.api.routes.scans import scan_daily_stats
 
 from serversherpa.db.models import (
     Asset, Container, Person, PersonRole, ProcessedScan, RawScan, Site,
@@ -225,7 +228,8 @@ async def test_daily_counts_include_matched_scans(client, db, seeded_user):
     of that day."""
     hdrs = await login(client)
     asset = Asset(name="srv-day", serial_number="SN-DAY")
-    db.add(asset)
+    box = Container(name="Crate D")
+    db.add_all([asset, box])
     await db.flush()
     today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     db.add_all([
@@ -234,11 +238,22 @@ async def test_daily_counts_include_matched_scans(client, db, seeded_user):
         _processed(asset.id, today - timedelta(seconds=1), 902),
         # outside the 7-day window
         _processed(asset.id, today - timedelta(days=7), 903),
+        ProcessedScan(
+            scanned_value="EPC-BOX", scan_type="rfid", scanned_at=today,
+            processed_at=today, match_type="container", container_id=box.id,
+            raw_scan_id=904),
     ])
     await db.commit()
 
     rows = (await client.get("/scans/stats/daily?days=7", headers=hdrs)).json()
-    assert [r["count"] for r in rows] == [0, 0, 0, 0, 0, 1, 2]
+    assert [r["count"] for r in rows] == [0, 0, 0, 0, 0, 1, 3]
+
+    # the days stay UTC days whatever the database session's time zone is;
+    # SET LOCAL ends with the transaction, so no other test sees it
+    await db.execute(text("SET LOCAL TIME ZONE 'Asia/Tokyo'"))
+    stats = await scan_daily_stats(db, None, days=7)
+    await db.rollback()
+    assert [s.count for s in stats] == [0, 0, 0, 0, 0, 1, 3]
 
 
 async def test_daily_counts_leave_out_hand_edits(client, db, seeded_user):

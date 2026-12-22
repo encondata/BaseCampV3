@@ -1,8 +1,8 @@
 /**
  * Main Dashboard (/) — the ops landing page. Mission-control layout:
  * KPI band, initiative flight board (the signature element), scan
- * activity (server-aggregated — raw_scans is too big to ship), asset
- * fleet distribution, the site network map, and recent audit activity.
+ * activity (raw and matched scans, server-aggregated: too big to ship),
+ * asset fleet distribution, the site network map, and recent audit activity.
  * Every panel is permission-gated with can(resource) and the page
  * degrades to whatever subset the viewer is allowed to see.
  */

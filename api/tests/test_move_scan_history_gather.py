@@ -306,6 +306,43 @@ async def test_scans_from_another_move_are_left_out(db):
     assert await _counted(db, old) == {"complete"}
 
 
+async def test_scan_naming_another_move_is_left_out_when_the_server_has_one_move(db):
+    server = await _server(db)
+    ini = await _move(db, "Move", server)
+    other = Initiative(name="Other Move", initiative_type="move", status="planned")
+    db.add(other)
+    await db.flush()
+    db.add(_scan(server.id, "complete", T0 + timedelta(hours=1), initiative_id=other.id))
+    await db.commit()
+
+    assert await _counted(db, ini) == set()
+
+
+async def test_scan_naming_the_later_move_is_left_out_of_the_first(db):
+    """Even one taken before the later roster had the server."""
+    server = await _server(db)
+    first = await _move(db, "First", server)
+    second = await _move(db, "Second", server, added_at=T0 + timedelta(days=30))
+    db.add(_scan(server.id, "complete", T0 + timedelta(days=1), initiative_id=second.id))
+    await db.commit()
+
+    assert await _counted(db, first) == set()
+    assert await _counted(db, second) == {"complete"}
+
+
+async def test_another_servers_move_does_not_hold_back_a_scan_naming_no_move(db):
+    server = await _server(db)
+    ini = await _move(db, "Move", server)
+    neighbor = Asset(legacy_id=501, serial_number="SN-N", name="Neighbor")
+    db.add(neighbor)
+    await db.flush()
+    await _move(db, "Neighbor Move", neighbor)
+    db.add(_scan(server.id, "complete", T0 + timedelta(hours=1)))
+    await db.commit()
+
+    assert await _counted(db, ini) == {"complete"}
+
+
 async def test_off_move_sightings_are_left_out(db):
     server = await _server(db)
     ini = await _move(db, "Move", server)
@@ -359,6 +396,8 @@ async def test_old_scan_between_two_rosters_counts_for_the_first_move_only(db):
         _scan(server.id, "complete", T0 + timedelta(days=1)),
         # taken the moment the first roster got the server
         _scan(server.id, "qa", T0),
+        # taken the moment the second roster got it: neither move's
+        _scan(server.id, "labeled", T0 + timedelta(days=30)),
     ])
     await db.commit()
 
