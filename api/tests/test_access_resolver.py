@@ -282,7 +282,7 @@ async def test_each_client_gets_what_the_role_there_grants(db):
     assert access.clients_with("clients", "change") == {a}
     assert access.clients_with("clients", "view") == {a, b}
     assert (access.rank_at(a), access.rank_at(b)) == (30, 10)
-    assert access.org_ranks == {a: 30, b: 10} and access.base_rank == 0
+    assert access.org_ranks == {a: 30, b: 10}
     # "anywhere" keeps its meaning
     assert access.can("clients", "change") is True
     assert access.max_rank == 30 and access.client_ids == {a, b}
@@ -380,7 +380,17 @@ async def test_a_workers_own_role_does_not_count_at_a_partner(db):
     assert access.self_can("workers", "view") is True
     assert access.self_can("partners", "view") is False
     assert access.can("workers", "view") is True
-    assert access.base_rank == 10
+
+
+@pytest.mark.parametrize("own_role", ["worker", "external"])
+async def test_a_role_of_ones_own_gives_no_rank_at_an_organization(db, own_role):
+    """The rank at an organization is the one held there: a worker's or
+    external's own role adds nothing to it."""
+    a, b, p_id, _q = await make_orgs(db)
+    p = await make_contact(db, (own_role, {}), ("client_individual", {"client_id": a}))
+    access = await resolved(db, p)
+    assert access.rank_at(a) == 8
+    assert (access.rank_at(b), access.rank_at(p_id)) == (0, 0)
 
 
 async def test_no_role_of_ones_own_means_no_self_permissions(db):

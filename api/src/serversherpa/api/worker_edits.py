@@ -188,13 +188,15 @@ async def target_rank(db: AsyncSession, person_id: uuid.UUID) -> int:
 def _actor_rank(actor: AuthContext, profile: WorkerProfile | None) -> int:
     """The actor's rank over the worker with this profile: a global actor's
     highest, anyone else's at the partner that supplies the worker. A role
-    at another partner gives no rank here (SS-675). `target_rank` stays the
-    worker's highest anywhere: what these edits reach is their one login."""
+    at another partner, or the actor's own worker role, gives no rank here
+    (SS-675), so nobody but staff has one over a worker with no partner.
+    `target_rank` stays the worker's highest anywhere: what these edits
+    reach is their one login."""
     access = actor.access
     if access.is_global:
         return access.max_rank
     if profile is None or profile.partner_id is None:
-        return access.base_rank
+        return 0
     return access.rank_at(profile.partner_id)
 
 

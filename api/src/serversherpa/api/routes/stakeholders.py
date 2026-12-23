@@ -133,12 +133,13 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: AsyncSession, actor: AuthContext, org_id: uuid.UUID,
         person_id: uuid.UUID, role_name: str | None = None,
     ) -> None:
-        """Both ranks are the ones at this organization: the actor's from
-        `rank_at` (a global actor's highest), the target's from
-        `_target_rank_at`. The target-person check always applies; the
-        new-role check only applies when a role_name is given (i.e. a tier
-        is changing — metadata-only edits skip it per the design spec, and a
-        removal gives no new role)."""
+        """The actor's rank is the one they hold at this organization
+        (`rank_at`; a global actor's highest). The target's also counts
+        their roles tied to no organization (`_target_rank_at`), so a staff
+        member stays out of a contact's reach. The target-person check always
+        applies; the new-role check only applies when a role_name is given
+        (i.e. a tier is changing — metadata-only edits skip it per the design
+        spec, and a removal gives no new role)."""
         actor_rank = actor.access.rank_at(org_id)
         if role_name is not None:
             role = await db.get(Role, role_name)

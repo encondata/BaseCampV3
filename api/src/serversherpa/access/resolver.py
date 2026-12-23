@@ -92,8 +92,6 @@ class AccessInfo:
     self_perms: Perms = field(default_factory=dict)
     # client_id or partner_id -> the highest rank the person holds there
     org_ranks: dict[uuid.UUID, int] = field(default_factory=dict)
-    # the highest rank of the roles tied to no organization
-    base_rank: int = 0
     # client_id -> tier key at that client ("owner", "admin", "viewer" or
     # "individual"), the highest-ranked client_* role when there are two
     client_tiers: dict[uuid.UUID, str] = field(default_factory=dict)
@@ -125,12 +123,12 @@ class AccessInfo:
         return perms.get(resource, {}).get(action, False)
 
     def rank_at(self, org_id: uuid.UUID) -> int:
-        """The person's rank at this client or partner: their role there or
-        one tied to no organization, whichever is higher. A global actor's
-        is their highest."""
+        """The person's rank at this client or partner: the highest role they
+        hold there, 0 with none. Their own (`self`) role, worker or external,
+        adds nothing. A global actor's is their highest."""
         if self.is_global:
             return self.max_rank
-        return max(self.base_rank, self.org_ranks.get(org_id, 0))
+        return self.org_ranks.get(org_id, 0)
 
     def restricted_clients(self) -> dict[
             uuid.UUID, tuple[Literal["viewer", "individual"], frozenset[uuid.UUID]]]:
@@ -221,11 +219,9 @@ def _assemble(grants, by_role: RoleGrants, overrides: Perms,
             info.partner_ids.add(partner_id)
             partner_roles.setdefault(partner_id, set()).add(role)
             info.org_ranks[partner_id] = max(info.org_ranks.get(partner_id, 0), rank)
-        else:
-            info.base_rank = max(info.base_rank, rank)
-            if anchor == "self":
-                self_roles.add(role)
-                self_rank = max(self_rank, rank)
+        elif anchor == "self":
+            self_roles.add(role)
+            self_rank = max(self_rank, rank)
     info.role_names = sorted(set(info.role_names))
     info.is_global = "global" in info.anchors
 
