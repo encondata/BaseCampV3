@@ -9,15 +9,17 @@ of being silently blanked, and labels live in generated_labels rather
 than JSON on the roster row."""
 
 import asyncio
+import contextlib
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from serversherpa.db.engine import get_sessionmaker
+from serversherpa.db.engine import get_engine, get_sessionmaker
 from serversherpa.db.models import (
     Asset, AssetModel, Container, GeneratedLabel, Initiative, InitiativeAsset,
     LabelGenerationRun, LabelTemplate, LabelVocab, Notification, Person, Site,
@@ -229,11 +231,12 @@ async def test_a_server_edited_during_a_run_reads_as_out_of_date(db, monkeypatch
     it is going still gets the old rack's label. It is stored with the values
     it was printed from, never as a match for the new rack: reading it says
     out of date, and the next run replaces only that one."""
+    monkeypatch.setattr(runner_module, "BATCH_SIZE", 1)
     initiative, person, assets, template = await _seed_initiative(db, n_assets=2)
     template.code = "{asset_id}|{destination_raw}"
     await db.commit()
     moved_id = assets[1].id
-    real_upsert = runner_module._upsert_label
+    real_upsert = runner_module._upsert_labels
     edits = 0
 
     async def move_the_server():
@@ -250,7 +253,7 @@ async def test_a_server_edited_during_a_run_reads_as_out_of_date(db, monkeypatch
             edits += 1
             await move_the_server()
 
-    monkeypatch.setattr(runner_module, "_upsert_label", upsert_then_edit)
+    monkeypatch.setattr(runner_module, "_upsert_labels", upsert_then_edit)
     run = _queued_run(initiative.id, person.id)
     db.add(run)
     await db.commit()
@@ -313,8 +316,9 @@ async def test_runner_per_asset_exception_is_recorded_and_run_continues(db):
 async def test_runner_db_failure_on_one_asset_does_not_lose_other_writes_in_batch(db):
     """A REAL failing statement (not a pure-Python exception) for one
     asset must not roll back the OTHER assets' already-executed upserts
-    in the same in-flight batch. `_upsert_label` runs inside its own
-    SAVEPOINT (db.begin_nested()) for exactly this reason — an earlier
+    in the same in-flight batch. `_upsert_labels` runs inside its own
+    SAVEPOINT (db.begin_nested()) for exactly this reason, for the batch
+    and again for each label when the batch is refused — an earlier
     version called Session.rollback() on the whole session instead, which
     discarded every upsert already queued in the batch while `generated`
     kept counting them, so the run reported labels that were never
@@ -322,7 +326,7 @@ async def test_runner_db_failure_on_one_asset_does_not_lose_other_writes_in_batc
 
     The failure is injected by making `render_label` return a None code
     for one asset — `code` is NOT NULL on generated_labels, so the REAL
-    `_upsert_label` (not a stand-in) hits a genuine IntegrityError inside
+    `_upsert_labels` (not a stand-in) hits a genuine IntegrityError inside
     its own db.begin_nested() block. Assert run.generated == the REAL row
     count, not just that the run finishes 'completed'."""
     initiative, person, assets, template = await _seed_initiative(db, n_assets=3)
@@ -509,6 +513,180 @@ async def test_runner_cancel_mid_run_via_second_session(db, monkeypatch):
             Notification.person_id == person.id)) is None
 
 
+# ── writing labels in batches (SS-553) ──────────────────────────────
+
+@contextlib.contextmanager
+def label_inserts():
+    """The INSERT statements on generated_labels run inside the block."""
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("INSERT INTO generated_labels"):
+            statements.append(statement)
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+async def _label_count(db) -> int:
+    return await db.scalar(select(func.count()).select_from(GeneratedLabel))
+
+
+@pytest.mark.parametrize(("batch_size", "statements"), [(200, 1), (10, 3)])
+async def test_a_batch_is_one_statement(db, monkeypatch, batch_size, statements):
+    monkeypatch.setattr(runner_module, "BATCH_SIZE", batch_size)
+    initiative, person, *_ = await _seed_initiative(db, n_assets=25)
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    with label_inserts() as inserts:
+        assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "completed"
+    assert len(inserts) == statements
+    assert (run.processed, run.generated, run.errors) == (25, 25, 0)
+    assert await _label_count(db) == 25
+
+
+async def test_a_batch_can_span_label_types(db):
+    """Each label keeps its own type's template, and the next run finds every
+    one of them current."""
+    initiative, person, assets, top = await _seed_initiative(db, n_assets=3)
+    front = await _seed_template(db, label_type="front", code="F {asset_id}")
+    first, second = (_queued_run(initiative.id, person.id, label_types=["top", "front"])
+                     for _ in range(2))
+    db.add(first)
+    await db.commit()
+    with label_inserts() as inserts:
+        assert await process_run(db, first, sessionmaker=get_sessionmaker()) == "completed"
+    assert len(inserts) == 1
+    labels = (await db.scalars(select(GeneratedLabel))).all()
+    assert {(row.entity_id, row.label_type, row.template_id, row.code) for row in labels} == {
+        *((asset.id, "top", top.id, f"{asset.legacy_id}|{asset.name}|Cisco Nexus 9336C")
+          for asset in assets),
+        *((asset.id, "front", front.id, f"F {asset.legacy_id}") for asset in assets)}
+
+    db.add(second)
+    await db.commit()
+    with label_inserts() as inserts:
+        assert await process_run(db, second, sessionmaker=get_sessionmaker()) == "completed"
+    assert (second.generated, second.skipped) == (0, 6)
+    assert inserts == []
+
+
+def _refuse(monkeypatch, *asset_ids):
+    """Postgres will refuse these assets' labels: text can't hold a NUL."""
+    real = runner_module.render_label
+
+    def render(template, values, **kwargs):
+        code, unknown = real(template, values, **kwargs)
+        return (f"{code}\x00" if values["asset_id"] in asset_ids else code), unknown
+
+    monkeypatch.setattr(runner_module, "render_label", render)
+
+
+async def test_one_refused_label_costs_only_itself(db, monkeypatch):
+    initiative, person, assets, _ = await _seed_initiative(db, n_assets=12)
+    _refuse(monkeypatch, "9005")
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    with label_inserts() as inserts:
+        assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "completed"
+    assert len(inserts) == 1 + 12                       # the batch, then one by one
+    assert (run.processed, run.generated, run.errors) == (12, 11, 1)
+    (error,) = run.error_details
+    assert (error["item"], error["label_type"]) == ("SN-5", "top")
+    assert run.error_summary == {error["type"]: 1}
+    assert "invalid byte sequence" in error["message"]
+    written = set(await db.scalars(select(GeneratedLabel.entity_id)))
+    assert written == {asset.id for asset in assets} - {assets[5].id}
+
+
+async def test_a_refused_batch_is_logged_without_what_the_labels_say(db, monkeypatch, caplog):
+    """Once, not once per label. The error itself holds the SQL and the
+    labels' values, so only its type is logged."""
+    initiative, person, *_ = await _seed_initiative(db, n_assets=12)
+    _refuse(monkeypatch, "9005")
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    with caplog.at_level(logging.INFO, logger=runner_module.logger.name):
+        assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "completed"
+    (warning,) = [r for r in caplog.records if r.name == runner_module.logger.name]
+    assert warning.levelno == logging.WARNING
+    (error_type,) = run.error_summary
+    assert error_type in warning.getMessage() and "12 label(s)" in warning.getMessage()
+    assert "Nexus 9336C" not in caplog.text                  # every label prints it
+    assert "INSERT" not in caplog.text
+
+
+async def test_error_rows_are_in_roster_order(db, monkeypatch):
+    """A refused label is only known at the end of the batch. Its error row
+    still goes before those of later assets, so the cap drops the same ones."""
+    monkeypatch.setattr(runner_module, "ERROR_DETAILS_MAX", 4)
+    initiative, person, *_ = await _seed_initiative(db, n_assets=7)
+    _refuse(monkeypatch, "9001", "9002", "9004", "9006")
+    render = runner_module.render_label
+
+    def render_or_fail(template, values, **kwargs):
+        if values["asset_id"] in ("9000", "9003", "9005"):
+            raise ValueError("boom")
+        return render(template, values, **kwargs)
+
+    monkeypatch.setattr(runner_module, "render_label", render_or_fail)
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "completed"
+    assert (run.generated, run.errors) == (0, 7)
+    assert [error["item"] for error in run.error_details] == ["SN-0", "SN-1", "SN-2", "SN-3"]
+
+
+async def test_regenerate_replaces_every_field(db):
+    initiative, person, _, template = await _seed_initiative(db, n_assets=5)
+    template.code = "{asset_id}|{destination_raw}"
+    first = _queued_run(initiative.id, person.id)
+    db.add(first)
+    await db.commit()
+    assert await process_run(db, first, sessionmaker=get_sessionmaker()) == "completed"
+    before = {row.entity_id: row for row in await db.scalars(select(GeneratedLabel))}
+
+    template.code, template.version = "v2 {asset_id}|{destination_raw}", template.version + 1
+    await db.execute(update(InitiativeAsset).values(destination_rack="NAP11 NEW"))
+    await db.execute(update(GeneratedLabel).values(stale=True))
+    second = _queued_run(initiative.id, person.id, regenerate_existing=True)
+    db.add(second)
+    await db.commit()
+    assert await process_run(db, second, sessionmaker=get_sessionmaker()) == "completed"
+    assert second.generated == 5
+
+    async with get_sessionmaker()() as reader:
+        after = {row.entity_id: row for row in await reader.scalars(select(GeneratedLabel))}
+    assert {row.id for row in after.values()} == {row.id for row in before.values()}
+    for entity_id, row in after.items():
+        assert row.code == f"v2 {row.values['asset_id']}|NAP11 NEW"
+        assert row.values["destination_raw"] == "NAP11 NEW"
+        assert row.values["asset_id"] == before[entity_id].values["asset_id"]
+        assert row.template_version == template.version
+        assert (row.run_id, row.stale) == (second.id, False)
+        assert row.generated_at > before[entity_id].generated_at
+
+
+async def test_cancel_keeps_the_written_batch(db, monkeypatch):
+    monkeypatch.setattr(runner_module, "BATCH_SIZE", 10)
+    initiative, person, *_ = await _seed_initiative(db, n_assets=25)
+    run = _queued_run(initiative.id, person.id)
+    run.cancel_requested = True                 # looked at after each batch
+    db.add(run)
+    await db.commit()
+    assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "canceled"
+    assert (run.processed, run.generated) == (10, 10)
+    assert await _label_count(db) == 10
+
+
 # ── jobs.claim_next / requeue_stale ─────────────────────────────────
 
 async def test_claim_next_oldest_first_skip_locked_and_requeue_stale(db):
@@ -564,6 +742,62 @@ async def test_claim_next_oldest_first_skip_locked_and_requeue_stale(db):
     assert await requeue_stale(db) == 1
     await db.refresh(no_heartbeat)
     assert no_heartbeat.status == "queued"
+
+
+async def kill_connection(session):
+    """End the session's connection from the server's side, as a Postgres
+    restart does, and wait until the server has."""
+    pid = await session.scalar(text("SELECT pg_backend_pid()"))
+    async with get_sessionmaker()() as other:
+        assert await other.scalar(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid})
+
+
+async def test_a_lost_connection_fails_the_run_with_its_own_error(db, monkeypatch):
+    """Not one error per asset until the session refuses to go on."""
+    initiative, person, *_ = await _seed_initiative(db, n_assets=3)
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    run_id, upserts = run.id, 0
+    real_upsert = runner_module._upsert_labels
+
+    async def lose_the_connection(session, labels):
+        nonlocal upserts
+        upserts += 1
+        await kill_connection(session)
+        await real_upsert(session, labels)
+
+    monkeypatch.setattr(runner_module, "_upsert_labels", lose_the_connection)
+    assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "failed"
+    assert upserts == 1
+    async with get_sessionmaker()() as fresh:
+        row = await fresh.get(LabelGenerationRun, run_id)
+        assert row.status == "failed" and "connection is closed" in row.error
+
+
+async def test_a_connection_lost_while_writing_one_by_one_fails_the_run(db, monkeypatch):
+    """The batch is refused, and the connection goes at the second label."""
+    initiative, person, *_ = await _seed_initiative(db, n_assets=4)
+    _refuse(monkeypatch, "9000")
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    run_id, sizes = run.id, []
+    real_upsert = runner_module._upsert_labels
+
+    async def lose_the_connection(session, labels):
+        sizes.append(len(labels))
+        if len(sizes) == 3:
+            await kill_connection(session)
+        await real_upsert(session, labels)
+
+    monkeypatch.setattr(runner_module, "_upsert_labels", lose_the_connection)
+    assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "failed"
+    assert sizes == [4, 1, 1]
+    async with get_sessionmaker()() as fresh:
+        row = await fresh.get(LabelGenerationRun, run_id)
+        assert row.status == "failed" and "connection is closed" in row.error
+        assert await _label_count(fresh) == 0
 
 
 # ── worker.run_once ──────────────────────────────────────────────────
@@ -847,7 +1081,7 @@ async def test_migration_0055_schema_and_unique_indexes(db):
     await db.rollback()
 
 
-async def test_runner_upsert_survives_postgres_generic_plan_switch(db):
+async def test_runner_upsert_survives_postgres_generic_plan_switch(db, monkeypatch):
     """Regression: the ON CONFLICT target for generated_labels includes
     `coalesce(initiative_id, <nil uuid>)`. When that nil uuid was a bound
     parameter, Postgres matched the unique index only while asyncpg's
@@ -855,7 +1089,9 @@ async def test_runner_upsert_survives_postgres_generic_plan_switch(db):
     to a generic plan, the parameter no longer folds to the index constant,
     and EVERY label from the sixth on failed with "no unique or exclusion
     constraint matching the ON CONFLICT specification". Eight assets in one
-    session crosses that threshold; the sentinel must render inline."""
+    session, each a batch (and so a statement) of its own, crosses that
+    threshold; the sentinel must render inline."""
+    monkeypatch.setattr(runner_module, "BATCH_SIZE", 1)
     initiative, person, assets, template = await _seed_initiative(db, n_assets=8)
     run = _queued_run(initiative.id, person.id, label_types=["top"])
     db.add(run)

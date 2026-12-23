@@ -1,9 +1,11 @@
 """The label-worker loop (`serversherpa label-worker`) — a separate
-process from the API, mirroring reports/worker.py: claims queued
-label_generation_runs, renders every requested label type through
-`runner.process_run`, and survives DB blips the same way (a claim
-failure or stale-sweep failure is logged once and retried, never kills
-the loop; the heartbeat keeps beating regardless)."""
+process from the API, mirroring reports/worker.py. Each pass it makes new
+labels for assets whose location was updated (`refresh.refresh_once`), then
+claims a queued label_generation_run and renders every requested label type
+through `runner.process_run`. It survives DB blips as the report worker does
+(a failing refresh, claim or stale sweep is logged once and retried, never
+kills the loop and never holds up the others; the heartbeat keeps beating
+regardless)."""
 
 import asyncio
 import logging
@@ -12,6 +14,7 @@ from datetime import UTC, datetime
 
 from serversherpa.db.models import LabelGenerationRun
 from serversherpa.labels.generate.jobs import claim_next, requeue_stale
+from serversherpa.labels.generate.refresh import refresh_once
 from serversherpa.labels.generate.runner import process_run
 
 logger = logging.getLogger("serversherpa.labels.generate.worker")
@@ -67,6 +70,20 @@ async def _sweep_stale(maker, state: dict) -> None:
         state["failed"] = True
 
 
+async def _refresh(maker, state: dict) -> bool:
+    """One batch of label refreshes. It only raises when the database is
+    down: log once per outage, same rule as the claim check."""
+    try:
+        worked = await refresh_once(maker)
+        state["failed"] = False
+        return worked
+    except Exception:
+        if not state["failed"]:
+            logger.warning("could not work on the label refresh queue — retrying", exc_info=True)
+        state["failed"] = True
+        return False
+
+
 async def run_forever(poll_seconds: float = 2.0) -> None:
     from serversherpa.db.engine import get_sessionmaker
     from serversherpa.system.admin_config import poll_workers_paused
@@ -76,6 +93,7 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     install("label-worker")
     pause_state = {"paused": False}
     check_state: dict = {}
+    refresh_state = {"failed": False}
     claim_state = {"failed": False}
     sweep_state = {"failed": False}
     heartbeat = start_heartbeat("label-worker", "worker", meta_fn=lambda: dict(pause_state))
@@ -83,7 +101,7 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
     try:
         await _sweep_stale(maker, sweep_state)          # startup sweep
         swept_at = time.monotonic()
-        logger.info("label worker online — watching the queue")
+        logger.info("label worker online — watching the queues")
         while True:
             if await poll_workers_paused(maker, check_state):
                 if not pause_state["paused"]:
@@ -97,6 +115,7 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
             if time.monotonic() - swept_at >= STALE_SWEEP_SECONDS:
                 swept_at = time.monotonic()
                 await _sweep_stale(maker, sweep_state)
+            refreshed = await _refresh(maker, refresh_state)
             try:
                 worked = await run_once(maker)
                 claim_state["failed"] = False
@@ -105,7 +124,7 @@ async def run_forever(poll_seconds: float = 2.0) -> None:
                     logger.warning("could not poll the label queue — retrying", exc_info=True)
                 claim_state["failed"] = True
                 worked = False
-            if not worked:
+            if not (refreshed or worked):
                 await asyncio.sleep(poll_seconds)
     finally:
         heartbeat.cancel()
