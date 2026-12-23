@@ -2190,6 +2190,22 @@ class GeneratedLabel(Base):
     stale: Mapped[bool] = mapped_column(server_default=text("false"))
 
 
+class LabelRefresh(Base):
+    """One asset whose location was updated on an initiative, waiting for
+    `label-worker` to generate its labels again (0141,
+    labels/generate/refresh.py). The edit adds the row, the worker deletes
+    it. An asset can have more than one: an edit during a refresh adds its
+    own row rather than wait for the worker's lock on the first."""
+    __tablename__ = "label_refresh_queue"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()"))
+    initiative_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("initiatives.id", ondelete="CASCADE"))
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
+
+
 class ReportDefinition(Base):
     """The Reports page's Available tab: a named report type + default
     section options. System rows are seeded and cannot be deleted."""

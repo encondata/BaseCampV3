@@ -890,15 +890,30 @@ def _run_label_worker_process(poll_seconds: float) -> None:
         pass
 
 
+async def _label_worker_once() -> bool:
+    """`label-worker --once`: make every label waiting for a refresh, then
+    process at most one run. Whether there was a run."""
+    from serversherpa.labels.generate import worker
+    from serversherpa.system.db_logging import install
+
+    install("label-worker")
+    maker = get_sessionmaker()
+    while await worker.refresh_once(maker):
+        pass
+    return await worker.run_once(maker)
+
+
 @app.command()
 def label_worker(
     poll_seconds: float = typer.Option(2.0, help="Idle sleep between queue polls"),
-    once: bool = typer.Option(False, help="Process at most one run, then exit"),
+    once: bool = typer.Option(
+        False, help="Empty the refresh queue, process at most one run, then exit"),
     reload: bool = typer.Option(
         False, help="Dev mode: restart the worker whenever api/src changes"),
 ) -> None:
     """Run the label worker — renders queued label_generation_runs into
-    generated_labels rows for every asset on the initiative."""
+    generated_labels rows for every asset on the initiative, and makes new
+    labels for assets whose location was updated (label_refresh_queue)."""
 
     if reload and once:
         typer.secho("--once cannot be combined with --reload", fg="red")
@@ -915,11 +930,10 @@ def label_worker(
     _name_connections("label-worker")
 
     async def _run() -> None:
-        from serversherpa.db.engine import get_sessionmaker
         from serversherpa.labels.generate import worker
 
         if once:
-            worked = await worker.run_once(get_sessionmaker())
+            worked = await _label_worker_once()
             typer.secho("processed 1 run" if worked else "queue empty",
                         fg="green" if worked else "yellow")
         else:

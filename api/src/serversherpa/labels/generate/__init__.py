@@ -9,8 +9,10 @@ renders one label (code or design kind) and reports unknown tokens;
 their template;
 `runner` drives one queued run end to end, walking whichever roster
 (assets or containers) the run's label types call for; `jobs` is the
-run-table queue (claim/requeue, same shape as reports/jobs.py); `worker`
-is the `serversherpa label-worker` process loop.
+run-table queue (claim/requeue, same shape as reports/jobs.py); `refresh`
+makes new labels for assets whose location was updated, outside any run
+(its own queue, filled by the edits); `worker` is the `serversherpa
+label-worker` process loop over both queues.
 
 `enqueue_run` is the single entry point any surface (the future API
 route, other packages) uses to queue a run — it owns label-type and DPI

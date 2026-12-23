@@ -29,7 +29,8 @@ all the same as now; anything else is generated again. The roster is read
 once, at the start of the run. A server edited while the run is going gets
 a label from the values the run read, and that label is stored with those
 same values, so reading it (labels/generate/staleness.py) says it is out of
-date and the next run replaces it.
+date and the next run replaces it. A refresh after a location update
+(labels/generate/refresh.py) waits for the run to finish.
 
 Per type, `run.template_overrides` (validated by `enqueue_run`) wins
 over `select.select_template`'s auto-match. If the override template
@@ -55,7 +56,7 @@ lose_other_writes_in_batch for the regression proof."""
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -121,23 +122,51 @@ class _Existing(NamedTuple):
 
 async def _load_existing_for_type(
     db: AsyncSession, initiative_id: uuid.UUID, label_type: str,
-    *, entity_type: str, dpi_key: str,
+    *, entity_type: str, dpi_key: str, entity_ids: Collection[uuid.UUID] | None = None,
 ) -> dict[uuid.UUID, _Existing]:
     """One query per label type instead of one SELECT per row: every
     current `generated_labels` row for this (initiative, entity kind,
-    type, DPI), keyed by entity_id — everything `_generate_one` needs to
-    decide skip vs regenerate."""
-    rows = (await db.execute(select(
+    type, DPI), or only its `entity_ids`, keyed by entity_id — everything
+    `_generate_one` needs to decide skip vs regenerate."""
+    query = select(
         GeneratedLabel.entity_id, GeneratedLabel.template_id,
         GeneratedLabel.template_version, GeneratedLabel.stale, GeneratedLabel.values,
     ).where(GeneratedLabel.entity_type == entity_type,
-           GeneratedLabel.initiative_id == initiative_id,
-           GeneratedLabel.label_type == label_type,
-           GeneratedLabel.dpi_key == dpi_key))).all()
+            GeneratedLabel.initiative_id == initiative_id,
+            GeneratedLabel.label_type == label_type,
+            GeneratedLabel.dpi_key == dpi_key)
+    if entity_ids is not None:
+        query = query.where(GeneratedLabel.entity_id.in_(entity_ids))
+    rows = (await db.execute(query)).all()
     return {entity_id: _Existing(*label) for entity_id, *label in rows}
 
 
-async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID,
+def _prints_at(template: LabelTemplate | None, dpi_key: str) -> bool:
+    """Whether labels can be generated from `template` at `dpi_key`: it is
+    still active, it prints itself (a label builder parent never does, its
+    DPI children do) and it prints at that DPI."""
+    return (template is not None and template.is_active and not template.is_tree_parent
+            and template.dpi_key == dpi_key)
+
+
+class _PrintSetup(NamedTuple):
+    """What `_generate_one` needs of a template besides the template."""
+
+    printed: Callable[[dict[str, str]], dict[str, str]]     # staleness.printed_from
+    size_meta: dict
+    dpi_meta: dict
+
+
+async def _print_setup(db: AsyncSession, template: LabelTemplate) -> _PrintSetup:
+    size_row = await db.get(LabelVocab, ("size", template.size_key))
+    dpi_row = await db.get(LabelVocab, ("dpi", template.dpi_key))
+    return _PrintSetup(printed=printed_from(template),
+                       size_meta=size_row.meta if size_row else {},
+                       dpi_meta=dpi_row.meta if dpi_row else {})
+
+
+async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID,
+                        run_id: uuid.UUID | None,
                         row, label_type: str, entity_type: str, template: LabelTemplate,
                         code: str, values: dict) -> None:
     fields = dict(
@@ -166,19 +195,19 @@ async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID, run_id: u
 
 
 async def _generate_one(
-    db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID,
+    db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID | None,
     regenerate_existing: bool, row, item: str, label_type: str, entity_type: str,
-    template: LabelTemplate, printed: Callable[[dict[str, str]], dict[str, str]],
-    size_meta: dict, dpi_meta: dict,
+    template: LabelTemplate, setup: _PrintSetup,
     move: MoveInputs, seen_unknown: set[str],
     error_summary: dict[str, int], error_details: list[dict],
     existing_by_entity: dict[uuid.UUID, _Existing],
 ) -> str:
-    """Generate (or skip) one roster row's label for one type. Returns
+    """Generate (or skip) one roster row's label for one type, for a run or
+    (`run_id` None) a refresh, labels/generate/refresh.py. Returns
     'generated', 'skipped', or 'error' — errors are recorded onto
     error_summary/error_details here so the caller stays a flat counter
     bump. A label is skipped only when its template, the template's version
-    and the values it was printed from (`printed`, see
+    and the values it was printed from (`setup.printed`, see
     staleness.printed_from) are all still the same. Only `_upsert_label`'s
     statement can fail at the DB level (the skip check is a plain dict
     lookup, not a query); it runs in its own SAVEPOINT so a failure there
@@ -190,10 +219,11 @@ async def _generate_one(
                 and existing.template_id == template.id
                 and existing.template_version == template.version
                 and not existing.stale
-                and not is_out_of_date(existing.values, values, printed)):
+                and not is_out_of_date(existing.values, values, setup.printed)):
             return "skipped"
 
-        code, unknown = render_label(template, values, size_meta=size_meta, dpi_meta=dpi_meta,
+        code, unknown = render_label(template, values, size_meta=setup.size_meta,
+                                     dpi_meta=setup.dpi_meta,
                                      language_key=template.language_key)
         if design_schema(template) >= 2:
             # a builder label keeps only the fields its design places; a
@@ -316,20 +346,14 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                 # rather than silently reverting to the auto-match the
                 # operator overrode.
                 template = await db.get(LabelTemplate, uuid.UUID(override_id))
-                if template is not None and (
-                        not template.is_active or template.is_tree_parent
-                        or template.dpi_key != dpi_key):
+                if not _prints_at(template, dpi_key):
                     template = None
             else:
                 template = await select_template(db, label_type, template_site_id, dpi_key)
-            size_meta = dpi_meta = printed = None
+            setup: _PrintSetup | None = None
             existing_by_entity: dict[uuid.UUID, _Existing] = {}
             if template is not None:
-                size_row = await db.get(LabelVocab, ("size", template.size_key))
-                dpi_row = await db.get(LabelVocab, ("dpi", template.dpi_key))
-                size_meta = size_row.meta if size_row else {}
-                dpi_meta = dpi_row.meta if dpi_row else {}
-                printed = printed_from(template)
+                setup = await _print_setup(db, template)
                 existing_by_entity = await _load_existing_for_type(
                     db, initiative_id, label_type, entity_type=entity_type, dpi_key=dpi_key)
 
@@ -347,8 +371,7 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                         db, initiative_id=initiative_id, run_id=run_id,
                         regenerate_existing=regenerate_existing, row=row, item=item,
                         label_type=label_type, entity_type=entity_type, template=template,
-                        printed=printed, size_meta=size_meta, dpi_meta=dpi_meta, move=move,
-                        seen_unknown=seen_unknown,
+                        setup=setup, move=move, seen_unknown=seen_unknown,
                         error_summary=error_summary, error_details=error_details,
                         existing_by_entity=existing_by_entity)
                     if outcome == "generated":
