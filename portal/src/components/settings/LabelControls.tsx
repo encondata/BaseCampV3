@@ -24,7 +24,10 @@ export default function LabelControls({ canChange = true }: { canChange?: boolea
   const patch = async (p: Partial<LabelSettings>) => {
     setBusy(true); setError('');
     try { setCfg(await updateLabelSettings(p)); }
-    catch (err) { setError(err instanceof ApiError ? err.message : 'Could not save.'); }
+    catch (err) {
+      // Only read-only mode carries a sentence; any other message is a raw code.
+      setError(err instanceof ApiError && err.code === 'read_only_mode' ? err.message : 'Could not save.');
+    }
     finally { setBusy(false); }
   };
 

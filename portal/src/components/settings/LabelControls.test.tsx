@@ -7,7 +7,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   getLabelSettings: vi.fn(),
   updateLabelSettings: vi.fn(),
-  ApiError: class ApiError extends Error { code = ''; },
+  // Shaped like the real one: the message is the code unless one is given.
+  ApiError: class ApiError extends Error {
+    constructor(public status: number, public code: string, public detail?: unknown, message?: string) {
+      super(message ?? code);
+    }
+  },
 }));
 vi.mock('../../lib/api', () => api);
 
@@ -55,6 +60,33 @@ it('keeps the old value and shows an error when a save fails', async () => {
   expect(await screen.findByText('Could not save.')).toBeTruthy();
   expect(toggle().checked).toBe(false);
   expect(toggle().disabled).toBe(false);
+});
+
+it('shows the plain error, not the code, when the server refuses a save', async () => {
+  api.updateLabelSettings.mockRejectedValue(new api.ApiError(500, 'unknown_error'));
+  render(<LabelControls canChange />);
+  await loaded();
+  await userEvent.click(toggle());
+  expect(await screen.findByText('Could not save.')).toBeTruthy();
+  expect(screen.queryByText('unknown_error')).toBeNull();
+  expect(toggle().checked).toBe(false);
+});
+
+it('shows the read-only mode message when that refuses a save', async () => {
+  api.updateLabelSettings.mockRejectedValue(
+    new api.ApiError(503, 'read_only_mode', undefined, 'The system is in read-only mode.'));
+  render(<LabelControls canChange />);
+  await loaded();
+  await userEvent.click(toggle());
+  expect(await screen.findByText('The system is in read-only mode.')).toBeTruthy();
+});
+
+it('is disabled while a save is pending', async () => {
+  api.updateLabelSettings.mockReturnValue(new Promise(() => {}));
+  render(<LabelControls canChange />);
+  await loaded();
+  await userEvent.click(toggle());
+  expect(toggle().disabled).toBe(true);
 });
 
 it('is disabled until loaded', () => {

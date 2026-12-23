@@ -129,6 +129,15 @@ it('the Labels tab shows the auto-generate switch', async () => {
   expect(screen.queryByRole('heading', { name: 'Administration', level: 3 })).toBeNull();
 });
 
+it('the Labels tab switch is disabled without change', async () => {
+  auth.can.mockImplementation((_resource, action = 'view') => action === 'view');
+  api.getLabelSettings.mockResolvedValue({ auto_generate_on_location_update: true });
+  renderAt('/settings/labels');
+  const sw = screen.getByRole('checkbox', { name: 'Auto generate labels on location update' }) as HTMLInputElement;
+  await waitFor(() => expect(sw.checked).toBe(true));
+  expect(sw.disabled).toBe(true);
+});
+
 it('the Project plans tab shows the plan defaults, read-only without change', async () => {
   auth.can.mockImplementation((_resource, action = 'view') => action === 'view');
   renderAt('/settings/project-plans');
