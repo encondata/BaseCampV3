@@ -14,7 +14,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import DBAPIError
 from typer.testing import CliRunner
 
 from serversherpa import cli
@@ -29,9 +30,9 @@ from serversherpa.db.models import (
     LabelVocab,
     SystemConfig,
 )
+from serversherpa.labels.generate import jobs, worker
 from serversherpa.labels.generate import refresh as refresh_module
 from serversherpa.labels.generate import runner as runner_module
-from serversherpa.labels.generate import worker
 from serversherpa.labels.generate.refresh import (
     LOCATION_FIELDS,
     location_of,
@@ -41,7 +42,7 @@ from serversherpa.labels.generate.refresh import (
 from serversherpa.labels.generate.runner import process_run
 from serversherpa.labels.generate.select import select_template
 from serversherpa.labels.generate.staleness import out_of_date_ids
-from tests.test_label_generate_runner import _queued_run, _seed_initiative
+from tests.test_label_generate_runner import _queued_run, _seed_initiative, kill_connection
 
 
 async def _switch(db, on=True):
@@ -481,6 +482,94 @@ async def test_leaves_rows_another_worker_has(db):
     assert (await db.scalars(select(LabelRefresh.asset_id))).all() == [a.id]
 
 
+async def test_two_workers_never_leave_the_older_location(db, monkeypatch):
+    """Two-slot environments have two label workers on one database. Worker A
+    has read the old location when an edit queues the asset again; worker B
+    must leave that row, or A would write the old label over B's new one."""
+    initiative, person, (asset,), _ = await _move(db, n_assets=1)
+    await _generate(db, initiative, person)
+    await _relocate(initiative, asset, destination_rack="NAP11 OLD")
+    real, worker_b = refresh_module._generate_one, []
+
+    async def edit_and_worker_b_first(*args, **kwargs):
+        monkeypatch.setattr(refresh_module, "_generate_one", real)       # worker A only
+        await _relocate(initiative, asset, destination_rack="NAP11 NEW")
+        worker_b.append(await refresh_once(get_sessionmaker()))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(refresh_module, "_generate_one", edit_and_worker_b_first)
+    assert await refresh_once(get_sessionmaker()) is True                # worker A
+    while await refresh_once(get_sessionmaker()):
+        pass
+    assert await _codes(asset) == {("top", "203"): "9000|NAP11 NEW"}
+    assert worker_b == [False]
+
+
+async def test_a_run_waits_for_the_refresh_in_progress(db, monkeypatch, caplog):
+    """A run another worker claims while its initiative is being refreshed.
+    The two write the same labels in another order, so side by side they
+    would deadlock and one of them would lose labels to it."""
+    initiative, person, assets, _ = await _move(db, n_assets=2)
+    await _template(db, "front")
+    for label_type in ("top", "front"):
+        await _generate(db, initiative, person, label_type=label_type)
+    for asset in assets:
+        await _relocate(initiative, asset, destination_rack="NAP11 R99")
+    run = _queued_run(initiative.id, person.id, label_types=["top", "front"],
+                      regenerate_existing=True)
+    run.status = "queued"
+    db.add(run)
+    await db.commit()
+    real, tasks, order = refresh_module._generate_one, [], []
+
+    async def a_lock_is_waited_for() -> bool:
+        async with get_sessionmaker()() as session:
+            return bool(await session.scalar(text(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                "AND wait_event_type = 'Lock'")))
+
+    async def claim_the_run_halfway(*args, **kwargs):
+        order.append(kwargs["label_type"])
+        if len(order) == 3:                    # both fronts are written, no top yet
+            tasks.append(asyncio.create_task(worker.run_once(get_sessionmaker())))
+            while not (tasks[0].done() or await a_lock_is_waited_for()):
+                await asyncio.sleep(0.02)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(refresh_module, "_generate_one", claim_the_run_halfway)
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        assert await asyncio.wait_for(refresh_once(get_sessionmaker()), timeout=30) is True
+    assert await asyncio.wait_for(tasks[0], timeout=30) is True
+    assert order == ["front", "front", "top", "top"]
+    assert "2 asset(s): 4 generated, 0 skipped, 0 errors" in caplog.text
+
+    async with get_sessionmaker()() as fresh:
+        row = await fresh.get(LabelGenerationRun, run.id)
+        assert (row.status, row.generated, row.errors, row.error_summary) == (
+            "completed", 4, 0, {})
+    for asset in assets:
+        assert await _codes(asset) == dict.fromkeys(
+            [("top", "203"), ("front", "203")], f"{asset.legacy_id}|NAP11 R99")
+    labels = (await _labels()).values()
+    assert {label.run_id for label in labels} == {run.id}           # the run was last
+
+
+async def test_leaves_an_initiative_that_is_locked(db):
+    initiative, person, (asset,), _ = await _move(db, n_assets=1)
+    await _generate(db, initiative, person)
+    await _relocate(initiative, asset, destination_rack="NAP11 R99")
+    async with get_sessionmaker()() as other_worker:
+        assert await jobs.try_lock_labels(other_worker, initiative.id) is True
+        assert await asyncio.wait_for(refresh_once(get_sessionmaker()), timeout=10) is False
+        assert await _queued(db) == 1
+        assert await _codes(asset) == {("top", "203"): "9000|NAP11 R0"}
+        # another initiative's lock is another lock
+        async with get_sessionmaker()() as third:
+            assert await jobs.try_lock_labels(third, uuid.uuid4()) is True
+    assert await refresh_once(get_sessionmaker()) is True          # its transaction ended
+    assert await _codes(asset) == {("top", "203"): "9000|NAP11 R99"}
+
+
 async def test_takes_one_batch_oldest_first(db, monkeypatch):
     monkeypatch.setattr(refresh_module, "BATCH_SIZE", 2)
     initiative, person, assets, _ = await _move(db, n_assets=3)
@@ -520,8 +609,8 @@ async def test_one_broken_asset_does_not_stop_the_rest(db, monkeypatch, caplog, 
     assert "3 asset(s): 2 generated, 0 skipped, 1 errors" in caplog.text
 
 
-@pytest.fixture
-async def one_of_two_fails(db, monkeypatch):
+@pytest.fixture(params=["code", "database"])
+async def one_of_two_fails(db, monkeypatch, request):
     """Two moves with a queued asset each; the one queued first fails to
     refresh: (its asset, the other's asset)."""
     bad, person, (bad_asset,), _ = await _move(db, n_assets=1)
@@ -535,6 +624,8 @@ async def one_of_two_fails(db, monkeypatch):
 
     async def broken(session, initiative_id, *args):
         if initiative_id == bad_id:
+            if request.param == "database":            # an error, not a lost connection
+                await session.execute(text("SELECT 1/0"))
             raise RuntimeError("boom")
         return await real(session, initiative_id, *args)
 
@@ -561,6 +652,40 @@ async def test_the_rows_stay_when_the_database_is_down(db, one_of_two_fails, mon
     with pytest.raises(OSError, match="connection refused"):
         await refresh_once(get_sessionmaker())
     assert await _queued(db) == 2
+
+
+@pytest.mark.parametrize(("module", "step"), [
+    (refresh_module, "_take"),               # before the rows are ours
+    (refresh_module, "load_roster"),
+    (runner_module, "_upsert_label"),        # where one asset's own error is only counted
+    (refresh_module, "_finish"),
+])
+async def test_a_lost_connection_keeps_the_rows(db, monkeypatch, module, step):
+    """A Postgres restart during a refresh costs nothing: the next pass makes
+    the labels."""
+    initiative, person, assets, _ = await _move(db, n_assets=2)
+    await _generate(db, initiative, person)
+    for asset in assets:
+        await _relocate(initiative, asset, destination_rack="NAP11 R99")
+    real = getattr(module, step)
+
+    async def lose_the_connection(session, *args, **kwargs):
+        monkeypatch.setattr(module, step, real)               # this once
+        await kill_connection(session)
+        return await real(session, *args, **kwargs)
+
+    monkeypatch.setattr(module, step, lose_the_connection)
+    with pytest.raises(DBAPIError) as lost:
+        await refresh_once(get_sessionmaker())
+    assert lost.value.connection_invalidated
+    assert await _queued(db) == 2
+    assert [await _codes(asset) for asset in assets] == [
+        {("top", "203"): "9000|NAP11 R0"}, {("top", "203"): "9001|NAP11 R1"}]
+
+    assert await refresh_once(get_sessionmaker()) is True
+    assert [await _codes(asset) for asset in assets] == [
+        {("top", "203"): "9000|NAP11 R99"}, {("top", "203"): "9001|NAP11 R99"}]
+    assert await _queued(db) == 0
 
 
 # ── the worker loop ──────────────────────────────────────────────────

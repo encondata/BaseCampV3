@@ -30,7 +30,9 @@ once, at the start of the run. A server edited while the run is going gets
 a label from the values the run read, and that label is stored with those
 same values, so reading it (labels/generate/staleness.py) says it is out of
 date and the next run replaces it. A refresh after a location update
-(labels/generate/refresh.py) waits for the run to finish.
+(labels/generate/refresh.py) leaves an initiative alone while it has a run
+going, and a run first waits for a refresh already in progress
+(jobs.lock_labels): the two never write one initiative's labels at once.
 
 Per type, `run.template_overrides` (validated by `enqueue_run`) wins
 over `select.select_template`'s auto-match. If the override template
@@ -62,6 +64,7 @@ from typing import NamedTuple
 
 from sqlalchemy import literal_column, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import (
@@ -70,6 +73,7 @@ from serversherpa.db.models import (
 from serversherpa.labels.fields import FT_PREFIX, design_field_keys
 from serversherpa.labels.generate import entity_for_type
 from serversherpa.labels.generate.engine import render_label
+from serversherpa.labels.generate.jobs import lock_labels
 from serversherpa.labels.generate.roster import MoveInputs, load_move, load_roster, row_values
 from serversherpa.labels.generate.select import select_template
 from serversherpa.labels.generate.staleness import is_out_of_date, printed_from
@@ -100,6 +104,12 @@ def _tag_error(error_summary: dict[str, int], error_details: list[dict], *,
     cls = type(exc).__name__
     error_summary[cls] = error_summary.get(cls, 0) + 1
     _record_error(error_details, item=item, label_type=label_type, kind=cls, message=str(exc))
+
+
+def _connection_lost(exc: Exception) -> bool:
+    """The database went away (a restart), which is no fault of the label
+    being written: nothing more can be done in this transaction."""
+    return isinstance(exc, DBAPIError) and exc.connection_invalidated
 
 
 def _item_label(row) -> str:
@@ -211,7 +221,8 @@ async def _generate_one(
     staleness.printed_from) are all still the same. Only `_upsert_label`'s
     statement can fail at the DB level (the skip check is a plain dict
     lookup, not a query); it runs in its own SAVEPOINT so a failure there
-    can't cost the batch's other already-written rows."""
+    can't cost the batch's other already-written rows. A lost connection is
+    raised: it has cost them already."""
     existing = existing_by_entity.get(row.entity_id)
     try:
         values = row_values(template, row, move)
@@ -245,6 +256,8 @@ async def _generate_one(
                             label_type=label_type, entity_type=entity_type, template=template,
                             code=code, values=values)
     except Exception as exc:
+        if _connection_lost(exc):
+            raise
         _tag_error(error_summary, error_details, item=item, label_type=label_type, exc=exc)
         return "error"
     return "generated"
@@ -299,6 +312,12 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
     template_overrides = dict(run.template_overrides or {})
 
     try:
+        # Another worker may be refreshing this initiative: wait for it, and
+        # read the roster after. No refresh starts from here on, because the
+        # claim has already committed `running`, so the lock can go at once.
+        await lock_labels(db, initiative_id)
+        await db.commit()
+
         initiative = await db.get(Initiative, initiative_id)
         if initiative is None:
             raise RuntimeError(f"initiative {initiative_id} not found")

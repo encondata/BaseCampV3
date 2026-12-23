@@ -19,14 +19,35 @@ process until this queue gets real per-worker leasing."""
 
 import os
 import socket
+import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import LabelGenerationRun
 
 STALE_MINUTES = 15
+
+
+# One transaction-scoped advisory lock per initiative, keyed by its id
+# (namespaced so it can't collide with any other advisory lock user). A
+# refresh (refresh.py) holds it while it writes the initiative's labels; a
+# run waits for it once, before it reads its roster (runner.py).
+_LABELS_KEY = "hashtextextended('generated_labels:' || :initiative_id, 0)"
+_LOCK_LABELS_SQL = text(f"SELECT pg_advisory_xact_lock({_LABELS_KEY})")
+_TRY_LOCK_LABELS_SQL = text(f"SELECT pg_try_advisory_xact_lock({_LABELS_KEY})")
+
+
+async def lock_labels(db: AsyncSession, initiative_id: uuid.UUID) -> None:
+    """Wait for the initiative's label lock, then hold it until the
+    transaction ends."""
+    await db.execute(_LOCK_LABELS_SQL, {"initiative_id": str(initiative_id)})
+
+
+async def try_lock_labels(db: AsyncSession, initiative_id: uuid.UUID) -> bool:
+    """`lock_labels` without the wait: False when another transaction has it."""
+    return bool(await db.scalar(_TRY_LOCK_LABELS_SQL, {"initiative_id": str(initiative_id)}))
 
 
 def _worker_id() -> str:

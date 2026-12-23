@@ -566,6 +566,37 @@ async def test_claim_next_oldest_first_skip_locked_and_requeue_stale(db):
     assert no_heartbeat.status == "queued"
 
 
+async def kill_connection(session):
+    """End the session's connection from the server's side, as a Postgres
+    restart does, and wait until the server has."""
+    pid = await session.scalar(text("SELECT pg_backend_pid()"))
+    async with get_sessionmaker()() as other:
+        assert await other.scalar(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid})
+
+
+async def test_a_lost_connection_fails_the_run_with_its_own_error(db, monkeypatch):
+    """Not one error per asset until the session refuses to go on."""
+    initiative, person, *_ = await _seed_initiative(db, n_assets=3)
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    run_id, upserts = run.id, 0
+    real_upsert = runner_module._upsert_label
+
+    async def lose_the_connection(session, **kwargs):
+        nonlocal upserts
+        upserts += 1
+        await kill_connection(session)
+        await real_upsert(session, **kwargs)
+
+    monkeypatch.setattr(runner_module, "_upsert_label", lose_the_connection)
+    assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "failed"
+    assert upserts == 1
+    async with get_sessionmaker()() as fresh:
+        row = await fresh.get(LabelGenerationRun, run_id)
+        assert row.status == "failed" and "connection is closed" in row.error
+
+
 # ── worker.run_once ──────────────────────────────────────────────────
 
 async def test_run_once_end_to_end(db):

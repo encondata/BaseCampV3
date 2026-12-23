@@ -16,12 +16,17 @@ whose printed text is the same is left alone; a label from here has no
 out of date (staleness.py).
 
 The queue: each initiative is refreshed in a transaction of its own that
-locks the rows it works on (SKIP LOCKED, so a second worker takes others)
-and deletes exactly those. A row added meanwhile, even for the same asset,
-stays for the next pass: the worker may have read the roster before that
-edit. An initiative with a run going waits for it, because the run writes
-labels from the roster it read when it started and could put an older
-location back."""
+locks the rows it works on and deletes exactly those. A row added
+meanwhile, even for the same asset, stays for the next pass: the worker may
+have read the roster before that edit.
+
+Two label workers can share a database (two-slot environments always do),
+and whoever writes a label last must be the one who read the location last.
+So one initiative's labels are written by one of them at a time: a refresh
+holds the initiative's lock (jobs.try_lock_labels) from before it takes the
+rows until it commits, and leaves the initiative for a later pass when
+another refresh has it. An initiative with a run going is left as well; a
+run that starts during a refresh waits for it (runner.process_run)."""
 
 import logging
 import uuid
@@ -40,8 +45,10 @@ from serversherpa.db.models import (
     LabelTemplate,
     LabelVocab,
 )
+from serversherpa.labels.generate.jobs import try_lock_labels
 from serversherpa.labels.generate.roster import load_move, load_roster
 from serversherpa.labels.generate.runner import (
+    _connection_lost,
     _generate_one,
     _item_label,
     _load_existing_for_type,
@@ -94,7 +101,8 @@ async def queue_location_refresh(
 
 async def refresh_once(sessionmaker) -> bool:
     """Refresh the labels of one batch of queued assets. False when nothing
-    could be done: the queue is empty, or all of it waits for a run."""
+    could be done: the queue is empty, or all of it waits for a run or is
+    with another worker."""
     async with sessionmaker() as db:
         batch = await _take(db)
     by_initiative: dict[uuid.UUID, list[uuid.UUID]] = {}
@@ -129,11 +137,14 @@ async def _refresh_initiative(
     its rows can't be had after all (another worker, or a run, was first).
 
     An unexpected error costs this initiative's rows, not the others': they
-    are deleted, so they are not tried again forever. When even that fails
-    the database is down; it raises, and the rows are there next time."""
+    are deleted, so they are not tried again forever. When the database is
+    down (the connection is lost, or they can't be deleted either) it
+    raises, and the rows are there next time."""
     taken: list[uuid.UUID] = []
     try:
         async with sessionmaker() as db:                  # closing it rolls back
+            if not await try_lock_labels(db, initiative_id):
+                return False
             rows = await _take(db, row_ids)
             taken = [row.id for row in rows]
             if not taken:
@@ -148,9 +159,9 @@ async def _refresh_initiative(
             logger.warning("initiative %s: %d label(s) could not be generated: %s",
                            initiative_id, counts["error"], error_details)
         return True
-    except Exception:
-        if not taken:
-            raise                                         # the queue itself can't be read
+    except Exception as exc:
+        if not taken or _connection_lost(exc):            # not this initiative's doing
+            raise
         logger.exception("initiative %s: label refresh failed, dropping %d queued asset(s)",
                          initiative_id, len(taken))
     async with sessionmaker() as db:
