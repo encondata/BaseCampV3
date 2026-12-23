@@ -39,6 +39,7 @@ from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.parsing import (
     MAX_BYTES, build_template_csv, build_template_xlsx, template_columns,
 )
+from serversherpa.labels.generate.refresh import LOCATION_FIELDS, queue_location_refresh
 from serversherpa.learning import assign as learning_assign
 from serversherpa.learning import codes as learning_codes
 from serversherpa.learning.invites import send_markers as learning_send_markers
@@ -1274,6 +1275,8 @@ async def update_initiative_asset(
     if "owner" in changes:
         await db.flush()
         await rematch_rows(db, [assoc.id])
+    if not changes.keys().isdisjoint(LOCATION_FIELDS):
+        await queue_location_refresh(db, assoc.initiative_id, [assoc.asset_id])
     if "status" in changes:
         # A status edit is a scan event: record it and run the rules
         # engine here, anchored to THIS initiative. A failing rule rolls
