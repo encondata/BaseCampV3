@@ -22,7 +22,7 @@ const org: OrgItem = {
   notes: null,
   account_manager: { id: 'p1', display_name: 'Jamie Rivera' },
   contact_count: 3, logo_url: null,
-  archived_at: null, created_at: '2026-07-15T00:00:00Z',
+  archived_at: null, created_at: '2026-07-15T00:00:00Z', can_change: true,
 };
 
 /* Fields OrgUpdateIn (api/src/serversherpa/api/routes/stakeholders.py:367-385)

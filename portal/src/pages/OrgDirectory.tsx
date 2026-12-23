@@ -413,6 +413,9 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
 
   const orgResource = cfg.kind === 'client' ? 'clients' : 'partners';
   const canManage = can(orgResource, 'change');
+  // canManage drives the page-level controls; an organization's own controls
+  // also need its can_change (the permission alone means "at some org").
+  const canChangeOrg = (o: OrgItem) => canManage && o.can_change;
   // Archive/unarchive is a soft delete — the server gates it on `delete`
   // (client_owner / vendor_owner hold `change` on their own org but not this).
   const canArchive = can(orgResource, 'delete');
@@ -442,7 +445,7 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
       if (gf) {
         return (
           <GodCell row={o} gf={gf} patch={patchOrg} onRowSaved={replaceRow}
-                   errorMap={ORG_ERRORS} disabled={!canManage} />
+                   errorMap={ORG_ERRORS} disabled={!canChangeOrg(o)} />
         );
       }
     }
@@ -634,9 +637,11 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
                   {god.editing && godFieldFor('primary') && godFieldFor('primary2') ? (
                     <div className="pn god-primary-edit">
                       <GodCell row={o} gf={godFieldFor('primary')!} patch={patchOrg}
-                               onRowSaved={replaceRow} errorMap={ORG_ERRORS} disabled={!canManage} />
+                               onRowSaved={replaceRow} errorMap={ORG_ERRORS}
+                               disabled={!canChangeOrg(o)} />
                       <GodCell row={o} gf={godFieldFor('primary2')!} patch={patchOrg}
-                               onRowSaved={replaceRow} errorMap={ORG_ERRORS} disabled={!canManage} />
+                               onRowSaved={replaceRow} errorMap={ORG_ERRORS}
+                               disabled={!canChangeOrg(o)} />
                     </div>
                   ) : (
                     <div className="pn">
@@ -667,7 +672,7 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
                             url={o.logo_url}
                             entityType={cfg.kind}
                             entityId={o.id}
-                            editable={canManage}
+                            editable={canChangeOrg(o)}
                             size={64}
                             radius={14}
                             onUploaded={() => void load()}
@@ -690,7 +695,7 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
                           <Link className="mini-btn" to={`/stakeholders/${cfg.kind}s/${o.id}`}>
                             Full Details ↗
                           </Link>
-                          {canManage && (
+                          {canChangeOrg(o) && (
                           <button className="mini-btn accent" onClick={() => setEditing(o)}>
                             Edit {cfg.kind}
                           </button>
@@ -731,7 +736,7 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
                           cfg={cfg}
                           orgId={o.id}
                           contacts={contacts[o.id]}
-                          canManage={canManage}
+                          canManage={canChangeOrg(o)}
                           onChanged={(list) => {
                             setContacts((prev) => ({ ...prev, [o.id]: list }));
                             void load(); // refresh contact counts
