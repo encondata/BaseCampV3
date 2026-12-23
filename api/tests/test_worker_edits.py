@@ -175,6 +175,32 @@ async def test_only_a_role_at_the_workers_partner_gives_a_rank_over_them(db):
                 403, {"code": "rank_too_low"}), name
 
 
+async def test_a_first_profile_edit_names_a_partner_only_for_staff(db):
+    """No profile row yet counts as no partner: a vendor contact can't put
+    the worker under one of theirs, and nothing is created."""
+    ours = Partner(name="Ours")
+    db.add(ours)
+    await db.flush()
+    actor = await _vendor(db, ("vendor_owner", ours))
+    worker = await _person(db, "Wan", "Worker")
+
+    with pytest.raises(HTTPException) as exc:
+        await apply_profile_update(db, actor, worker.id,
+                                   {"partner_id": ours.id, "trade": "racking"})
+    assert (exc.value.status_code, exc.value.detail) == (
+        403, {"code": "staff_only_field", "field": "partner_id"})
+    assert await db.get(WorkerProfile, worker.id) is None
+
+    # null is what's stored, so it is dropped and the rest saves
+    changes = await apply_profile_update(db, actor, worker.id,
+                                         {"partner_id": None, "trade": "racking"})
+    assert "partner_id" not in changes and "trade" in changes
+
+    staff = await _actor(db)
+    await apply_profile_update(db, staff, worker.id, {"partner_id": ours.id})
+    assert (await db.get(WorkerProfile, worker.id)).partner_id == ours.id
+
+
 async def test_apply_profile_update_blacklist_needs_note(db):
     actor = await _actor(db)
     worker = await _person(db, "Wan", "Worker")

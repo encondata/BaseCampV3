@@ -626,3 +626,63 @@ async def test_a_workers_rank_elsewhere_still_protects_their_login(
                             json={"status": "blacklist", "status_note": "No show"})
     assert resp.status_code == 403
     assert resp.json()["detail"]["code"] == "rank_too_low"
+
+
+# ── only staff change a worker's partner (SS-675) ───────────────────
+
+
+async def _admin_here_owner_there(db, client):
+    """Partners P1 and P2, a P1 worker with a login who is also an admin
+    contact there (rank 20), and a login that is an admin at P1 and an owner
+    at P2, both allowed to change workers."""
+    p1, p2 = await _partners(db, "VendOne", "VendTwo")
+    await _grant_workers(db, "vendor_admin", "change")
+    await _grant_workers(db, "vendor_owner", "change")
+    worker = await _supplied(db, p1, "Wanda", email="wanda@test.example.com")
+    db.add(PersonRole(person_id=worker.id, role="vendor_admin", partner_id=p1.id))
+    await db.commit()
+    hdrs, _ = await _vendor_login(db, client, "both@test.example.com",
+                                  ("vendor_admin", p1), ("vendor_owner", p2))
+    return p1, p2, worker, hdrs
+
+
+async def test_moving_a_worker_to_borrow_a_higher_rank_is_refused(client, db, seeded_user):
+    """The partner on file decides whose rank counts, so a contact can't move
+    their worker to where they rank higher and blacklist them from there."""
+    p1, p2, worker, hdrs = await _admin_here_owner_there(db, client)
+    url = f"/workers/{worker.id}/profile"
+    blacklist = {"status": "blacklist", "status_note": "No show"}
+
+    for body in ({"partner_id": str(p2.id)}, {"partner_id": None},
+                 {"partner_id": str(p2.id), "trade": "racking", **blacklist}):
+        resp = await client.put(url, headers=hdrs, json=body)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == {"code": "staff_only_field", "field": "partner_id"}
+    resp = await client.put(url, headers=hdrs, json=blacklist)
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["code"] == "rank_too_low"
+
+    profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+    assert (profile.partner_id, profile.trade, profile.status) == (p1.id, None, "active")
+    account = await db.get(UserAccount, worker.id, populate_existing=True)
+    assert account.disabled_at is None
+
+
+async def test_a_form_that_repeats_the_partner_still_saves(client, db, seeded_user):
+    p1, _p2, worker, hdrs = await _admin_here_owner_there(db, client)
+    resp = await client.put(f"/workers/{worker.id}/profile", headers=hdrs,
+                            json={"partner_id": str(p1.id), "trade": "racking"})
+    assert resp.status_code == 204, resp.text
+    profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+    assert (profile.partner_id, profile.trade) == (p1.id, "racking")
+
+
+async def test_staff_still_move_a_worker(client, db, seeded_user):
+    _p1, p2, worker, _hdrs = await _admin_here_owner_there(db, client)
+    staff = await _headers(client)
+    for partner_id in (p2.id, None):
+        resp = await client.put(f"/workers/{worker.id}/profile", headers=staff,
+                                json={"partner_id": partner_id and str(partner_id)})
+        assert resp.status_code == 204, resp.text
+        profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+        assert profile.partner_id == partner_id

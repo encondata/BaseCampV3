@@ -68,8 +68,8 @@ PROFILE_FIELDS = ["partner_id", "trade", "level", "status", "status_note",
                   "will_travel", "travel_region", "travel_restrictions"]
 
 
-def _err(status: int, code: str) -> HTTPException:
-    return HTTPException(status_code=status, detail={"code": code})
+def _err(status: int, code: str, **extra) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, **extra})
 
 
 def _audit_changes(changes: dict, audit_extra: dict | None) -> dict:
@@ -200,6 +200,21 @@ def _actor_rank(actor: AuthContext, profile: WorkerProfile | None) -> int:
     return access.rank_at(profile.partner_id)
 
 
+async def _guard_partner(db: AsyncSession, actor: AuthContext,
+                         person_id: uuid.UUID, data: dict) -> None:
+    """Only staff change which partner a worker belongs to: `_actor_rank`
+    goes by the partner on file, so anyone else could move a worker to where
+    they rank higher (SS-675). A value equal to the stored one (null when
+    there is no profile row yet) is dropped from `data` instead of refused,
+    so a form that sends every field still saves."""
+    if actor.access.is_global or "partner_id" not in data:
+        return
+    profile = await db.get(WorkerProfile, person_id)
+    stored = profile.partner_id if profile is not None else None
+    if data.pop("partner_id") != stored:
+        raise _err(403, "staff_only_field", field="partner_id")
+
+
 async def apply_person_update(
     db: AsyncSession, actor: AuthContext, person: Person, data: dict, *,
     audit_extra: dict | None = None,
@@ -273,7 +288,10 @@ async def apply_profile_update(
     """Apply worker-profile fields (`data` is the request body's
     `model_dump(exclude_unset=True)`), creating the profile row on first
     edit. Entering or leaving blacklist disables or re-enables the
-    target's login. Returns the field diff (without `audit_extra`)."""
+    target's login. Only staff may change the partner (`_guard_partner`).
+    Returns the field diff (without `audit_extra`)."""
+    await _guard_partner(db, actor, person_id, data)
+
     # status is the only NOT NULL column among the mutable fields
     # (db/models.py:251), but the schema types it `str | None` and
     # exclude_unset INCLUDES an explicitly sent null — so `{"status": null}`
