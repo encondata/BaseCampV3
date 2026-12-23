@@ -29,6 +29,7 @@
 - Edit made while a run is processing the same initiative: the label ends up with the newer location. → Task 2
 - One asset's broken template: the other queued assets still get their labels, and the queue does not retry forever. → Task 2
 - Re-import where only some rows moved: only those are queued. → Task 3
+- One label the database refuses inside a batch of 200: the other 199 are written and the counts say so. → Task 5
 
 ---
 
@@ -71,8 +72,8 @@
 **How `refresh_once` works** (the signature does not determine this):
 1. Take up to 200 rows, oldest first, `FOR UPDATE SKIP LOCKED`, leaving out initiatives that have a `running` run. None → return False.
 2. Per initiative: `load_move`, then `load_roster(db, initiative_id, "asset", asset_ids)`. Assets no longer on the initiative are simply absent.
-3. The label types and DPIs to make are the distinct `(label_type, dpi_key)` of the initiative's `generated_labels` with `entity_type = "asset"`.
-4. For each, the template per asset is that of the asset's own label, else that of the initiative's newest label of that type and DPI (`generated_at`). A template that is not active, is a tree parent, or prints at another DPI is replaced by `select_template(db, label_type, destination_site_id or origin_site_id, dpi_key)`. None → log a warning and go on.
+3. The label types and DPIs to make are the distinct `(label_type, dpi_key)` of the initiative's `generated_labels` with `entity_type = "asset"`. When it has none: `FIRST_LABEL_TYPES = ("top", "front")` at `FIRST_LABEL_DPI = "300"`, leaving out a type that is not an active `type` in `label_vocab` or for which `select_template` finds nothing (an info line, not a warning).
+4. For each, the template per asset is that of the asset's own label, else that of the initiative's newest label of that type and DPI (`generated_at`), else `select_template(db, label_type, destination_site_id or origin_site_id, dpi_key)`. A template that is not active, is a tree parent, or prints at another DPI is replaced by the `select_template` choice too. None for a type already in use → log a warning and go on. An asset with no label of that type and DPI is left out when all eight of its location fields are empty.
 5. Generate through the runner's `_generate_one` with `regenerate_existing=False` and `run_id=None`, so an unchanged label is skipped and one asset's error stays its own. Give `_load_existing_for_type` an optional `entity_ids` filter instead of loading every label. Pull the template-usable check and the size/DPI/`printed_from` setup out of `process_run` into helpers both use, rather than copying them.
 6. Delete exactly the rows taken, commit, log one info line per initiative (assets, generated, skipped, errors) and a warning with the details when there were errors.
 7. An unexpected exception for one initiative: roll back, log it with its traceback, then delete that initiative's taken rows in a new session so they are not retried forever. If that delete fails too (the database is down), let it raise; the rows stay and are tried again. Other initiatives' rows must not be lost to it: process one initiative per transaction.
@@ -85,8 +86,10 @@
   - `test_location_of_ignores_equal_numbers`: `Decimal("12")` and `Decimal("12.0")` give equal tuples; changing any one of the eight fields gives a different tuple (parametrize over `LOCATION_FIELDS`).
   - `test_refresh_replaces_only_the_moved_assets_label`: template code `{asset_id}|{destination_raw}`; change one asset's `destination_rack` to `NAP11 R99`; after `refresh_once` that label's code holds `NAP11 R99`, its `run_id` is NULL, the other labels' `generated_at` is unchanged, `out_of_date_ids` is empty and the queue is empty.
   - `test_refresh_covers_every_type_and_dpi_in_use`: labels at `top`/203 and `rail`/300 → both replaced.
-  - `test_initiative_without_labels_gets_none`: no labels, queue emptied, returns True.
-  - `test_asset_without_a_label_gets_the_types_in_use`.
+  - `test_first_labels_are_top_and_front_at_300`: no labels on the initiative, active `top` and `front` templates at 300 and a `rail` one → a `top` and a `front` label at 300, no `rail`.
+  - `test_first_labels_skip_a_type_without_a_template_or_switched_off`: only `top` has a template → only `top`; with neither → no labels, queue emptied, returns True, no warning logged; `front` inactive in `label_vocab` → only `top`.
+  - `test_asset_without_a_label_gets_the_types_in_use`: siblings have `top`/203 only → it gets `top`/203 and no `front`.
+  - `test_empty_location_makes_no_first_label`: all eight fields empty and no label → none; an asset that has a label and whose location was cleared → its label is replaced.
   - `test_keeps_the_hand_picked_template`: the label came from a template that `select_template` would not choose; the refresh still uses it.
   - `test_switched_off_template_falls_back_to_the_automatic_choice`, and `test_no_usable_template_keeps_the_old_label` (old code unchanged, queue empty, warning logged).
   - `test_unchanged_text_is_skipped`: a template that prints only the source, destination edited → `generated_at` unchanged.
@@ -104,7 +107,7 @@
 ### Task 3: The two places a location is edited (API)
 
 **Files:**
-- Modify: `api/src/serversherpa/api/routes/initiatives.py` (`update_initiative_asset`), `api/src/serversherpa/imports/move_assets.py` (`run_import`)
+- Modify: `api/src/serversherpa/api/routes/initiatives.py` (`update_initiative_asset`), `api/src/serversherpa/imports/move_assets.py` (`run_import`; the move setup wizard calls it too)
 - Test: `api/tests/test_label_refresh_triggers.py`
 
 **Interfaces:**
@@ -117,10 +120,11 @@
   - `test_same_value_queues_nothing`: `destination_ru` 12 saved over 12, and `source_rack` `""` over NULL.
   - `test_failed_rule_leaves_no_queue_row`: location and status in one PATCH, the rule fails → 409 and an empty queue (see how existing tests make a rule fail).
   - `test_reimport_queues_only_the_moved_rows`: three rows imported, imported again with one `destination_rack` changed → one row.
-  - `test_first_import_queues_nothing`, `test_reimport_with_the_switch_off_queues_nothing`, `test_import_check_queues_nothing` (`write=False`).
+  - `test_first_import_queues_the_rows_with_a_location`: three new rows, one with none of the eight fields → two rows queued.
+  - `test_import_with_the_switch_off_queues_nothing`, `test_import_check_queues_nothing` (`write=False`), `test_uncommitted_import_queues_in_the_same_transaction` (`commit=False`, rolled back → empty queue).
   - `test_edit_to_new_label`: labels generated, PATCH the destination, `refresh_once` → `GET /labels/generated` for that asset has the new location and `stale` false.
 - [ ] **Step 2: Run**; expected: FAIL, no rows.
-- [ ] **Step 3: Implement.** Route: after the field diff, when any `LOCATION_FIELDS` is in `changes`. Import: compare `location_of(assoc)` around `_apply_row`, only for serials in `already_on_move`; queue each batch's moved assets in that batch's own transaction (beside the Owner re-match), including the last one and a cancelled import's.
+- [ ] **Step 3: Implement.** Route: after the field diff, when any `LOCATION_FIELDS` is in `changes`. Import: compare `location_of(assoc)` around `_apply_row`; a new roster row counts when any of its eight fields is filled in, an existing one when any changed. Queue each batch's assets in that batch's own transaction (beside the Owner re-match), including the last one and a cancelled import's.
 - [ ] **Step 4: Run** the new file plus `tests/test_initiative_assets_api.py tests/test_move_asset_import_commit.py tests/test_move_asset_import_api.py tests/test_generated_serials.py` and the move setup tests; expected: PASS.
 - [ ] **Step 5: Commit** `feat(api): location edits and re-imports queue the asset's labels`.
 
@@ -134,10 +138,37 @@
 - Consumes: `GET`/`PUT /system/labels` (Task 1).
 - Produces: `interface LabelSettings { auto_generate_on_location_update: boolean }`, `getLabelSettings()`, `updateLabelSettings(patch: Partial<LabelSettings>)`, `LabelControls({ canChange })`.
 
-**Copy:** section heading `Labels`; section text `How asset labels are generated.`; switch title `Auto generate labels on location update`; hint `When an asset's source or destination changes on an initiative, generate its labels again with the new location. Covers the label types and printer DPIs already generated for that initiative. When off, its labels stay as they are until you generate them again.` Errors: `Could not load label settings.` / `Could not save.`
+**Copy:** section heading `Labels`; section text `How asset labels are generated.`; switch title `Auto generate labels on location update`; hint `When an asset's source or destination is set or changed on an initiative, generate its labels with the new location. Covers the label types and printer DPIs that initiative already has, or Top and Front at 300 DPI when it has none yet. When off, labels are only made on Generate Labels.` Errors: `Could not load label settings.` / `Could not save.`
 
 - [ ] **Step 1: Write the failing tests**, modeled on `AiLookupControls.test.tsx`: shows the server's value (on and off); a click sends `{ auto_generate_on_location_update: true }` and shows the answer; a failed save shows the error and keeps the old value; disabled without `canChange` and until loaded; a failed load shows its error. In `Settings.test.tsx`: `/settings/labels` selects the Labels tab and shows the heading; the tab sits right after Branding.
 - [ ] **Step 2: Run**; expected: FAIL.
 - [ ] **Step 3: Implement** with the existing `set-section`, `set-head`, `set-row`, `set-label` and `Switch` idioms, no new CSS. The switch must be reachable by its title for screen readers if `Switch` supports a label. Add the route in `App.tsx` and `settingsTabFor`, and the tab to the file comment.
 - [ ] **Step 4: Run** both test files and `npx tsc --noEmit`; expected: PASS, no type errors.
 - [ ] **Step 5: Commit** `feat(portal): System settings › Labels with the auto-generate switch`.
+
+### Task 5: Write labels in batches (SS-553; done after Task 2, before Task 3)
+
+**Files:**
+- Modify: `api/src/serversherpa/labels/generate/runner.py`, `api/src/serversherpa/labels/generate/refresh.py`
+- Test: `api/tests/test_label_generate_runner.py`, `api/tests/test_label_refresh.py`
+
+**Interfaces:**
+- Consumes: `_generate_one`, `_upsert_label` (runner), `refresh_once` (Task 2).
+- Produces: rendering and writing as two steps in `runner.py`, shared by `process_run` and `refresh_once`: rendering one row gives a skip, an error, or a label waiting to be written; `async def _write_labels(db, pending) -> list[tuple[<pending label>, Exception]]` writes the waiting labels and returns the ones the database refused.
+
+**Rules the signature does not determine:**
+- One `INSERT ... VALUES (many) ON CONFLICT ... DO UPDATE SET col = excluded.col` per batch, in one savepoint. If it fails, roll back to the savepoint and write that batch one label at a time, each in its own savepoint. Keep the inline `NIL_UUID_SQL` literal in the conflict target (its comment says why).
+- `generated` counts a label only after it is written; a refused one counts as an error with the same `error_summary` / `error_details` entry as today. Write before every commit: the batch boundary, the end of the run, and a cancel. A `processed` count never includes an unwritten label.
+- `run.current_item`, heartbeat, cancel check, skip rules and statuses do not change. Existing regression tests keep proving what they prove; adapt how they inject a failure, not what they assert.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_a_batch_is_one_statement`: count `INSERT INTO generated_labels` statements with a SQLAlchemy `before_cursor_execute` listener; 25 assets, one type → 1 statement. With `BATCH_SIZE` patched to 10 → 3.
+  - `test_one_refused_label_costs_only_itself`: a real database refusal for one of 12 → 11 written, `generated == 11`, `errors == 1`, its error row names the item.
+  - `test_regenerate_replaces_every_field`: a second run with `regenerate_existing=True` after a template version change updates `code`, `values`, `template_version`, `run_id`, `generated_at` and clears `stale` on every row.
+  - `test_cancel_keeps_the_written_batch`: canceled after the first batch → that batch's labels exist and `generated` matches the table.
+  - `test_refresh_writes_in_one_statement`: 25 queued assets → 1 statement.
+- [ ] **Step 2: Run them**; expected: the statement counts fail.
+- [ ] **Step 3: Implement**, and update the runner docstring's session-discipline section.
+- [ ] **Step 4: Run** both files plus `tests/test_label_staleness.py tests/test_label_generate_api.py`; expected: PASS.
+- [ ] **Step 5: Measure** with a throwaway script outside the repo, on the test database: 1,000 assets × 2 types, before (the commit this task starts from) and after. Report seconds and the number of statements for both, and that `code` and `values` are identical per asset and type.
+- [ ] **Step 6: Commit** `perf(api): label runs write a batch of labels in one statement (SS-553)`.
