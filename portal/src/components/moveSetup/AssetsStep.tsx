@@ -11,7 +11,7 @@ import {
 } from '../../lib/api';
 import {
   CHOICES_HINT, checkClientId, choiceMap, choicesKey, conflictSerials, countDetails,
-  IMPORT_ERRORS, jobIsActive,
+  IMPORT_ERRORS, jobFailure, jobIsActive,
 } from '../../lib/moveAssetImport';
 import { moveSetupError } from '../../lib/moveSetup';
 import WizardFooter from '../common/WizardFooter';
@@ -150,7 +150,7 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
           {job && (job.status === 'failed' || job.status === 'cancelled') && !replacing && (
             <div className="dir-empty">
               <b>The check did not finish</b>
-              {IMPORT_ERRORS[job.error ?? ''] ?? 'Something went wrong. Upload the file again.'}
+              {jobFailure(job.error, 'validate', 'Something went wrong. Upload the file again.')}
             </div>
           )}
           <ImportUploadFields file={file} onFile={setFile} mode={mode} onMode={setMode}

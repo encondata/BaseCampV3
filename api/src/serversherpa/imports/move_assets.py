@@ -245,6 +245,7 @@ async def assign_generated_serials(
     db: AsyncSession, rows: list[dict], *,
     initiative_id: uuid.UUID | None = None,
     reuse_by_name: bool = True,
+    stored: dict[str, str] | None = None,
     draw: Callable[[], str] = new_generated_serial,
 ) -> None:
     """Give every ok row flagged serial_generated (and still blank) a serial
@@ -255,7 +256,16 @@ async def assign_generated_serials(
     move's roster asset that has the same (case-insensitive) name and a
     gnrtd- serial, so re-uploading a sheet updates instead of duplicating.
     Reuse needs exactly one such roster asset, no other pending row with
-    that name, and a serial no other row in the file already carries."""
+    that name, and a serial no other row in the file already carries.
+
+    stored ({str(row number): serial}) is what an earlier, interrupted run of
+    the same job settled on; a row listed there takes that serial and nothing
+    else, so it finds the asset the first run may have made for it."""
+    for r in rows:
+        if (stored and r["status"] == "ok" and r.get("serial_generated")
+                and not r["serial_number"] and str(r["row"]) in stored):
+            r["serial_number"] = stored[str(r["row"])]
+            r["asset_name"] = r["asset_name"] or r["serial_number"]
     pending = [r for r in rows
                if r["status"] == "ok" and r.get("serial_generated")
                and not r["serial_number"]]
@@ -375,6 +385,7 @@ async def run_import(
     ok_rows = [r for r in rows if r["status"] == "ok"]
     assets, rfid_map, literal_map, model_map, roster = await _lookups(
         db, initiative_id, ok_rows)
+    already_on_move = frozenset(roster)     # serials; `roster` gains this run's rows
     force = make_model_mode in ("force", "hybrid")
 
     client_names: dict[uuid.UUID, str] = {}
@@ -391,7 +402,6 @@ async def run_import(
     conflicts = moved = skipped = 0
     created_models: list[str] = []
     cancelled = False
-    now = datetime.now(UTC)
     # Per-run cache for matches found through the RESOLVED display name
     # (see below) — never written into `model_map`, which is the
     # ambiguity-guarded normalized map `_lookups` built. `mm_key` here may
@@ -415,6 +425,8 @@ async def run_import(
 
         serial = r["serial_number"]
         notes = list(r["notes"])
+        # this row's own time, not the run's: a scan may land in between
+        now = datetime.now(UTC)
 
         # RFID skip-and-flag: a tag held by a DIFFERENT asset (DB or an
         # earlier row of this file) is not written; the row still imports.
@@ -572,6 +584,10 @@ async def run_import(
             assoc = roster[serial]
             if write and isinstance(assoc, InitiativeAsset):
                 _apply_row(assoc, r, now)
+                if serial in already_on_move:
+                    # the reset counts from now: a scan taken before it but
+                    # sent late doesn't undo it (status_rules/recency.py)
+                    assoc.status_at = now
                 touched.append(assoc)
             updated += 1
             status, message = "updated", "Asset updated in move"

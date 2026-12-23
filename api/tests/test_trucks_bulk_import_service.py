@@ -7,22 +7,26 @@ import openpyxl
 import pytest
 from sqlalchemy import func, select
 
+from serversherpa.access.resolver import AccessInfo
 from serversherpa.db.models import (
     AuditLog, Container, Initiative, Site, Truck, TruckContainer,
 )
 from serversherpa.trucks import bulk_import as bi
 
+MAY_CHANGE = AccessInfo(perms={"trucks": {"add": True, "change": True}})
+ADD_ONLY = AccessInfo(perms={"trucks": {"add": True}})
 
-async def preview(db, rows):
-    return await bi.preview_rows(db, bi.number_json_rows(rows))
+
+async def preview(db, rows, access=MAY_CHANGE):
+    return await bi.preview_rows(db, bi.number_json_rows(rows), access=access)
 
 
 async def one(db, row):
     return (await preview(db, [row]))["rows"][0]
 
 
-async def commit(db, actor, rows, approved=(), source="test.csv"):
-    return await bi.commit_rows(db, actor.id, bi.number_json_rows(rows),
+async def commit(db, actor, rows, approved=(), source="test.csv", access=MAY_CHANGE):
+    return await bi.commit_rows(db, actor.id, bi.number_json_rows(rows), access=access,
                                 approved_updates=set(approved), source_label=source)
 
 
@@ -401,3 +405,169 @@ async def test_commit_is_all_or_nothing(db, seeded_user):
     assert await db.scalar(select(func.count()).select_from(Truck)) == 0
     with pytest.raises(bi.BulkImportError):
         await commit(db, seeded_user, [])
+
+
+# ── a crate rides on one truck ──────────────────────────────────────
+
+async def mk_crates(db, *names):
+    crates = [Container(name=n) for n in names]
+    db.add_all(crates)
+    await db.commit()
+    return crates
+
+
+async def on_trucks(db):
+    """crate name -> the names of the trucks it is on, sorted"""
+    out = {}
+    for crate, truck in (await db.execute(
+            select(Container.name, Truck.name)
+            .join(TruckContainer, TruckContainer.container_id == Container.id)
+            .join(Truck, Truck.id == TruckContainer.truck_id))).all():
+        out.setdefault(crate, []).append(truck)
+    return {crate: sorted(trucks) for crate, trucks in out.items()}
+
+
+async def crate_audits(db, truck):
+    """The before/after crate lists in the truck's `update` audit rows."""
+    rows = await db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "truck", AuditLog.entity_id == str(truck.id),
+        AuditLog.action == "update"))
+    return [r.changes["containers"] for r in rows if "containers" in r.changes]
+
+
+async def test_import_preview_lists_crate_moves(db, seeded_user):
+    taken, own, _, old = await mk_crates(db, "Crate 7", "Crate 8", "Crate 9", "Crate 10")
+    await mk_truck(db, "Truck A", containers=[taken])
+    await mk_truck(db, "Truck B", containers=[own])
+    await mk_truck(db, "Retired", containers=[old], archived_at=func.now())
+    out = await preview(db, [
+        # a changed truck: one crate off another truck, its own, and one off no truck
+        {"name": "Truck B", "containers": "crate 7; Crate 8; Crate 9"},
+        # a new truck, and a crate still on an archived one
+        {"name": "Truck C", "containers": "Crate 10; crate 10"},
+        {"name": "Truck A", "driver_name": "Marcus"},
+        {"name": "Truck D", "containers": "Nowhere"},
+    ])
+    assert [r["action"] for r in out["rows"]] == ["update", "create", "update", "error"]
+    assert [r["crate_moves"] for r in out["rows"]] == [
+        [{"container": "Crate 7", "from_truck": "Truck A"}],
+        [{"container": "Crate 10", "from_truck": "Retired"}],
+        [], []]
+
+
+async def test_import_commit_moves_the_crate(db, seeded_user):
+    taken, stays, other = await mk_crates(db, "Crate 7", "Crate 8", "Crate 9")
+    a = await mk_truck(db, "Truck A", containers=[taken, stays, other])
+    b = await mk_truck(db, "Truck B")
+    before = a.updated_at
+    out = await commit(db, seeded_user, [
+        {"name": "Truck B", "containers": "Crate 7"},
+        {"name": "Truck C", "containers": "Crate 9"},
+    ], approved=[str(b.id)])
+    assert (out["created"], out["updated"]) == (1, 1)
+    assert await on_trucks(db) == {
+        "Crate 7": ["Truck B"], "Crate 8": ["Truck A"], "Crate 9": ["Truck C"]}
+    # Truck A is not in the file: one audit row for all it lost
+    assert await crate_audits(db, a) == [
+        {"from": ["Crate 7", "Crate 8", "Crate 9"], "to": ["Crate 8"]}]
+    assert await crate_audits(db, b) == [{"from": [], "to": ["Crate 7"]}]
+    await db.refresh(a)
+    assert a.updated_at > before
+
+
+async def test_moving_a_crate_without_change_is_a_row_error(db, seeded_user):
+    taken, own, _ = await mk_crates(db, "Crate 7", "Crate 8", "Crate 9")
+    await mk_truck(db, "Truck A", containers=[taken])
+    b = await mk_truck(db, "Truck B", containers=[own])
+    rows = [{"name": "Truck C", "containers": "crate 7"},
+            {"name": "Truck B", "containers": "Crate 8"},       # already on it
+            {"name": "Truck D", "containers": "Crate 9"}]       # on no truck
+    out = await preview(db, rows, access=ADD_ONLY)
+    message = ("container 'Crate 7' is on truck 'Truck A'; moving it needs permission to "
+               "change trucks")
+    assert [r["errors"] for r in out["rows"]] == [[message], [], []]
+    assert [r["action"] for r in out["rows"]] == ["error", "unchanged", "create"]
+    assert out["rows"][0]["crate_moves"] == [] and out["can_commit"] is False
+    # a row that is wrong anyway is not matched to its truck, so its own crate is no move
+    bad = await preview(db, [{"name": "Truck B", "status": "flying", "containers": "Crate 8"}],
+                        access=ADD_ONLY)
+    assert bad["rows"][0]["errors"] == ["unknown status 'flying'"]
+
+    with pytest.raises(bi.BulkImportError) as refused:
+        await commit(db, seeded_user, rows, approved=[str(b.id)], access=ADD_ONLY)
+    assert refused.value.code == "rows_invalid"
+    assert refused.value.extra["rows"][0]["errors"] == [message]
+    await db.rollback()
+    assert await on_trucks(db) == {"Crate 7": ["Truck A"], "Crate 8": ["Truck B"]}
+    assert set(await db.scalars(select(Truck.name))) == {"Truck A", "Truck B"}
+
+
+async def test_import_refuses_a_crate_on_two_rows(db, seeded_user):
+    crate, _ = await mk_crates(db, "Crate 7", "Crate 8")
+    await mk_truck(db, "Truck A", containers=[crate])
+    out = await preview(db, [
+        {"name": "Truck A", "containers": "Crate 7"},
+        {"name": "Truck B", "containers": "crate 7; Crate 8"},
+        {"name": "Truck C", "driver_name": "Marcus"},
+    ])
+    message = "container 'Crate 7' is on more than one row"
+    assert [r["errors"] for r in out["rows"]] == [[message], [message], []]
+    assert [r["crate_moves"] for r in out["rows"]] == [[], [], []]
+    assert out["can_commit"] is False
+
+
+async def test_a_crate_named_twice_on_one_row_is_loaded_once(db, seeded_user):
+    await mk_crates(db, "Crate 7")
+    rows = [{"name": "Truck A", "containers": "Crate 7; crate 7"}]
+    row = await one(db, rows[0])
+    assert row["errors"] == [] and row["data"]["containers"] == ["Crate 7"]
+    await commit(db, seeded_user, rows)
+    assert await on_trucks(db) == {"Crate 7": ["Truck A"]}
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+async def test_import_swaps_two_crates_between_trucks(db, seeded_user, order):
+    one_, two = await mk_crates(db, "Crate 1", "Crate 2")
+    a = await mk_truck(db, "Truck A", containers=[one_])
+    b = await mk_truck(db, "Truck B", containers=[two])
+    both = [{"name": "Truck A", "containers": "Crate 2"},
+            {"name": "Truck B", "containers": "Crate 1"}]
+    rows = [both[i] for i in order]
+    moves = {r["name"]: r["crate_moves"] for r in (await preview(db, rows))["rows"]}
+    assert moves == {"Truck A": [{"container": "Crate 2", "from_truck": "Truck B"}],
+                     "Truck B": [{"container": "Crate 1", "from_truck": "Truck A"}]}
+    out = await commit(db, seeded_user, rows, approved=[str(a.id), str(b.id)])
+    assert out["updated"] == 2
+    assert await on_trucks(db) == {"Crate 1": ["Truck B"], "Crate 2": ["Truck A"]}
+    # each truck's own row tells its whole change; nothing is said twice
+    assert await crate_audits(db, a) == [{"from": ["Crate 1"], "to": ["Crate 2"]}]
+    assert await crate_audits(db, b) == [{"from": ["Crate 2"], "to": ["Crate 1"]}]
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+async def test_a_skipped_row_still_gives_up_its_crate(db, seeded_user, order):
+    """Truck A's own change is not approved, but Truck B's is: the crate
+    comes off A all the same, and A's history says so."""
+    crate, _ = await mk_crates(db, "Crate 1", "Crate 2")
+    a = await mk_truck(db, "Truck A", containers=[crate])
+    b = await mk_truck(db, "Truck B")
+    both = [{"name": "Truck A", "containers": "Crate 2"},
+            {"name": "Truck B", "containers": "Crate 1"}]
+    out = await commit(db, seeded_user, [both[i] for i in order], approved=[str(b.id)])
+    assert (out["updated"], out["skipped"]) == (1, 1)
+    assert await on_trucks(db) == {"Crate 1": ["Truck B"]}
+    assert await crate_audits(db, a) == [{"from": ["Crate 1"], "to": []}]
+
+
+async def test_a_changed_truck_that_loses_a_crate_to_another_row(db, seeded_user):
+    """Truck A's row changes its driver and says nothing about crates; the
+    crate Truck B takes is still in A's history."""
+    crate, _ = await mk_crates(db, "Crate 1", "Crate 2")
+    a = await mk_truck(db, "Truck A", containers=[crate])
+    b = await mk_truck(db, "Truck B")
+    await commit(db, seeded_user, [
+        {"name": "Truck A", "driver_name": "Marcus"},
+        {"name": "Truck B", "containers": "Crate 1"},
+    ], approved=[str(a.id), str(b.id)])
+    assert await on_trucks(db) == {"Crate 1": ["Truck B"]}
+    assert await crate_audits(db, a) == [{"from": ["Crate 1"], "to": []}]

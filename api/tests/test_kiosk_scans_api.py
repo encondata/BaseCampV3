@@ -328,6 +328,31 @@ async def test_the_matcher_picks_up_an_ingested_scan(client, db, seeded_user, mo
     assert processed.status == checkpoint_key
 
 
+async def test_resent_batch_end_to_end(client, db, seeded_user, monkeypatch):
+    """The kiosk posts a batch, never hears back, and posts it again after
+    the worker has already processed it."""
+    monkeypatch.setattr(worker, "_last_sweep", None)
+    hdrs = await login(client)
+    site, initiative, checkpoint = await _seed_context(db)
+    await _seed_device(db, site=site, initiative=initiative,
+                       scan_status=checkpoint.key)
+    db.add(Asset(name="Resent Asset", rfid_tag="EPC-RESENT"))
+    await db.commit()
+    scan = _scan("EPC-RESENT")
+    body = {"serial": SERIAL, "scans": [scan]}
+
+    for _ in range(2):
+        resp = await client.post("/kiosk/scans", headers=hdrs, json=body)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["accepted"] == [scan["client_scan_id"]]
+        assert resp.json()["rejected"] == []
+        assert await worker.run_once(get_sessionmaker()) is True
+
+    db.expire_all()
+    assert len((await db.scalars(select(ProcessedScan))).all()) == 1
+    assert (await db.scalars(select(RawScan))).all() == []
+
+
 async def test_person_route_ignores_off_move(client, db, seeded_user):
     """off_move only means something from an RFID station: the person route
     stores every scan as on the move."""

@@ -373,14 +373,31 @@ it('a failed batch can be reprinted', async () => {
   expect(await screen.findByText('Batch 1 complete! Ready to print next batch.')).toBeTruthy();
 });
 
-it('reports stale labels in the success notice', async () => {
+it.each([
+  [['a1'], '1 was out of date: the server or the template changed after it was generated. Generate it again for a current label.'],
+  [['a1', 'a3'], '2 were out of date: the server or the template changed after they were generated. Generate them again for current labels.'],
+])('reports stale labels in the success notice (%j)', async (staleIds, note) => {
+  printer.connected = true;
+  api.getGeneratedLabelBundle.mockImplementation(async (_i: string, t: string) => bundleFor(['a1', 'a2', 'a3'], t, staleIds));
+  renderPage();
+  await pickInitiative();
+  await userEvent.click(screen.getByLabelText('Select all filtered assets'));
+  await userEvent.click(screen.getByRole('button', { name: 'Print 3 labels' }));
+  expect(await screen.findByText(`Successfully printed 3 label(s). ${note}`)).toBeTruthy();
+});
+
+it('reports stale labels when the batch window closes', async () => {
+  localStorage.setItem('labels.print.settings', JSON.stringify({ batchSize: 2 }));
   printer.connected = true;
   api.getGeneratedLabelBundle.mockImplementation(async (_i: string, t: string) => bundleFor(['a1', 'a2', 'a3'], t, ['a1']));
   renderPage();
   await pickInitiative();
   await userEvent.click(screen.getByLabelText('Select all filtered assets'));
   await userEvent.click(screen.getByRole('button', { name: 'Print 3 labels' }));
-  expect(await screen.findByText('Successfully printed 3 label(s). 1 used an older template — regenerate for the latest layout.')).toBeTruthy();
+  await userEvent.click(await screen.findByRole('button', { name: 'Print next batch (1 labels)' }));
+  expect(await screen.findByText('All 3 labels printed successfully!')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Done' }));
+  expect(await screen.findByText('Successfully printed 3 label(s). 1 was out of date: the server or the template changed after it was generated. Generate it again for a current label.')).toBeTruthy();
 });
 
 it('counts only displayed selections', async () => {

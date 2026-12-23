@@ -53,6 +53,10 @@ export const ASSET_BULK_ERRORS: Record<string, string> = {
   rule_failed: 'A status rule stopped the update — nothing was applied.',
   apply_conflict: 'Something changed while the update ran (a serial number or RFID tag was taken, '
     + 'for example) — nothing was applied. Upload the file again to see the current values.',
+  // the worker stopped mid-job and the job was given up on (imports/jobs.py);
+  // an update is one transaction, so nothing of it was saved
+  interrupted: 'The update stopped partway and was not restarted. Nothing was applied. '
+    + 'Upload the file again to finish.',
   forbidden: 'You do not have permission to bulk update assets.',
 };
 

@@ -609,8 +609,8 @@ async def test_snapshot_reads_rows_container_truck_and_scans(db):
     container = Container(name="Crate 1")
     move_a = Initiative(name="Move A", initiative_type="move")
     move_b = Initiative(name="Move B", initiative_type="move")
-    earlier, later = Truck(name="Truck 1"), Truck(name="Truck 2")
-    db.add_all([asset, bare, container, move_a, move_b, earlier, later])
+    truck = Truck(name="Truck 1")
+    db.add_all([asset, bare, container, move_a, move_b, truck])
     await db.flush()
     row_a = InitiativeAsset(initiative_id=move_a.id, asset_id=asset.id, status="racked",
                             updated_at=T0 + timedelta(minutes=1))
@@ -619,10 +619,7 @@ async def test_snapshot_reads_rows_container_truck_and_scans(db):
     db.add_all([
         row_a, row_b,
         ContainerAsset(container_id=container.id, asset_id=asset.id),
-        # the container is on two trucks: the latest load wins
-        TruckContainer(truck_id=later.id, container_id=container.id,
-                       added_at=T0 + timedelta(minutes=5)),
-        TruckContainer(truck_id=earlier.id, container_id=container.id, added_at=T0),
+        TruckContainer(truck_id=truck.id, container_id=container.id),
         # every scan counts, an archived one and an off-move sighting too
         ProcessedScan(scanned_value="SN-1", scan_type="barcode", match_type="asset",
                       asset_id=asset.id, scanned_at=T0, processed_at=T0 + timedelta(minutes=1),
@@ -646,7 +643,7 @@ async def test_snapshot_reads_rows_container_truck_and_scans(db):
                                 "updated_at": (T0 + timedelta(minutes=2)).isoformat()},
             },
             "container_id": str(container.id),
-            "truck_id": str(later.id),
+            "truck_id": str(truck.id),
             "scans": {"count": 2, "latest": (T0 + timedelta(minutes=3)).isoformat()},
         },
         # nothing to it but its record; an id with no asset is left out
@@ -665,25 +662,25 @@ async def test_snapshot_reads_rows_container_truck_and_scans(db):
 async def test_snapshot_skips_archived_containers_and_trucks(db):
     asset = Asset(serial_number="SN-1")
     container = Container(name="Crate 1")
-    earlier, later = Truck(name="Truck 1"), Truck(name="Truck 2", archived_at=T0)
-    db.add_all([asset, container, earlier, later])
+    truck = Truck(name="Truck 1")
+    db.add_all([asset, container, truck])
     await db.flush()
     db.add_all([
         ContainerAsset(container_id=container.id, asset_id=asset.id),
-        TruckContainer(truck_id=earlier.id, container_id=container.id, added_at=T0),
-        TruckContainer(truck_id=later.id, container_id=container.id,
-                       added_at=T0 + timedelta(minutes=5)),
+        TruckContainer(truck_id=truck.id, container_id=container.id),
     ])
     await db.commit()
 
-    # an archived truck is passed over for the latest load still standing
-    got = (await snapshot(db, [asset.id]))[asset.id]
-    assert (got["container_id"], got["truck_id"]) == (str(container.id), str(earlier.id))
     # an archived container takes its truck with it
     container.archived_at = T0
     await db.commit()
     got = (await snapshot(db, [asset.id]))[asset.id]
     assert (got["container_id"], got["truck_id"]) == (None, None)
+    # an archived truck leaves the container on none
+    container.archived_at, truck.archived_at = None, T0
+    await db.commit()
+    got = (await snapshot(db, [asset.id]))[asset.id]
+    assert (got["container_id"], got["truck_id"]) == (str(container.id), None)
 
 
 async def test_snapshot_query_count_is_flat_as_assets_grow(db):

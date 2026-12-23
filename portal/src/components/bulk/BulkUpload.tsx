@@ -249,7 +249,7 @@ export default function BulkUpload<P extends BulkPreviewRow, R extends BulkSumma
                   r.action === 'update' ? (willUpdate ? 'Update' : 'Skip') : ACTION_LABEL[r.action],
                   <>
                     {(r.notes ?? []).map((n) => (
-                      <span key={n} className="muted">{n}</span>
+                      <span key={n} className="muted bulk-note">{n}</span>
                     ))}
                     {r.action === 'error' && r.errors.map((e) => (
                       <span key={e} className="pf-error">{e}</span>

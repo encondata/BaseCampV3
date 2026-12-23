@@ -598,10 +598,6 @@ def _exit_early(conn, *args):
     os._exit(1)
 
 
-def _sleep_forever(conn, *args):
-    time.sleep(3600)
-
-
 def _report_alarm(conn, *args):
     """Sends back the seconds left on the child's own alarm."""
     conn.send(("ok", str(signal.alarm(0)).encode()))
@@ -621,19 +617,6 @@ async def test_the_child_has_its_own_deadline():
     left = await render_pdf_in_child(None, None, generated_at=datetime.now(UTC),
                                      tracking_id="t", timeout=30, target=_report_alarm)
     assert int(left) in (29 + pdf.CHILD_GRACE_SECONDS, 30 + pdf.CHILD_GRACE_SECONDS)
-
-
-def test_the_child_stops_itself_at_its_deadline():
-    ctx = multiprocessing.get_context("spawn")
-    receive, send = ctx.Pipe(duplex=False)
-    child = ctx.Process(target=pdf._child_main, args=(send, 1, _sleep_forever, ()), daemon=True)
-    started = time.monotonic()
-    child.start()
-    send.close()
-    child.join(30)
-    receive.close()
-    assert child.exitcode == -signal.SIGALRM
-    assert time.monotonic() - started < 20
 
 
 def test_weasyprint_gets_a_fetcher_only_when_one_is_given(monkeypatch):
@@ -748,7 +731,7 @@ async def test_the_worker_keeps_the_pdf_on_the_run_only(client, db, stored):
     run = await db.get(ReportRun, run_id)
     await db.refresh(run)
     assert run.status == "completed", run.error
-    assert stored[f"reports/{move.id}/{run_id}.pdf"].startswith(b"%PDF")
+    assert stored[f"reports/{move.id}/{run_id}-1.pdf"].startswith(b"%PDF")
     assert run.attachment_id is None
     assert await db.scalar(select(Attachment.id)) is None
     n = await db.scalar(select(Notification).where(Notification.person_id == me))

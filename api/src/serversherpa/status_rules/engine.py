@@ -22,12 +22,23 @@ sighting equals true" condition; every other rule skips it. Its
 initiative is the station's move, passed in by the scan worker — never
 the in-progress guess.
 
+Scans are not always processed in the order they were taken (a kiosk sends
+them late), so the context carries when the scan happened, and an action
+never overwrites a newer status, site or location with an older scan's
+(status_rules/recency.py). One refused action never stops the rest.
+
+A scan locks everything its rules may write in one go, just before the
+first action runs and in a fixed order (catalog.lock_rows), whatever order
+the rules list their actions in. A scan none of whose rules is met locks
+nothing here.
+
 The rule cache is per-process with a 60s TTL — API writes land within
 one TTL without any cross-process signal (same posture as V2)."""
 
 import logging
 import time
 import uuid
+from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,8 +48,9 @@ from serversherpa.db.models import (
     Asset, Container, ContainerAsset, Initiative, InitiativeAsset, Person,
     ProcessedScan, StatusRule, StatusRuleExecution,
 )
-from serversherpa.status_rules.catalog import ACTIONS, evaluate_condition
+from serversherpa.status_rules.catalog import ACTIONS, evaluate_condition, lock_rows
 from serversherpa.status_rules.context import Context
+from serversherpa.status_rules.recency import happened_at
 
 logger = logging.getLogger("serversherpa.status_rules.engine")
 RULE_CACHE_SECONDS = 60
@@ -94,8 +106,9 @@ def _asks_for_off_move(rule: dict) -> bool:
 
 async def _build_context(db: AsyncSession, scan: ProcessedScan, *,
                          initiative_asset: InitiativeAsset | None = None,
-                         off_move_initiative_id: uuid.UUID | None = None
-                         ) -> Context:
+                         off_move_initiative_id: uuid.UUID | None = None,
+                         received_at: datetime | None = None,
+                         replay: bool = False) -> Context:
     """Build the rule-evaluation context for one scan. If
     `initiative_asset` is given (a manual status edit on that row), the
     context is anchored to it directly and the in-progress-initiative
@@ -107,8 +120,9 @@ async def _build_context(db: AsyncSession, scan: ProcessedScan, *,
     (`scan.initiative_id`) is anchored to that move's row for the asset
     (None when the asset isn't on it, with `scan_named_move` set) whatever
     the move's status; only a scan naming none guesses the in-progress
-    move."""
-    ctx = Context(scan=scan)
+    move. `received_at` bounds when the scan happened (recency.happened_at)."""
+    ctx = Context(scan=scan, happened_at=happened_at(scan, received_at),
+                  replay=replay)
     if scan.match_type == "asset":
         ctx.asset = await db.get(Asset, scan.asset_id)
         # For asset matches ctx.container is the CONTAINING container
@@ -183,7 +197,8 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
                       initiative_asset: InitiativeAsset | None = None,
                       off_move_initiative_id: uuid.UUID | None = None,
                       matched_on: str | None = None,
-                      reprocess_job_id: uuid.UUID | None = None) -> int:
+                      reprocess_job_id: uuid.UUID | None = None,
+                      received_at: datetime | None = None) -> int:
     """Evaluate and apply all enabled rules for this scan's
     (status, match_type). Pass `initiative_asset` to anchor the rule
     context to a specific initiative-asset row (a manual status edit)
@@ -197,9 +212,15 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
     initiative is `off_move_initiative_id` — the move the station
     uploaded it for. Any other scan ignores that argument.
 
+    `received_at` is when the server received the scan (the scan worker
+    passes it): the scan counts as taken at `scanned_at`, but never later
+    than this, or than `processed_at` when it isn't given.
+
     `reprocess_job_id` marks a replay of an old scan: no notify action is
-    called (it is logged as not sent) and every execution row carries the
-    job's id. Nothing else changes."""
+    called (it is logged as not sent), an older scan is not refused (the
+    job replays oldest first and its review warns about hand edits it
+    overwrites) but still leaves its time, and every execution row carries
+    the job's id. Nothing else changes."""
     if scan.status is None:
         return 0
     rules = await _load_rules(db, scan.status, scan.match_type)
@@ -208,9 +229,12 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
     if not rules:
         return 0
     ctx = await _build_context(db, scan, initiative_asset=initiative_asset,
-                               off_move_initiative_id=off_move_initiative_id)
+                               off_move_initiative_id=off_move_initiative_id,
+                               received_at=received_at,
+                               replay=reprocess_job_id is not None)
     match = match_entry(ctx, matched_on)
-    for rule in rules:
+    locked = False
+    for n, rule in enumerate(rules):
         started = time.monotonic()
         # Name the rule for its actions. Set on every pass, so a rule's
         # actions never see the rule before it.
@@ -225,6 +249,12 @@ async def apply_rules(db: AsyncSession, scan: ProcessedScan, *,
                                     "reason": "not_sent_on_reprocess"})
                     continue
                 try:
+                    if not locked:
+                        # this rule's rows and those of the rules after it, whose
+                        # conditions may still turn on what this one writes
+                        await lock_rows(db, ctx, [
+                            t for later in rules[n:] for t, _ in later["actions"]])
+                        locked = True
                     outcome = await ACTIONS[action_type].apply(
                         db, ctx, params)
                     await db.flush()   # surface FK/CHECK errors per action

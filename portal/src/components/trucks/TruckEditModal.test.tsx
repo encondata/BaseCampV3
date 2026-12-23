@@ -3,7 +3,8 @@
  * TruckEditModal — create/edit form covering the client-side name
  * validation (never calls the API on a blank name), the containers
  * section (lists only the truck's own containers; Add container searches
- * the truck's move; Remove drops one; both feed `container_ids`), the
+ * the truck's move; Remove drops one; both feed `container_ids`, which an
+ * edit sends only when the list was changed here), the
  * `contact_info` never-null guarantee from lib/trucks.ts's truckPayload,
  * and the TRUCK_ERRORS mapping on a server rejection.
  */
@@ -170,6 +171,10 @@ it('keeps the row\'s known fields when getTruck fails, and saves them (not blank
   expect(screen.getByDisplayValue('Ada Lovelace')).not.toBeNull();
   expect(screen.getByDisplayValue('Created')).not.toBeNull();
   expect(screen.getByText("Couldn't load the containers on this truck.")).not.toBeNull();
+  // whatever is on the truck would come off if a list were saved from here
+  expect(screen.queryByPlaceholderText('Type to search containers…')).toBeNull();
+  expect(screen.queryByText('Add container')).toBeNull();
+  expect(screen.queryByText('No containers on this truck yet.')).toBeNull();
 
   await user.click(screen.getByRole('button', { name: /^save$/i }));
 
@@ -178,6 +183,8 @@ it('keeps the row\'s known fields when getTruck fails, and saves them (not blank
     driver_name: 'Ada Lovelace',
     status: 'created',
   })));
+  // it never knew the truck's containers, so it says nothing about them
+  expect(api.updateTruck.mock.calls[0][1]).not.toHaveProperty('container_ids');
 });
 
 it('save keeps the learned macropoint_order; clearing Tracking name / ID removes only that key', async () => {
@@ -269,4 +276,83 @@ it('Remove takes a container off the truck on Save', async () => {
   await waitFor(() => expect(api.updateTruck).toHaveBeenCalledWith('t1', expect.objectContaining({
     container_ids: [],
   })));
+});
+
+/** The body of the one PATCH a Save sends. */
+async function savedBody(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: /^save$/i }));
+  await waitFor(() => expect(api.updateTruck).toHaveBeenCalledTimes(1));
+  return api.updateTruck.mock.calls[0][1] as Record<string, unknown>;
+}
+
+function openWithTwoContainers() {
+  api.listContainers.mockResolvedValue(ON_MOVE);
+  api.getTruck.mockResolvedValue({ ...MOVE_TRUCK_DETAIL, containers: [
+    ...MOVE_TRUCK_DETAIL.containers,
+    { ...MOVE_TRUCK_DETAIL.containers[0], id: 'c2', name: 'Container B' },
+  ] });
+  api.updateTruck.mockResolvedValue(MOVE_TRUCK_DETAIL);
+  renderEdit(MOVE_TRUCK);
+}
+
+it('changing only another field sends no containers', async () => {
+  // a kiosk may have moved one since the form was opened; sending the list
+  // it was opened with would bring it back
+  const user = userEvent.setup();
+  openWithTwoContainers();
+  const driver = await screen.findByDisplayValue('Ada Lovelace');
+  await user.clear(driver);
+  await user.type(driver, 'Grace Hopper');
+
+  const body = await savedBody(user);
+  expect(body.driver_name).toBe('Grace Hopper');
+  expect(body).not.toHaveProperty('container_ids');
+});
+
+it('changing the containers sends the whole list', async () => {
+  const user = userEvent.setup();
+  openWithTwoContainers();
+  await user.click(await screen.findByRole('button', { name: 'Remove Container A' }));
+
+  expect((await savedBody(user)).container_ids).toEqual(['c2']);
+});
+
+it('removing a container and adding it back is no change', async () => {
+  const user = userEvent.setup();
+  openWithTwoContainers();
+  await user.click(await screen.findByRole('button', { name: 'Remove Container A' }));
+  await openAddContainer(user);
+  await user.click(await screen.findByRole('button', { name: /container a/i }));
+  // now listed B, A: only the order differs
+  expect(screen.getAllByRole('button', { name: /^Remove / }).map((b) => b.getAttribute('aria-label')))
+    .toEqual(['Remove Container B', 'Remove Container A']);
+
+  expect(await savedBody(user)).not.toHaveProperty('container_ids');
+});
+
+it('adding a container and removing it again is no change', async () => {
+  const user = userEvent.setup();
+  api.listContainers.mockResolvedValue(ON_MOVE);
+  api.getTruck.mockResolvedValue(MOVE_TRUCK_DETAIL);
+  api.updateTruck.mockResolvedValue(MOVE_TRUCK_DETAIL);
+  renderEdit(MOVE_TRUCK);
+  await screen.findByText('Container A');
+  await openAddContainer(user);
+  await user.click(await screen.findByRole('button', { name: /container b/i }));
+  await user.click(screen.getByRole('button', { name: 'Remove Container B' }));
+
+  expect(await savedBody(user)).not.toHaveProperty('container_ids');
+});
+
+it('says why a new truck may not take a container off another truck', async () => {
+  const user = userEvent.setup();
+  api.createTruck.mockRejectedValue(new ApiError(403, 'crate_move_forbidden'));
+  renderCreate();
+  await lookupsLoaded();
+  await user.type(screen.getAllByRole('textbox')[0], 'Truck Two');
+  await user.click(screen.getByRole('button', { name: /create truck/i }));
+
+  expect(await screen.findByText(
+    'One of these crates is on another truck. Moving it needs permission to change trucks.',
+  )).not.toBeNull();
 });

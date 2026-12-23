@@ -36,6 +36,16 @@ class DbLogHandler(logging.Handler):
 
     # ── producer side (any thread) ─────────────────────────────
     def emit(self, record: logging.LogRecord) -> None:
+        """Queue a record at or above the configured level. A lower one is
+        dropped before it is formatted, so while the level is above DEBUG a
+        burst of DEBUG noise cannot push real errors out of the bounded
+        queue. At DEBUG it can: everything is queued, and a full queue drops
+        its oldest record, whatever that is. The level is the one the
+        flusher thread last read (emit never reads the database): it is INFO
+        until the first read, about a second after start, so DEBUG records
+        from that second are lost when the level is DEBUG."""
+        if record.levelno < self._min_levelno:
+            return
         if record.name.startswith("serversherpa.system.db_logging"):
             return                          # recursion guard
         try:
@@ -116,6 +126,7 @@ class DbLogHandler(logging.Handler):
 
     def _flush_once(self) -> None:
         self._refresh_config()
+        # emit filtered by the old level: apply a level raised since then
         rows = [r for r in self._drain(self._batch_size)
                 if r["levelno"] >= self._min_levelno]
         if not rows:
@@ -143,8 +154,10 @@ _installed: dict[str, DbLogHandler] = {}
 
 def install(process: str) -> DbLogHandler:
     """Attach the pipeline for this process. Idempotent. Root goes to
-    DEBUG (the handler applies the configured min level itself);
-    uvicorn.error propagates in; uvicorn.access is never touched."""
+    DEBUG (the handler applies the configured min level itself, before
+    it queues a record); uvicorn.error propagates in; uvicorn.access is
+    never touched. The HTTP and storage client libraries are held at
+    WARNING, even when the configured level is DEBUG."""
     cached = _installed.get(process)
     if cached is not None:
         if cached._thread.is_alive():
@@ -167,6 +180,9 @@ def install(process: str) -> DbLogHandler:
     # 10 s web probe alone would flood log_entries with them
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # the storage client writes about 22 DEBUG records per presigned link
+    for name in ("botocore", "boto3", "s3transfer", "urllib3"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     _installed[process] = handler
     return handler
 

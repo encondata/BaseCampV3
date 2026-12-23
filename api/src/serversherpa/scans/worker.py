@@ -6,6 +6,20 @@ match_attempted_at and logs an error execution so the slow sweep
 retries it. No signal handlers, matching the import worker: safety is
 per-scan commits + idempotent re-runs.
 
+A kiosk that never heard back sends a scan again. While the raw row is
+still there the insert drops it; after the match it is gone, so a scan
+whose `client_scan_id` is already on a processed scan is deleted here,
+before matching, and runs no rule ("duplicate"). The unique index on
+processed_scans (migration 0137) is the backstop, for a scan another worker
+is processing at this moment: it fails here with nothing written, stays a
+raw row with an error execution, and the slow sweep, up to 15 minutes later,
+finds it on the processed scan and drops it.
+
+Scans run in the order they arrive, not the order they were taken: a kiosk
+that was offline sends them late. The rules get the time each one was
+received (`created_at`) and refuse to overwrite a newer status or location
+with an older scan's (status_rules/recency.py).
+
 Every attempt saves the matcher's trace (scans/matching.py trace_record)
 on the scan: on the raw row when it doesn't match or a rule fails, on the
 processed row when it matches (migration 0125).
@@ -122,6 +136,15 @@ async def process_raw_scan(maker, raw_id: int) -> str:
                 .with_for_update(skip_locked=True))
             if raw is None:
                 return "gone"
+            if raw.client_scan_id is not None and (repeats := await db.scalar(
+                    select(ProcessedScan.id).where(
+                        ProcessedScan.client_scan_id == raw.client_scan_id))):
+                client_scan_id = raw.client_scan_id
+                await db.delete(raw)
+                await db.commit()
+                logger.info("raw scan %s dropped: its client scan id %s is already on "
+                            "processed scan %s", raw_id, client_scan_id, repeats)
+                return "duplicate"
             steps: list = []
             attempted_at = datetime.now(UTC)
             match = await match_scan(db, raw.scanned_value,
@@ -156,7 +179,8 @@ async def process_raw_scan(maker, raw_id: int) -> str:
             # (raw.initiative_id; any other scan ignores it).
             await apply_rules(db, processed,
                               off_move_initiative_id=raw.initiative_id,
-                              matched_on=match.matched_on)
+                              matched_on=match.matched_on,
+                              received_at=raw.created_at)
             await db.delete(raw)
             await db.commit()
             return "matched"

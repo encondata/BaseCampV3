@@ -112,3 +112,28 @@ async def test_commit_also_requires_trucks_change(client, db, seeded_user, admin
                              json={"rows": [{"name": "X"}], "approved_updates": []})
     assert resp.status_code == 403
     assert await db.scalar(select(Truck).where(Truck.name == "X")) is None
+
+
+async def test_moving_a_crate_without_change_shows_in_the_preview(
+        client, db, seeded_user, admin_hdrs):
+    ada = await db.scalar(select(Person).where(Person.email == "ada@test.example.com"))
+    db.add(PermissionOverride(person_id=ada.id, resource="trucks", action="change", allow=False))
+    crate, truck = Container(name="Crate 7"), Truck(name="Truck A")
+    db.add_all([crate, truck])
+    await db.flush()
+    db.add(TruckContainer(truck_id=truck.id, container_id=crate.id))
+    await db.commit()
+    rows = [{"name": "Truck B", "containers": "Crate 7"}]
+
+    preview = await client.post("/trucks/bulk-import/preview", headers=admin_hdrs,
+                                json={"rows": rows})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["can_commit"] is False
+    assert preview.json()["rows"][0]["errors"] == [
+        "container 'Crate 7' is on truck 'Truck A'; moving it needs permission to change trucks"]
+
+    commit = await client.post("/trucks/bulk-import/commit", headers=admin_hdrs,
+                               json={"rows": rows, "approved_updates": []})
+    assert commit.status_code == 403
+    assert list(await db.scalars(select(Truck.name))) == ["Truck A"]
+    assert list(await db.scalars(select(TruckContainer.truck_id))) == [truck.id]

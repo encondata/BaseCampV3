@@ -205,6 +205,29 @@ async def test_apply_replays_oldest_first_and_tags_executions(db, monkeypatch):
         assert [r["reprocess_job_id"] for r in record["rules"]] == [job.id]
 
 
+async def test_reprocess_still_replays_every_scan(db):
+    """The older-scan check is off in a replay: a status dated later (here a
+    hand edit) refuses none of the scans, and the last one replayed leaves
+    its own time."""
+    move, assets = await _scene(db, n_assets=1)
+    await _abc(db, move, assets)
+    row = (await db.scalars(select(InitiativeAsset))).one()
+    now = datetime.now(UTC)
+    for thing in (row, assets[0]):
+        thing.status, thing.status_at = "racked", now
+    await db.flush()
+    job = await _run(db, move, "apply")
+
+    assert job.status == "done", job.error
+    assert job.results["skipped"] == {}
+    assert await _move_rows(move) == [("test-server-01", C, C)]
+    async with get_sessionmaker()() as check:
+        last = await check.scalar(select(ProcessedScan.scanned_at).where(
+            ProcessedScan.status == C))
+        assert (await check.get(InitiativeAsset, row.id)).status_at == last
+        assert (await check.get(Asset, assets[0].id)).status_at == last
+
+
 async def test_same_scan_time_replays_in_processed_order(db, monkeypatch):
     """Two scans with one scanned_at replay in the order they were
     processed, whatever their ids or the order they were saved in."""

@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from serversherpa.reports.move_report.render import css_string, render_pdf_async
+from serversherpa.reports.child_pdf import render_html_in_child
+from serversherpa.reports.move_report.render import css_string
 from serversherpa.reports.move_scan_history.barcode import pdf417_data_uri
 from serversherpa.reports.move_scan_history.timefmt import timezone_label, zone_abbrev
 from serversherpa.reports.move_scan_history.gather import ScanHistoryData, StatusCol
@@ -21,9 +22,9 @@ _ENV = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"),
                    autoescape=select_autoescape(["html"]), trim_blocks=True, lstrip_blocks=True)
 _ENV.filters["cssstr"] = css_string
 
-# `render_pdf_async` (Jinja2 HTML -> WeasyPrint PDF bytes in a thread) is
-# generic over the HTML it's given — reused verbatim, not reimplemented.
-render_pdf = render_pdf_async
+# Generic over the HTML it is given; printed in a child process the run's
+# timeout can kill.
+render_pdf = render_html_in_child
 
 _DATE_FMT = "%m/%d/%Y"
 _OVERVIEW_TS_FMT = "%m/%d %H:%M"

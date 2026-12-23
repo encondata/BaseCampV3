@@ -3,12 +3,13 @@ another client (SS-526, SS-527); staff choose Continue/Skip per serial, the
 create is refused until each has a choice, and a changed client makes the
 check stale."""
 
+import uuid
 
 import pytest
 from sqlalchemy import select
 
 from serversherpa.db.engine import get_sessionmaker
-from serversherpa.db.models import Asset, AuditLog, Client, Initiative
+from serversherpa.db.models import Asset, AuditLog, Client, ImportJob, Initiative
 from serversherpa.imports.worker import run_once
 from tests.test_move_setup_api import (
     BASE,
@@ -81,10 +82,14 @@ async def test_wizard_recheck_clears_choices(client, db, admin_hdrs):
     draft, *_ = await setup(client, db, admin_hdrs)
     assert (await put_choices(client, admin_hdrs, draft["id"],
                               {"sn-b1": "continue", "sn-b2": "skip"})).status_code == 200
+    old = await db.get(ImportJob, uuid.UUID(
+        (await reload(draft["id"])).payload["assets"]["check_job_id"]))
+    old.options = {**old.options, "requeues": 2}
+    await db.commit()
     resp = await client.post(f"{BASE}/{draft['id']}/assets/recheck", headers=admin_hdrs)
     assert resp.status_code == 201
     new = await reload(resp.json()["id"])
-    assert "client_choices" not in new.options
+    assert not {"client_choices", "requeues"} & set(new.options)
     assert new.options["client_id"] == (await reload(draft["id"])).payload["move"]["client_id"]
 
 

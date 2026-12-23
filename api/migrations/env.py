@@ -1,5 +1,17 @@
 """Alembic environment. Reads the database URL from application Settings
-(env vars / repo-root .env) so credentials never live in alembic.ini."""
+(env vars / repo-root .env) so credentials never live in alembic.ini.
+
+A deploy migrates while the old version still answers requests and works through scans, so:
+
+- Each migration commits on its own. In one transaction for the whole release, the first
+  migration's table locks were held while the next one waited for another table, and a request
+  that had read that table and wanted the first one deadlocked with it.
+- No statement waits for a lock longer than LOCK_TIMEOUT. Every request behind a waiting ALTER
+  TABLE waits too, so a long transaction somewhere must not stop the whole app.
+
+A run that fails keeps the migrations it finished; running it again goes on from there. `ss-stack
+up` tries three times. A migration that changes several busy tables commits after each one
+(0138 is the example)."""
 
 import sys
 from pathlib import Path
@@ -17,6 +29,8 @@ config = context.config
 # No SQLAlchemy models yet — autogenerate support comes when models land.
 target_metadata = None
 
+LOCK_TIMEOUT = "5s"
+
 
 def run_migrations_offline() -> None:
     """Emit SQL to stdout instead of executing (alembic upgrade --sql)."""
@@ -25,6 +39,7 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        transaction_per_migration=True,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -36,7 +51,10 @@ def run_migrations_online() -> None:
     engine = tls.create_sync_engine(settings.sync_database_url, settings,
                                     poolclass=pool.NullPool)
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        connection.exec_driver_sql(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+        connection.commit()     # for the whole session; Alembic begins its own transactions
+        context.configure(connection=connection, target_metadata=target_metadata,
+                          transaction_per_migration=True)
         with context.begin_transaction():
             context.run_migrations()
 

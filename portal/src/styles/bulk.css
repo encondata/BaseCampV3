@@ -29,7 +29,8 @@
    the borders/padding/typography; this just keeps multi-line diff cells
    top-aligned and tints the Action column per row outcome. */
 .bulk-preview td { vertical-align: top; }
-.bulk-preview .pf-error { display: block; }
+.bulk-preview .pf-error,
+.bulk-preview .bulk-note { display: block; }
 .bulk-row-error td:nth-child(4) { color: var(--c-red, #c03540); }
 .bulk-row-create td:nth-child(4) { color: var(--c-green, #178a4c); }
 .bulk-row-update td:nth-child(4) { color: var(--c-amber, #a36207); }

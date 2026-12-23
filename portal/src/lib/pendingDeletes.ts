@@ -18,11 +18,11 @@ import {
 } from './api';
 
 /** Whether force delete can actually detach every listed reference: it
- *  purges association rows and nulls nullable columns, but a check-guarded
- *  column (processed_scans match FKs) can't be nulled without tripping the
- *  CHECK — offering Force there would just fail and roll back.
- *  A db_handled reference is cleared by the database's own ON DELETE rule,
- *  so it never stood in the way. */
+ *  deletes purgeable rows and nulls nullable columns, but a check-guarded
+ *  column (one a CHECK refuses to null on at least one of these rows) can't
+ *  be nulled — offering Force there would just fail and roll back.
+ *  A db_handled reference is deleted or cleared by the database's own
+ *  ON DELETE rule, so it never stood in the way. */
 export function canForceDelete(references: PendingDeleteReference[]): boolean {
   return references.length > 0
     && references.every((r) => r.db_handled

@@ -1,14 +1,16 @@
 """GET /kiosk/sync/trucks and POST /kiosk/trucks/{id}/containers — the
 kiosk's Trucks screen. The sync feeds the kiosk's local copy of the
 move's trucks (a card picker: trucks carry no RFID tag); the load/unload
-endpoint writes membership, one audit row, and one `raw_scans` row in ONE
-transaction. `truck_containers` is keyed on (truck_id, container_id), so
-loading a container that is riding another truck MOVES it. Gated on
+endpoint writes membership, one audit row (and one for the truck a crate
+came off), and one `raw_scans` row in ONE transaction. A crate rides one
+truck at a time (`uq_truck_containers_container_id`), so loading a
+container that is riding another truck MOVES it. Gated on
 kiosk:view; blocked under read-only mode (it writes)."""
 
+import asyncio
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -74,6 +76,23 @@ def _body(container_id, action="load", **kw):
             "scan_status": kw.pop("scan_status", "truck_test_on_truck"),
             "client_scan_id": kw.pop("client_scan_id", str(uuid.uuid4())),
             **kw}
+
+
+async def _at_once(db, container_id, *posts):
+    """Send these at the same moment: the crate is held until every one of
+    them has got as far as waiting for it, then let go."""
+    async with get_sessionmaker()() as holder:
+        await holder.execute(select(Container.id).where(
+            Container.id == container_id).with_for_update())
+        replies = asyncio.gather(*posts)
+        async with asyncio.timeout(15):
+            while await db.scalar(text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                    "AND datname = current_database()")) < len(posts):
+                await db.rollback()        # pg_stat_activity is read once a transaction
+                await asyncio.sleep(0.02)
+        await holder.rollback()
+        return await replies
 
 
 async def _post(client, hdrs, truck_id, container_id, **kw):
@@ -245,10 +264,11 @@ async def test_the_scan_falls_back_to_the_devices_site_and_move(
 
 async def test_loading_a_container_held_by_another_truck_moves_it(
         client, db, seeded_user):
-    """`truck_containers` is keyed on (truck_id, container_id), and a
-    crate rides one truck at a time — so loading one that is already on
-    another truck is a move, and the answer says where from."""
+    """A crate rides one truck at a time, so loading one that is already on
+    another truck is a move, and the answer says where from. The truck it
+    came off gets its own audit row beside the load's."""
     hdrs = await login(client)
+    actor_id = seeded_user.id
     *_, truck, other, crate, _crate2, _asset = await _seed(db)
     db.add(TruckContainer(truck_id=other.id, container_id=crate.id))
     await db.commit()
@@ -272,6 +292,77 @@ async def test_loading_a_container_held_by_another_truck_moves_it(
     audit = (await db.scalars(select(AuditLog).where(
         AuditLog.action == "kiosk_truck_load"))).one()
     assert audit.changes["from_truck"] == "TRUCK-2"
+    off = (await db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "truck", AuditLog.entity_id == str(other_id)))).one()
+    assert (off.action, off.actor_person_id) == ("update", actor_id)
+    assert off.changes["containers"] == {"from": ["LOAD-CRATE-1"], "to": []}
+
+
+async def test_kiosk_can_load_a_crate_the_portal_moved(client, db, seeded_user):
+    """Loaded at the kiosk, moved in the portal, loaded back at the kiosk:
+    the crate is on one truck after each step."""
+    hdrs = await login(client)
+    *_, truck, other, crate, _crate2, _asset = await _seed(db)
+    await db.commit()
+    truck_id, other_id, crate_id = truck.id, other.id, crate.id
+
+    async def on():
+        db.expire_all()
+        return list(await db.scalars(select(TruckContainer.truck_id).where(
+            TruckContainer.container_id == crate_id)))
+
+    resp = await _post(client, hdrs, truck_id, crate_id)
+    assert resp.status_code == 200, resp.text
+    assert await on() == [truck_id]
+
+    resp = await client.patch(f"/trucks/{other_id}", headers=hdrs,
+                              json={"container_ids": [str(crate_id)]})
+    assert resp.status_code == 200, resp.text
+    assert await on() == [other_id]
+
+    resp = await _post(client, hdrs, truck_id, crate_id)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["moved_from"] == {"id": str(other_id), "name": "TRUCK-2"}
+    assert await on() == [truck_id]
+
+
+async def test_two_loads_at_once_leave_one_link(client, db, seeded_user):
+    """Two kiosks scan one crate onto two trucks at the same moment. Each
+    request has its own session: both are answered, the second as a move."""
+    hdrs = await login(client)
+    *_, truck, other, crate, _crate2, _asset = await _seed(db)
+    await db.commit()
+    trucks, crate_id = {str(truck.id), str(other.id)}, crate.id
+
+    replies = await _at_once(db, crate_id, *(
+        _post(client, hdrs, t, crate_id) for t in trucks))
+    assert [r.status_code for r in replies] == [200, 200], [r.text for r in replies]
+    first, second = sorted((r.json() for r in replies),
+                           key=lambda body: body["moved_from"] is not None)
+    assert first["moved_from"] is None
+    assert second["moved_from"]["id"] == first["truck"]["id"]
+
+    db.expire_all()
+    link = (await db.scalars(select(TruckContainer).where(
+        TruckContainer.container_id == crate_id))).one()
+    assert str(link.truck_id) == second["truck"]["id"]
+
+
+async def test_one_crate_scanned_onto_one_truck_twice_at_once(client, db, seeded_user):
+    """The second of the two finds it there: no second link, no error."""
+    hdrs = await login(client)
+    *_, truck, _other, crate, _crate2, _asset = await _seed(db)
+    await db.commit()
+    truck_id, crate_id = truck.id, crate.id
+
+    replies = await _at_once(db, crate_id, *(
+        _post(client, hdrs, truck_id, crate_id) for _ in range(2)))
+    assert [r.status_code for r in replies] == [200, 200], [r.text for r in replies]
+    assert sorted(r.json()["already_there"] for r in replies) == [False, True]
+
+    db.expire_all()
+    assert len((await db.scalars(select(AuditLog).where(
+        AuditLog.action == "kiosk_truck_load"))).all()) == 1
 
 
 async def test_loading_onto_the_same_truck_twice_is_a_no_op_with_two_scans(

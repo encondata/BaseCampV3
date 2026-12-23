@@ -105,6 +105,9 @@ def _prepare_environment() -> None:
     # opts in with the `email_on` fixture (which still uses a fake sender).
     os.environ["SS_SMTP_HOST"] = ""
     os.environ["SS_SMTP_FROM"] = ""
+    # ...nor push to real phones: no push key unless a test sets one.
+    os.environ["SS_FCM_SERVICE_ACCOUNT_FILE"] = ""
+    os.environ["SS_FCM_SERVICE_ACCOUNT_B64"] = ""
     # Every optional app is on unless a test says otherwise (a developer's
     # .env may list fewer).
     os.environ["SS_APPS"] = ""

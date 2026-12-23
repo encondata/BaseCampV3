@@ -11,6 +11,11 @@ A status set by "Update assets in bulk" or from the asset page itself
 lets the engine resolve the initiative context the way it does for a
 scanner read.
 
+Both date the status they record (`status_at`) with the scan's own time
+before the rules run, so a kiosk scan taken before the edit but sent after
+it doesn't undo it (status_rules/recency.py), and the edit's own rules,
+at that same time, still apply.
+
 Either caller rolls back on a RuleExecutionError; stamp_rule_failure then
 leaves the error execution row the rules admin UI shows."""
 
@@ -35,11 +40,15 @@ async def record_status_edit(
     db: AsyncSession, *, assoc: InitiativeAsset, asset: Asset, status: str,
     actor_person_id: uuid.UUID,
 ) -> ProcessedScan:
-    """Add (flush, don't commit) the scan and apply rules for it.
-    Raises RuleExecutionError when a rule action fails — the caller owns
-    the transaction and decides to roll back."""
+    """Date the row's new status, add (flush, don't commit) the scan and
+    apply rules for it. The caller has locked the asset: the roster row is
+    written here before the rules may write the asset, and a scan takes the
+    two the other way around (status_rules/catalog.py lock_rows). Raises
+    RuleExecutionError when a rule action fails — the caller owns the
+    transaction and decides to roll back."""
+    now = assoc.status_at = datetime.now(UTC)
     scan = await _add_scan(db, asset=asset, status=status, actor_person_id=actor_person_id,
-                           source=SOURCE_INITIATIVE_ASSET_EDIT,
+                           source=SOURCE_INITIATIVE_ASSET_EDIT, now=now,
                            initiative_id=assoc.initiative_id)
     await apply_rules(db, scan, initiative_asset=assoc, matched_on="manual")
     return scan
@@ -50,19 +59,20 @@ async def record_asset_status_edit(
     source: str,
 ) -> ProcessedScan:
     """The same scan row as record_status_edit, for an asset whose status
-    was set outside any roster (e.g. bulk update): no initiative anchor, so
-    the rules engine resolves its context as for a scanner read. Flushes,
-    never commits; raises RuleExecutionError when a rule action fails."""
+    was set outside any roster (e.g. bulk update): it dates the asset's
+    status, and with no initiative anchor the rules engine resolves its
+    context as for a scanner read. Flushes, never commits; raises
+    RuleExecutionError when a rule action fails."""
+    now = asset.status_at = datetime.now(UTC)
     scan = await _add_scan(db, asset=asset, status=status, actor_person_id=actor_person_id,
-                           source=source)
+                           source=source, now=now)
     await apply_rules(db, scan, matched_on="manual")
     return scan
 
 
 async def _add_scan(db: AsyncSession, *, asset: Asset, status: str,
-                    actor_person_id: uuid.UUID | None, source: str,
+                    actor_person_id: uuid.UUID | None, source: str, now: datetime,
                     initiative_id: uuid.UUID | None = None) -> ProcessedScan:
-    now = datetime.now(UTC)
     value = asset.serial_number or str(asset.id)
     scan = ProcessedScan(
         scanned_value=value,

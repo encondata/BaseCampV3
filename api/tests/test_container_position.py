@@ -5,7 +5,8 @@ import uuid
 from datetime import timedelta
 
 from serversherpa.assets.placement import Position, container_position
-from serversherpa.db.models import Site, TruckUpdate
+from serversherpa.db.models import Site, Truck, TruckUpdate
+from serversherpa.trucks.crates import put_on_truck
 
 from .test_asset_placement import PID, T0, _asset, _box, _staff, _truck
 from .test_assets_api import _client_contact, login
@@ -55,12 +56,17 @@ async def test_truck_without_report_does_not_fall_back_to_site(db):
         Position("truck", "Truck 1")
 
 
-async def test_latest_truck_wins(db):
+async def test_a_crate_moved_to_another_truck_shows_that_truck(db):
     box = await _box(db, await _asset(db))
-    await _truck(db, box, "Old", 0)
-    await _truck(db, box, "New", 10)
-    got = await container_position(db, box, FULL, PID)
-    assert got.name == "New"
+    old = await _truck(db, box, "Old")
+    new = Truck(name="New")
+    db.add(new)
+    await db.flush()
+    await _report(db, old, 1, 33.1, -84.2)
+    await _report(db, new, 2, 34.8, -82.3)
+    assert (await put_on_truck(db, new, [box.id])).keys() == {box.id}
+    assert await container_position(db, box, FULL, PID) == \
+        Position("truck", "New", 34.8, -82.3, T0 + timedelta(minutes=2))
 
 
 async def test_archived_truck_falls_to_site(db):

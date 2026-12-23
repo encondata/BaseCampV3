@@ -28,11 +28,9 @@ which escapes each value; text reaches the CSS margin boxes only through
 `cssstr`; WeasyPrint gets a fetcher that refuses everything but data:
 URIs (the barcode)."""
 
-import asyncio
 import bisect
 import dataclasses
 import itertools
-import multiprocessing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +41,7 @@ from markupsafe import Markup
 
 from serversherpa.plans import excel
 from serversherpa.plans.schemas import PlanTaskOut
+from serversherpa.reports.child_pdf import CHILD_GRACE_SECONDS, RenderFailed, run_in_child
 from serversherpa.reports.move_report.render import css_string
 from serversherpa.reports.move_scan_history.barcode import pdf417_data_uri
 from serversherpa.reports.project_plan import gantt
@@ -655,93 +654,27 @@ def render_html(data: PlanData, choices, *, generated_at: datetime, tracking_id:
 
 # ── the render, in a child process the timeout can kill ───────────────
 #
-# Making the HTML and printing it are synchronous CPU work: under the
-# worker's asyncio.wait_for they could not be interrupted, so a huge PDF
-# would hold the worker long past RUN_TIMEOUT_SECONDS. Both run in a
-# spawned child instead; the parent only waits (an awaitable poll), so the
-# worker's timeout cancels the wait, and the child is killed either way.
-# The child also has a deadline of its own (SIGALRM at the timeout plus a
-# grace), so it can't outlive a SIGKILLed worker by long. Its memory has no
-# cap of its own (an RLIMIT_AS would need a memory number nobody has set).
-
-_POLL_SECONDS = 0.05
-# what the child's own deadline allows past the parent's timeout
-CHILD_GRACE_SECONDS = 5
-
-
-class RenderFailed(RuntimeError):
-    """The child stopped without a PDF: it raised, or it died."""
-
-
-def _child_main(conn, deadline_seconds: int, target, args: tuple) -> None:
-    """The child: arm its own deadline (SIGALRM's default action ends the
-    process), then do `target`'s work."""
-    import signal
-    if hasattr(signal, "alarm"):
-        signal.alarm(max(1, deadline_seconds))
-    target(conn, *args)
+# Making the HTML and printing it are both synchronous CPU work, so both
+# happen in the child (child_pdf.py says why there is one).
 
 
 def _render_child(conn, data: PlanData, choices, generated_at: datetime,
                   tracking_id: str) -> None:
     """The child's whole job: HTML, then PDF, sent back over `conn`."""
     from weasyprint import HTML
-    try:
-        html = render_html(data, choices, generated_at=generated_at, tracking_id=tracking_id)
-        conn.send(("ok", HTML(string=html, url_fetcher=data_fetcher()).write_pdf()))
-    except BaseException as exc:                      # the parent reports it
-        conn.send(("error", f"{type(exc).__name__}: {exc}"))
-    finally:
-        conn.close()
+    html = render_html(data, choices, generated_at=generated_at, tracking_id=tracking_id)
+    conn.send(("ok", HTML(string=html, url_fetcher=data_fetcher()).write_pdf()))
 
 
 async def render_pdf_in_child(data: PlanData, choices, *, generated_at: datetime,
                               tracking_id: str, timeout: float,
                               target=_render_child) -> bytes:
-    """The PDF, made in a spawned child process that is killed after
-    `timeout` seconds (TimeoutError) or when this wait is cancelled (the
-    worker's own timeout). RenderFailed when the child raises or dies.
-    `target` is what the child runs (the tests swap in ones that misbehave)."""
-    ctx = multiprocessing.get_context("spawn")
-    receive, send = ctx.Pipe(duplex=False)
-    child = ctx.Process(target=_child_main, name="project-plan-pdf", daemon=True,
-                        args=(send, int(timeout) + CHILD_GRACE_SECONDS, target,
-                              (data, choices, generated_at, tracking_id)))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    try:
-        # off the event loop: start() writes the pickled arguments into the
-        # child's pipe, which blocks until the child reads them
-        await asyncio.to_thread(child.start)
-        send.close()
-        while not receive.poll():
-            if not child.is_alive() and not receive.poll():
-                raise _stopped(child)
-            left = deadline - loop.time()
-            if left <= 0:
-                raise TimeoutError(f"the PDF took longer than {timeout:g}s")
-            await asyncio.sleep(min(_POLL_SECONDS, left))
-        try:
-            kind, payload = receive.recv()
-        except EOFError:                   # the pipe ends with nothing in it: it died
-            raise _stopped(child) from None
-    finally:
-        # (cancelled mid-start, the child isn't ours to kill yet: its own
-        # deadline ends it)
-        if child.pid is not None:
-            if child.is_alive():
-                child.kill()
-            child.join(5)
-        send.close()
-        receive.close()
-    if kind != "ok":
-        raise RenderFailed(payload)
-    return payload
-
-
-def _stopped(child) -> RenderFailed:
-    child.join(5)
-    return RenderFailed(f"the PDF renderer stopped (exit code {child.exitcode})")
+    """The PDF, made in a child process (child_pdf.run_in_child: killed
+    after `timeout` seconds or when this wait is canceled; RenderFailed
+    when it raises or dies). `target` is what the child runs (the tests
+    swap in ones that misbehave)."""
+    return await run_in_child(target, (data, choices, generated_at, tracking_id),
+                              timeout=timeout, name="project-plan-pdf")
 
 
 __all__ = ["CHILD_GRACE_SECONDS", "RenderFailed", "data_fetcher", "day_span", "render_html",

@@ -30,6 +30,7 @@ from serversherpa.labels.generate import runner as runner_module
 from serversherpa.labels.generate import values as values_module
 from serversherpa.labels.generate import worker
 from serversherpa.labels.generate.runner import process_run
+from serversherpa.labels.generate.staleness import out_of_date_ids
 
 # ── seeding helper ────────────────────────────────────────────────────
 
@@ -223,6 +224,58 @@ async def test_runner_skips_existing_current_label_unless_regenerate(db):
     assert all(r.run_id == run3.id for r in rows)            # last run to touch them
 
 
+async def test_a_server_edited_during_a_run_reads_as_out_of_date(db, monkeypatch):
+    """The run reads its roster once, so a server moved to another rack while
+    it is going still gets the old rack's label. It is stored with the values
+    it was printed from, never as a match for the new rack: reading it says
+    out of date, and the next run replaces only that one."""
+    initiative, person, assets, template = await _seed_initiative(db, n_assets=2)
+    template.code = "{asset_id}|{destination_raw}"
+    await db.commit()
+    moved_id = assets[1].id
+    real_upsert = runner_module._upsert_label
+    edits = 0
+
+    async def move_the_server():
+        async with get_sessionmaker()() as other:
+            row = await other.scalar(select(InitiativeAsset).where(
+                InitiativeAsset.asset_id == moved_id))
+            row.destination_rack = "NAP11 NEW"
+            await other.commit()
+
+    async def upsert_then_edit(*args, **kwargs):
+        nonlocal edits
+        await real_upsert(*args, **kwargs)
+        if not edits:                       # after the first label, before the second
+            edits += 1
+            await move_the_server()
+
+    monkeypatch.setattr(runner_module, "_upsert_label", upsert_then_edit)
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "completed"
+    monkeypatch.undo()
+    assert edits == 1
+
+    async with get_sessionmaker()() as reader:
+        labels = {row.entity_id: row for row in await reader.scalars(select(GeneratedLabel))}
+        label = labels[moved_id]
+        assert (label.code, label.values["destination_raw"]) == ("9001|NAP11 R1", "NAP11 R1")
+        assert await out_of_date_ids(reader, list(labels.values())) == {label.id}
+
+    async with get_sessionmaker()() as session:
+        again = _queued_run(initiative.id, person.id)
+        session.add(again)
+        await session.commit()
+        assert await process_run(session, again, sessionmaker=get_sessionmaker()) == "completed"
+        assert (again.generated, again.skipped) == (1, 1)
+    async with get_sessionmaker()() as reader:
+        labels = (await reader.scalars(select(GeneratedLabel))).all()
+        assert sorted(row.code for row in labels) == ["9000|NAP11 R0", "9001|NAP11 NEW"]
+        assert await out_of_date_ids(reader, labels) == set()
+
+
 async def test_runner_per_asset_exception_is_recorded_and_run_continues(db):
     # The failure is injected into the ASSET value builder itself. The
     # runner now calls `values_for_row` (which dispatches asset vs
@@ -395,12 +448,12 @@ async def test_runner_marks_failed_on_unexpected_error_and_notifies(db):
     async def boom_load_roster(*args, **kwargs):
         raise RuntimeError("db exploded")
 
-    orig = runner_module._load_roster
-    runner_module._load_roster = boom_load_roster
+    orig = runner_module.load_roster
+    runner_module.load_roster = boom_load_roster
     try:
         status = await process_run(db, run, sessionmaker=get_sessionmaker())
     finally:
-        runner_module._load_roster = orig
+        runner_module.load_roster = orig
 
     assert status == "failed"
     async with get_sessionmaker()() as fresh:

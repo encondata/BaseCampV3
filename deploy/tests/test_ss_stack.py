@@ -48,7 +48,12 @@ case "$*" in
     # and its mode (unset: compose would read the .env's)
     printf 'api SS_ENV=%s\n' "${SS_ENV-unset}" >> "$DOCKER_LOG.mode" ;;
   *"/api/compose.yml run --rm migrate")
-    printf 'migrate SS_ENV=%s\n' "${SS_ENV-unset}" >> "$DOCKER_LOG.mode" ;;
+    printf 'migrate SS_ENV=%s\n' "${SS_ENV-unset}" >> "$DOCKER_LOG.mode"
+    # FAKE_MIGRATE_EXITS: how each try ends, e.g. "1 1 0" (more tries succeed)
+    if [[ -n "${FAKE_MIGRATE_EXITS:-}" ]]; then
+      read -ra exits <<<"$FAKE_MIGRATE_EXITS"
+      exit "${exits[$(($(wc -l < "$DOCKER_LOG.mode") - 1))]:-0}"
+    fi ;;
   # the Learning strip (FAKE_FAIL_STRIP: it fails, as the CLI's EXIT_FAILED)
   *" run --rm learning-strip")
     [[ -n "${FAKE_FAIL_STRIP:-}" ]] && exit 6 ;;
@@ -123,6 +128,57 @@ def test_up_starts_stacks_in_dependency_order(env_dir: Path, fake: dict[str, str
         dc(env_dir, "status", wait),
     ]
     assert Path(fake["DOCKER_LOG"] + ".sql").read_text() == DEVICES_SQL
+
+
+# ── migrate: up to three tries, because a request may hold a table ──
+
+@pytest.fixture
+def pauses(fake: dict[str, str]) -> Path:
+    """A `sleep` that doesn't: the seconds it was asked for, one per line."""
+    log = Path(fake["DOCKER_LOG"] + ".sleep")
+    log.touch()
+    sleep = Path(fake["PATH"].split(":")[0]) / "sleep"
+    sleep.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{log}"\n')
+    sleep.chmod(0o755)
+    return log
+
+
+@pytest.mark.parametrize(("exits", "tries"), [("0", 1), ("1 0", 2), ("1 1 0", 3)])
+def test_up_tries_migrate_again(env_dir: Path, fake: dict[str, str], pauses: Path, exits: str,
+                                tries: int) -> None:
+    out = run({**fake, "FAKE_MIGRATE_EXITS": exits}, "up", str(env_dir))
+    assert out.returncode == 0, out.stderr
+    c = calls(fake)
+    migrate = dc(env_dir, "api", "run --rm migrate")
+    first = c.index(migrate)
+    # nothing else runs between the tries, and the API starts right after the last
+    assert c[first:first + tries] == [migrate] * tries and c.count(migrate) == tries
+    assert c[first + tries].startswith(dc(env_dir, "api", "up -d"))
+    assert len(pauses.read_text().splitlines()) == tries - 1
+    notices = [line for line in out.stdout.splitlines() if "migrate failed" in line]
+    assert [f"try {n} of 3" in line for n, line in enumerate(notices, start=1)] == (
+        [True] * (tries - 1))
+
+
+def test_up_stops_after_the_third_failed_migrate(env_dir: Path, fake: dict[str, str],
+                                                 pauses: Path) -> None:
+    out = run({**fake, "FAKE_MIGRATE_EXITS": "1 1 4"}, "up", str(env_dir))
+    assert out.returncode == 4      # the last try's own exit code
+    # nothing after migrate: the old version goes on running
+    assert calls(fake)[-3:] == [dc(env_dir, "api", "run --rm migrate")] * 3
+    assert len(pauses.read_text().splitlines()) == 2
+    assert "migrate failed" in out.stderr and "run up again" in out.stderr
+
+
+@pytest.mark.parametrize("code", [130, 137, 143])
+def test_a_stopped_migrate_is_not_tried_again(env_dir: Path, fake: dict[str, str], pauses: Path,
+                                              code: int) -> None:
+    """Ctrl-C, or a container that was killed."""
+    out = run({**fake, "FAKE_MIGRATE_EXITS": str(code)}, "up", str(env_dir))
+    assert out.returncode == code
+    assert calls(fake).count(dc(env_dir, "api", "run --rm migrate")) == 1
+    assert calls(fake)[-1] == dc(env_dir, "api", "run --rm migrate")
+    assert pauses.read_text() == ""
 
 
 def test_up_reuses_an_existing_network(env_dir: Path, fake: dict[str, str]) -> None:

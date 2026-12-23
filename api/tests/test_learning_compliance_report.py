@@ -304,7 +304,7 @@ async def test_worker_keeps_the_file_on_the_run_and_names_everyone(db, seeded_us
         await db.refresh(run)
         assert run.status == "completed", run.error
         assert run.attachment_id is None
-        assert run.storage_key == f"reports/{key_dir}/{run_id}.xlsx"
+        assert run.storage_key == f"reports/{key_dir}/{run_id}-1.xlsx"
         assert run.filename.startswith("Learning compliance - ")
     assert await db.scalar(select(Attachment).where(
         Attachment.entity_type == "initiative", Attachment.entity_id == move.id)) is None

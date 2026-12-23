@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { actionLabel, entityHref, entityLabel, ENTITY_LABELS, targetLabel } from './auditFormat';
+import {
+  actionLabel, changeRows, entityHref, entityLabel, ENTITY_LABELS, targetLabel,
+} from './auditFormat';
 
 const row = (entity_type: string, entity_id: string | null) =>
   ({ action: 'update', entity_type, entity_id, changes: {} });
@@ -65,5 +67,24 @@ describe('labels', () => {
     expect(actionLabel({ action: 'import', entity_type: 'time_entry', entity_id: 'x', changes: {} }))
       .toBe('Imported');
     expect(ENTITY_LABELS.time_entry).toBe('time entry');
+  });
+});
+
+describe('changeRows', () => {
+  it('shows the crates of a truck that lost one to another truck', () => {
+    expect(changeRows({
+      containers: { from: ['Crate 7', 'Crate 8'], to: ['Crate 8'] },
+      source: { from: null, to: 'kiosk' },
+    })).toEqual([
+      { field: 'containers', from: '["Crate 7","Crate 8"]', to: '["Crate 8"]' },
+      { field: 'source', from: '—', to: 'kiosk' },
+    ]);
+  });
+  it('shows a crate the one-truck upgrade took off, and why', () => {
+    const note = 'The crate was on two trucks; the most recent one keeps it.';
+    expect(changeRows({ containers: { from: ['Crate 7'], to: [] }, note })).toEqual([
+      { field: 'containers', from: '["Crate 7"]', to: '[]' },
+      { field: 'note', from: '—', to: note },
+    ]);
   });
 });

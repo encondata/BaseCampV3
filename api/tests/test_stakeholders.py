@@ -1,7 +1,19 @@
 """Stakeholders: client/partner CRUD, contacts as scoped role grants."""
 
+import uuid
+
+import pytest
+from sqlalchemy import select
+
 from serversherpa.config import get_settings
-from serversherpa.db.models import PermissionOverride, Person, PersonRole, UserAccount
+from serversherpa.db.models import (
+    AuditLog,
+    ContactProfile,
+    PermissionOverride,
+    Person,
+    PersonRole,
+    UserAccount,
+)
 from serversherpa.security.passwords import hash_password
 from tests.test_sites_api import make_login
 
@@ -1233,3 +1245,309 @@ async def test_scoped_org_contact_cannot_write_internal_notes(client, db, seeded
                                  json={"notes": "updated by staff"})
         assert upd.status_code == 200
         assert upd.json()["notes"] == "updated by staff"
+
+
+# ── what a client or vendor login may change on its own organization ─────────
+
+async def _org_with_manager(client, staff, prefix, name, **fields):
+    """An organization whose account manager is the seeded staff user."""
+    me = (await client.get("/auth/me/profile", headers=staff)).json()
+    resp = await client.post(prefix, headers=staff, json={
+        "name": name, "account_manager_id": me["id"], **fields})
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def _contact(db, role, first="Con", last="Tact", **anchor):
+    """A person with no login who holds `role` on one organization."""
+    person = Person(first_name=first, last_name=last)
+    db.add(person)
+    await db.flush()
+    db.add(PersonRole(person_id=person.id, role=role, **anchor))
+    await db.commit()
+    return person.id
+
+
+async def _active_roles(db, person_id):
+    return sorted(await db.scalars(select(PersonRole.role).where(
+        PersonRole.person_id == person_id, PersonRole.revoked_at.is_(None))))
+
+
+async def test_client_admin_cannot_remove_the_owner(client, db, seeded_user):
+    """Removing a contact follows the same rank rule as adding or editing
+    one: only somebody below the caller."""
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    owner_id = await _contact(db, "client_owner", client_id=org["id"])
+    peer_id = await _contact(db, "client_admin", client_id=org["id"])
+    db.add(ContactProfile(person_id=owner_id, client_id=org["id"],
+                          org_title="CIO", functions=[]))
+    await db.commit()
+    admin = await _anchored_login(db, client, "client_admin",
+                                  "rm-admin@test.example.com", client_id=org["id"])
+
+    for person_id, role in ((owner_id, "client_owner"), (peer_id, "client_admin")):
+        resp = await client.delete(f"/clients/{org['id']}/contacts/{person_id}",
+                                   headers=admin)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"]["code"] == "rank_too_low"
+        assert await _active_roles(db, person_id) == [role]
+    contacts = {c["person_id"]: c for c in (await client.get(
+        f"/clients/{org['id']}/contacts", headers=staff)).json()}
+    assert contacts[str(owner_id)]["org_title"] == "CIO"   # nothing was written
+
+
+async def test_vendor_admin_cannot_remove_the_owner(client, db, seeded_user):
+    staff = await _headers(client)
+    org = (await client.post("/partners", headers=staff, json={"name": "Vend"})).json()
+    owner_id = await _contact(db, "vendor_owner", partner_id=org["id"])
+    admin = await _anchored_login(db, client, "vendor_admin",
+                                  "rm-vadmin@test.example.com", partner_id=org["id"])
+
+    resp = await client.delete(f"/partners/{org['id']}/contacts/{owner_id}",
+                               headers=admin)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"]["code"] == "rank_too_low"
+    assert await _active_roles(db, owner_id) == ["vendor_owner"]
+
+
+async def test_staff_cannot_remove_a_contact_of_their_own_rank(client, db, seeded_user):
+    """The rule is about rank, not about being staff: a contact who also holds
+    a role as high as the caller's is out of reach, as for an edit."""
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    both_id = await _contact(db, "client_viewer", client_id=org["id"])
+    db.add(PersonRole(person_id=both_id, role="staff"))
+    await db.commit()
+    changer = await _staff_without(db, client, "clients", "delete",
+                                   "rm-staff@test.example.com")
+
+    resp = await client.delete(f"/clients/{org['id']}/contacts/{both_id}",
+                               headers=changer)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"]["code"] == "rank_too_low"
+    assert await _active_roles(db, both_id) == ["client_viewer", "staff"]
+
+
+async def test_client_admin_can_remove_a_viewer(client, db, seeded_user):
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    viewer_id = await _contact(db, "client_viewer", client_id=org["id"])
+    admin = await _anchored_login(db, client, "client_admin",
+                                  "rm-admin2@test.example.com", client_id=org["id"])
+
+    resp = await client.delete(f"/clients/{org['id']}/contacts/{viewer_id}",
+                               headers=admin)
+    assert resp.status_code == 204, resp.text
+    assert await _active_roles(db, viewer_id) == []
+
+
+async def test_client_owner_can_remove_an_admin(client, db, seeded_user):
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    admin_id = await _contact(db, "client_admin", client_id=org["id"])
+    owner = await _anchored_login(db, client, "client_owner",
+                                  "rm-owner@test.example.com", client_id=org["id"])
+
+    resp = await client.delete(f"/clients/{org['id']}/contacts/{admin_id}",
+                               headers=owner)
+    assert resp.status_code == 204, resp.text
+    assert await _active_roles(db, admin_id) == []
+
+
+async def test_contact_can_remove_themselves(client, db, seeded_user):
+    """Nobody ranks below themselves, so leaving is its own case."""
+    staff = await _headers(client)
+    cases = (("/clients", "client_admin", "client_id", "leave-c@test.example.com"),
+             ("/partners", "vendor_owner", "partner_id", "leave-v@test.example.com"))
+    for prefix, role, anchor_col, email in cases:
+        org = (await client.post(prefix, headers=staff,
+                                 json={"name": f"Left by {role}"})).json()
+        me = await _anchored_login(db, client, role, email, **{anchor_col: org["id"]})
+        my_id = (await client.get("/auth/me/profile", headers=me)).json()["id"]
+
+        resp = await client.delete(f"{prefix}/{org['id']}/contacts/{my_id}", headers=me)
+        assert resp.status_code == 204, resp.text
+        assert await _active_roles(db, my_id) == []
+
+
+async def test_removing_an_unknown_contact_is_404(client, db, seeded_user):
+    """Somebody who isn't a contact here is not found, whatever their rank,
+    and so is an organization the caller can't see: the rank check never says
+    who exists elsewhere."""
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    other = (await client.post("/clients", headers=staff, json={"name": "Bravo"})).json()
+    other_owner = await _contact(db, "client_owner", client_id=other["id"])
+    staff_id = (await client.get("/auth/me/profile", headers=staff)).json()["id"]
+    admin = await _anchored_login(db, client, "client_admin",
+                                  "rm-admin3@test.example.com", client_id=org["id"])
+
+    for person_id in (uuid.uuid4(), other_owner, staff_id):
+        resp = await client.delete(f"/clients/{org['id']}/contacts/{person_id}",
+                                   headers=admin)
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["detail"]["code"] == "contact_not_found"
+
+    resp = await client.delete(f"/clients/{other['id']}/contacts/{other_owner}",
+                               headers=admin)
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "org_not_found"
+    assert await _active_roles(db, other_owner) == ["client_owner"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("tier", "strategic"), ("tier", None),
+    ("status", "inactive"), ("status", None),
+    # an id that names nobody gets the same answer as a real person's
+    ("account_manager_id", "00000000-0000-4000-8000-000000000000"),
+    ("account_manager_id", None),
+])
+async def test_client_login_cannot_change_tier_status_or_manager(
+        client, db, seeded_user, field, value):
+    staff = await _headers(client)
+    org = await _org_with_manager(client, staff, "/clients", "Acme", tier="preferred")
+    owner = await _anchored_login(db, client, "client_owner",
+                                  "staff-only-c@test.example.com", client_id=org["id"])
+
+    resp = await client.patch(f"/clients/{org['id']}", headers=owner,
+                              json={"phone": "555-0100", field: value})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {"code": "staff_only_field", "field": field}
+    # refused as a whole: the phone number beside it isn't saved either
+    assert (await client.get(f"/clients/{org['id']}", headers=staff)).json() == {
+        **org, "contact_count": 1}
+
+
+async def test_client_login_cannot_set_a_manager_where_there_is_none(
+        client, db, seeded_user):
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    owner = await _anchored_login(db, client, "client_owner",
+                                  "staff-only-n@test.example.com", client_id=org["id"])
+    my_id = (await client.get("/auth/me/profile", headers=owner)).json()["id"]
+
+    resp = await client.patch(f"/clients/{org['id']}", headers=owner,
+                              json={"account_manager_id": my_id})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {
+        "code": "staff_only_field", "field": "account_manager_id"}
+
+
+async def test_client_login_can_save_the_form_with_those_unchanged(
+        client, db, seeded_user):
+    """A form that sends every field still saves, with a manager or without
+    one, and the audit row names only what changed."""
+    staff = await _headers(client)
+    with_manager = await _org_with_manager(client, staff, "/clients", "Acme",
+                                           tier="preferred", status="prospect")
+    without = (await client.post("/clients", headers=staff, json={"name": "Bravo"})).json()
+    for n, org in enumerate((with_manager, without)):
+        owner = await _anchored_login(db, client, "client_owner",
+                                      f"form-c{n}@test.example.com", client_id=org["id"])
+        manager_id = org["account_manager"] and org["account_manager"]["id"]
+        resp = await client.patch(f"/clients/{org['id']}", headers=owner, json={
+            "name": org["name"], "code": None, "status": org["status"],
+            "tier": org["tier"], "account_manager_id": manager_id,
+            "phone": "555-0100", "website": None, "city": None, "region": None})
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {**org, "phone": "555-0100", "contact_count": 1}
+        changes = await db.scalar(select(AuditLog.changes).where(
+            AuditLog.entity_id == org["id"], AuditLog.action == "update"))
+        assert changes == {"phone": {"from": None, "to": "555-0100"}}
+
+
+@pytest.mark.parametrize("field,value", [
+    ("status", "inactive"), ("status", None),
+    ("account_manager_id", "00000000-0000-4000-8000-000000000000"),
+    ("account_manager_id", None),
+])
+async def test_vendor_login_cannot_change_status_or_manager(
+        client, db, seeded_user, field, value):
+    staff = await _headers(client)
+    org = await _org_with_manager(client, staff, "/partners", "Vend")
+    owner = await _anchored_login(db, client, "vendor_owner",
+                                  "staff-only-v@test.example.com", partner_id=org["id"])
+
+    resp = await client.patch(f"/partners/{org['id']}", headers=owner,
+                              json={"phone": "555-0100", field: value})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {"code": "staff_only_field", "field": field}
+
+    # both unchanged: saves
+    resp = await client.patch(f"/partners/{org['id']}", headers=owner, json={
+        "phone": "555-0100", "status": "active",
+        "account_manager_id": org["account_manager"]["id"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {**org, "phone": "555-0100", "contact_count": 1}
+    # a partner has no tier, so naming one is still that error
+    resp = await client.patch(f"/partners/{org['id']}", headers=owner,
+                              json={"tier": "standard"})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "tier_not_allowed"
+
+
+async def test_changing_a_hidden_organization_is_still_404(client, db, seeded_user):
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    other = (await client.post("/clients", headers=staff, json={"name": "Bravo"})).json()
+    owner = await _anchored_login(db, client, "client_owner",
+                                  "hidden-c@test.example.com", client_id=org["id"])
+    for org_id in (other["id"], uuid.uuid4()):
+        resp = await client.patch(f"/clients/{org_id}", headers=owner,
+                                  json={"tier": "strategic"})
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == {"code": "org_not_found"}
+
+
+async def test_client_login_cannot_choose_them_on_a_new_client(client, db, seeded_user):
+    """No client role may add clients, but an override can allow it. A new
+    client then starts with the defaults, which only staff can change."""
+    staff = await _headers(client)
+    org = (await client.post("/clients", headers=staff, json={"name": "Acme"})).json()
+    owner = await _anchored_login(db, client, "client_owner",
+                                  "adder-c@test.example.com", client_id=org["id"])
+    my_id = (await client.get("/auth/me/profile", headers=owner)).json()["id"]
+    db.add(PermissionOverride(person_id=my_id, resource="clients",
+                              action="add", allow=True))
+    await db.commit()
+
+    for field, value in (("tier", "strategic"), ("status", "prospect"),
+                         ("account_manager_id", my_id)):
+        resp = await client.post("/clients", headers=owner,
+                                 json={"name": "Second", field: value})
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == {"code": "staff_only_field", "field": field}
+    assert [o["name"] for o in (await client.get("/clients", headers=staff)).json()] == [
+        "Acme"]
+
+    resp = await client.post("/clients", headers=owner, json={
+        "name": "Second", "tier": "standard", "status": "active",
+        "account_manager_id": None})
+    assert resp.status_code == 201, resp.text
+    assert (resp.json()["tier"], resp.json()["status"]) == ("standard", "active")
+
+
+async def test_staff_still_can(client, db, seeded_user):
+    """Staff change all three, and remove an owner."""
+    staff = await _headers(client)
+    me = (await client.get("/auth/me/profile", headers=staff)).json()
+    for prefix, role, anchor_col, extra in (
+            ("/clients", "client_owner", "client_id", {"tier": "strategic"}),
+            ("/partners", "vendor_owner", "partner_id", {})):
+        org = (await client.post(prefix, headers=staff, json={"name": "Org"})).json()
+        resp = await client.patch(f"{prefix}/{org['id']}", headers=staff, json={
+            "status": "inactive", "account_manager_id": me["id"], **extra})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["status"] == "inactive"
+        assert body["account_manager"]["id"] == me["id"]
+        assert body["tier"] == extra.get("tier")
+        cleared = await client.patch(f"{prefix}/{org['id']}", headers=staff,
+                                     json={"account_manager_id": None})
+        assert cleared.json()["account_manager"] is None
+
+        owner_id = await _contact(db, role, **{anchor_col: org["id"]})
+        assert (await client.delete(f"{prefix}/{org['id']}/contacts/{owner_id}",
+                                    headers=staff)).status_code == 204
+        assert await _active_roles(db, owner_id) == []

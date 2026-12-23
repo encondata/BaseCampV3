@@ -161,6 +161,39 @@ it('at the end of a batch waitForIdle gets the labels sent and progress follows 
   expect(await screen.findByText('Successfully printed 3 label(s)')).toBeTruthy();
 });
 
+/** A bundle whose `staleIds` labels no longer match their server. */
+const withStale = (...staleIds: string[]) => api.fetchKioskLabelBundle.mockImplementation(
+  async (id: string, type: string) => bundle(type, ['a-1', 'a-2', 'a-3'].map((e) => label(e, '203', {
+    code: code(e), stale: staleIds.includes(e),
+  })), id));
+
+it.each([
+  [['a-1'], '1 was out of date: the server or the template changed after it was generated. Ask someone with the portal to generate it again.'],
+  [['a-1', 'a-3'], '2 were out of date: the server or the template changed after they were generated. Ask someone with the portal to generate them again.'],
+])('stale labels print and the notice says who can generate them again (%j)', async (staleIds, note) => {
+  withStale(...staleIds);
+  render_();
+  await labelsReady('Spare switch');
+  await tick(...NAMES);
+  await userEvent.click(screen.getByRole('button', { name: 'Print 3 labels' }));
+  expect(await screen.findByText(`Successfully printed 3 label(s). ${note}`)).toBeTruthy();
+  expect(station.sent).toHaveLength(3);
+});
+
+it('the notice after a batched print counts stale labels too', async () => {
+  writeSettings({ batchSize: 2 });
+  withStale('a-1');
+  render_();
+  await labelsReady('Spare switch');
+  await tick(...NAMES);
+  await userEvent.click(screen.getByRole('button', { name: 'Print 3 labels' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Printing labels' });
+  await userEvent.click(await within(dialog).findByRole('button', { name: 'Print next batch (1 labels)' }));
+  expect(await within(dialog).findByText('All 3 labels printed successfully!')).toBeTruthy();
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+  expect(await screen.findByText('Successfully printed 3 label(s). 1 was out of date: the server or the template changed after it was generated. Ask someone with the portal to generate it again.')).toBeTruthy();
+});
+
 it('copies count in the wait', async () => {
   writeSettings({ copies: 2, batchSize: 1 });
   render_();

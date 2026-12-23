@@ -122,6 +122,9 @@ from serversherpa.status.availability import (
     includes_developer_only, is_developer, pickable_asset_statuses, surface_for_sub_type,
 )
 from serversherpa.status.labels import UNKNOWN_COLOR, status_labels
+from serversherpa.trucks.crates import (
+    audit_taken_off, current_truck, lock_for_loading, put_on_truck, take_off_truck,
+)
 from serversherpa.wiki.share_links import IpRateLimiter
 
 router = APIRouter(prefix="/kiosk", tags=["kiosk"])
@@ -1678,12 +1681,16 @@ async def ingest_scans(
     `scan_status` (what the device reported, kept verbatim).
 
     Idempotent on the kiosk-generated `client_scan_id`: a batch the
-    kiosk retries because it never saw the response stores nothing new
-    and reports every scan as accepted again, so the kiosk can clear its
-    outbox. A scan naming a site, move, checkpoint, or scan type the
-    server does not know is rejected on its own (`bad_site` /
-    `bad_initiative` / `bad_status` / `bad_scan_type`) and the rest of
-    the batch still lands — one bad row from a stale kiosk must not cost
+    kiosk retries because it never saw the response reports every scan as
+    accepted again, so the kiosk can clear its outbox, and no scan is
+    processed twice. A scan still waiting in raw_scans is not stored
+    again; one the worker has already processed is stored and then
+    dropped by the worker, running no rule.
+
+    A scan naming a site, move, checkpoint, or scan type the server does
+    not know is rejected on its own (`bad_site` / `bad_initiative` /
+    `bad_status` / `bad_scan_type`) and the rest of the batch still
+    lands — one bad row from a stale kiosk must not cost
     a truckload of scans. The whole batch fails only on an unknown kiosk
     (404), a malformed body (422), or read-only mode (423 — this writes,
     so it is not exempt).
@@ -1806,8 +1813,9 @@ async def _store_scan_batch(
 
     if rows:
         # DO NOTHING against the partial unique index: a retried batch (or
-        # two kiosks racing the same outbox) inserts nothing the second
-        # time, and the scan still counts as accepted above.
+        # two kiosks racing the same outbox) adds no second raw row, and the
+        # scan still counts as accepted above. A resend of a scan already
+        # processed does insert; the scan worker drops it.
         await db.execute(pg_insert(RawScan).values(rows).on_conflict_do_nothing(
             index_elements=["client_scan_id"],
             index_where=text("client_scan_id IS NOT NULL")))
@@ -1949,7 +1957,9 @@ async def enroll_rfid(
     writes them (`scan_type='rfid'`, the configured checkpoint in both
     `status` and `scan_status`, `source='kiosk'`, the Device's name as
     `device_id`), fresh for the scan-matching worker, and idempotent on
-    the kiosk's `client_scan_id` — a retried save records one scan.
+    the kiosk's `client_scan_id` — a retried save records one scan. That
+    covers the scan only: the tag is written by this call, so a retry
+    after the tag was changed again writes this one back.
 
     The checkpoint must be an asset status (422 `bad_status`), active or
     not: like /kiosk/scans, an inactive status is only left out of the
@@ -1995,7 +2005,8 @@ async def enroll_rfid(
                        "device": device.name})
 
     # DO NOTHING against the partial unique index, same as /kiosk/scans:
-    # a kiosk retrying a save it never saw the answer to records one scan.
+    # a kiosk retrying a save it never saw the answer to records one scan
+    # (if the first was already processed, the scan worker drops this one).
     await db.execute(pg_insert(RawScan).values({
         "scanned_value": tag,
         "scan_type": "rfid",
@@ -2246,7 +2257,9 @@ async def pack_container_asset(
     writes them (`scanned_value` and `scan_type` as the kiosk read them,
     the configured checkpoint in both `status` and `scan_status`,
     `source='kiosk'`, the Device's name as `device_id`), fresh for the
-    scan-matching worker and idempotent on `client_scan_id`.
+    scan-matching worker and idempotent on `client_scan_id`. That
+    covers the scan only: the pack/unpack is done by this call, so a retry
+    that arrives after the asset has moved again is applied again.
 
     Like RFID Enroll and /kiosk/scans, the checkpoint must be an asset
     status (422 `bad_status`), active or not: an inactive status is only
@@ -2300,7 +2313,8 @@ async def pack_container_asset(
                        "from_container": container.name, "device": device.name})
 
     # DO NOTHING against the partial unique index, same as /kiosk/scans:
-    # a kiosk retrying a call it never saw the answer to records one scan.
+    # a kiosk retrying a call it never saw the answer to records one scan
+    # (if the first was already processed, the scan worker drops this one).
     await db.execute(pg_insert(RawScan).values({
         "scanned_value": body.scanned_value,
         "scan_type": body.scan_type,
@@ -2528,13 +2542,13 @@ async def load_truck_container(
     it, in ONE transaction (the Containers shape), so a crate never moves
     without the scan or the other way round.
 
-    Trucks carry CONTAINERS. `truck_containers` is keyed on (truck_id,
-    container_id) and there is no asset-to-truck link at all, so an asset
-    scanned at the kiosk is resolved to its container there and this
+    Trucks carry CONTAINERS. There is no asset-to-truck link at all, so an
+    asset scanned at the kiosk is resolved to its container there and this
     endpoint only ever sees a container id. A crate rides one truck at a
-    time, so loading one that is already on a DIFFERENT truck is a MOVE,
-    not an error — the old row is deleted, the new one inserted, and
-    `moved_from` names the truck it came off so the screen can say so.
+    time, in the portal and the truck import too (trucks/crates.py), so
+    loading one that is already on a DIFFERENT truck is a MOVE, not an
+    error — it comes off the old truck, which gets an audit row of its own,
+    and `moved_from` names that truck so the screen can say so.
     Loading onto the truck it is already on is a no-op: nothing changed,
     so there is no second audit row — but the scan is still written,
     because the operator really did wave something at a reader.
@@ -2550,7 +2564,9 @@ async def load_truck_container(
     which may be the ASSET the operator scanned, not the crate that moved
     — the configured checkpoint in both `status` and `scan_status`,
     `source='kiosk'`, the Device's name as `device_id`), fresh for the
-    scan-matching worker and idempotent on `client_scan_id`.
+    scan-matching worker and idempotent on `client_scan_id`. That
+    covers the scan only: the load/unload is done by this call, so a retry
+    that arrives after the container has moved again is applied again.
 
     Like the Containers endpoint, the checkpoint must be an asset status
     (422 `bad_status`), active or not: an inactive status is only left
@@ -2583,14 +2599,11 @@ async def load_truck_container(
             and await db.get(Initiative, body.initiative_id) is None):
         raise _err(422, "bad_initiative")
 
-    # Which truck is carrying this crate now. The primary key allows a
-    # crate on two trucks in principle; the kiosk and the portal both
-    # treat it as one, so the first row found is the holder.
-    current = (await db.execute(
-        select(TruckContainer, Truck)
-        .join(Truck, Truck.id == TruckContainer.truck_id)
-        .where(TruckContainer.container_id == container.id))).first()
-    link, holder = current if current else (None, None)
+    # Which truck is carrying this crate now, archived trucks included.
+    # Locked first, so of two kiosks with one crate the second reads where
+    # the first put it.
+    await lock_for_loading(db, [container.id], [truck.id])
+    holder = await current_truck(db, container.id)
 
     now = datetime.now(UTC)
     asset_count = await db.scalar(
@@ -2600,16 +2613,12 @@ async def load_truck_container(
     already_there = False
 
     if body.action == "load":
-        if link is not None and holder.id == truck.id:
+        if holder is not None and holder.id == truck.id:
             already_there = True
         else:
-            if link is not None:
-                moved_from = KioskTruckRef(id=holder.id, name=holder.name)
-                await db.delete(link)
-                await db.flush()
-                holder.updated_at = now
-            db.add(TruckContainer(truck_id=truck.id, container_id=container.id))
-            truck.updated_at = now
+            moved = await put_on_truck(db, truck, [container.id])
+            if came_off := moved.get(container.id):
+                moved_from = KioskTruckRef(id=came_off.id, name=came_off.name)
             audit(db, actor_id=actor.person.id, entity_type="truck",
                   entity_id=str(truck.id), action="kiosk_truck_load",
                   changes={"container_id": str(container.id),
@@ -2617,13 +2626,13 @@ async def load_truck_container(
                            "asset_count": asset_count,
                            "from_truck": moved_from.name if moved_from else None,
                            "device": device.name})
+            await audit_taken_off(db, actor.person.id, moved, via="kiosk")
     else:
-        if link is None or holder.id != truck.id:
+        if holder is None or holder.id != truck.id:
             extra = ({"truck_id": str(holder.id), "truck_name": holder.name}
                      if holder is not None else {})
             raise _err(409, "not_on_truck", **extra)
-        await db.delete(link)
-        truck.updated_at = now
+        await take_off_truck(db, truck, [container.id])
         audit(db, actor_id=actor.person.id, entity_type="truck",
               entity_id=str(truck.id), action="kiosk_truck_unload",
               changes={"container_id": str(container.id),
@@ -2632,7 +2641,8 @@ async def load_truck_container(
                        "from_truck": truck.name, "device": device.name})
 
     # DO NOTHING against the partial unique index, same as /kiosk/scans:
-    # a kiosk retrying a call it never saw the answer to records one scan.
+    # a kiosk retrying a call it never saw the answer to records one scan
+    # (if the first was already processed, the scan worker drops this one).
     await db.execute(pg_insert(RawScan).values({
         "scanned_value": body.scanned_value,
         "scan_type": scan_type.key,

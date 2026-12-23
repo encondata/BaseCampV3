@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.learning import languages as learning_languages
 from serversherpa.notifications.kinds import CATEGORY_KEYS, category_on
 from serversherpa.notifications.schedule import DAYS
@@ -2136,17 +2137,21 @@ class PendingDeleteReference(BaseModel):
     table: str
     column: str
     nullable: bool
-    # True for pure association tables (PURGE_ROW_TABLES): force mode
-    # deletes these rows outright instead of nulling the column
+    # True when force mode deletes these rows instead of nulling the column:
+    # association rows the record is a side of (a crate's packing list, but
+    # not for the person who packed it), rows that go with the record
+    # (cascade.DELETED_WITH_TARGET: contacts, a move's kiosk sign-ins), and
+    # rows the database deletes (ON DELETE CASCADE)
     purgeable: bool = False
-    # True when a CHECK constraint on the referencing table mentions this
-    # column (e.g. processed_scans_match_target_chk): the column may be
-    # nullable, but force mode still can't null it without tripping the
-    # CHECK — the whole force delete rolls back
+    # True when force mode would have to null this column and a CHECK refuses
+    # that on at least one of these rows (e.g. a scan matched to this record,
+    # processed_scans_match_target_chk): the force delete can't go through.
+    # A CHECK that only mentions the column doesn't count.
     check_guarded: bool = False
     # True when the foreign key itself declares ON DELETE CASCADE or SET
-    # NULL: the database clears this reference on delete, so it never
-    # blocked anything and must not be reported as a blocker.
+    # NULL: the database deletes the rows or clears the column with the
+    # record, so it never blocked anything and must not be reported as a
+    # blocker. Force mode leaves these to the database.
     db_handled: bool = False
     count: int
     labels: list[str] = []
@@ -2639,6 +2644,13 @@ class ImportJobOut(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @field_validator("options")
+    @classmethod
+    def _without_worker_keys(cls, value: dict) -> dict:
+        # generated_serials alone is one entry per row without a serial, and
+        # the page polls this while the job runs
+        return without_worker_keys(value)
 
 
 # ── bulk: create a move in steps ────────────────────────────────────
@@ -4294,8 +4306,8 @@ class KioskRfidEnrollIn(BaseModel):
     `scan_status` is the checkpoint the enrollment scan records (the
     Admin tab's "RFID Enroll checkpoint"); `site_id` / `initiative_id`
     come from Kiosk Setup and fall back to the Device's own setup.
-    `client_scan_id` makes the whole call idempotent, exactly as it does
-    for /kiosk/scans."""
+    `client_scan_id` makes the scan idempotent, exactly as it does for
+    /kiosk/scans. It does not guard the tag write itself."""
 
     serial: str = Field(min_length=1, max_length=120)
     rfid_tag: str = Field(min_length=1, max_length=200)
@@ -4601,7 +4613,7 @@ class KioskContainerAssetIn(BaseModel):
     Admin tab's "Container pack/unpack checkpoint"); `site_id` /
     `initiative_id` come from Kiosk Setup and fall back to the Device's
     own setup. `client_scan_id` makes the scan idempotent, exactly as it
-    does for /kiosk/scans."""
+    does for /kiosk/scans. It does not guard the pack/unpack itself."""
 
     serial: str = Field(min_length=1, max_length=120)
     asset_id: uuid.UUID
@@ -4723,17 +4735,18 @@ class KioskTrucksSyncOut(BaseModel):
 class KioskTruckContainerIn(BaseModel):
     """One container the kiosk just scanned onto (or off) a truck.
 
-    Trucks carry CONTAINERS, not assets — `truck_containers` is keyed on
-    (truck_id, container_id) and there is no asset-to-truck link. When the
-    operator scans an asset, the kiosk resolves it to the container it is
-    packed in and sends THAT container's id; `scanned_value` still carries
-    what was physically read, so the scan record is honest about it.
+    Trucks carry CONTAINERS, not assets — there is no asset-to-truck link —
+    and a container is on one truck at most (`truck_containers.container_id`
+    is unique), so loading it takes it off any other. When the operator
+    scans an asset, the kiosk resolves it to the container it is packed in
+    and sends THAT container's id; `scanned_value` still carries what was
+    physically read, so the scan record is honest about it.
 
     `scan_status` is the checkpoint the load/unload scan records (the
     Admin tab's "Truck load/unload checkpoint"); `site_id` /
     `initiative_id` come from Kiosk Setup and fall back to the Device's
     own setup. `client_scan_id` makes the scan idempotent, exactly as it
-    does for /kiosk/scans."""
+    does for /kiosk/scans. It does not guard the load/unload itself."""
 
     serial: str = Field(min_length=1, max_length=120)
     container_id: uuid.UUID
@@ -5854,7 +5867,8 @@ class TruckCreateIn(BaseModel):
 
 class TruckUpdateIn(BaseModel):
     """PATCH /trucks/{id} — every field optional; None (unset) means
-    unchanged. container_ids, when present, REPLACES the link set."""
+    unchanged. container_ids, when present, REPLACES the crates on the
+    truck; one that is on another truck comes off it."""
 
     name: str | None = None
     driver_name: str | None = None

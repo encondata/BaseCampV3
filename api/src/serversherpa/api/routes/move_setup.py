@@ -20,6 +20,7 @@ from serversherpa.api.schemas import (
 from serversherpa.db.models import ImportJob
 from serversherpa.imports import move_setup
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
+from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.naming import CRATE_MAX, TRUCK_MAX, NamingError, generate_names
 from serversherpa.imports.parsing import MAX_BYTES
 from serversherpa.logistics import bulk_create as container_create
@@ -220,7 +221,7 @@ async def recheck_draft_assets(
     if old is None:
         raise _err(409, "no_asset_file")
     # a recheck starts clean: new client stamp, no earlier choices
-    options = {k: v for k, v in (old.options or {}).items()
+    options = {k: v for k, v in without_worker_keys(old.options).items()
                if k not in ("move_setup_id", "client_id", "client_choices")}
     check = await move_setup.new_check(db, job, filename=old.filename, options=options,
                                        file_key=old.file_key)
@@ -294,6 +295,7 @@ async def create_move_from_draft(
     if invalid or clashes:
         raise _err(422, "setup_invalid", reasons=invalid + clashes)
     job.status, job.phase, job.error, job.results = "queued", "commit", None, None
+    job.options = without_worker_keys(job.options)     # a retry counts from 0
     job.processed_rows = job.total_rows = 0
     job.cancel_requested = False
     job.started_at = job.finished_at = None

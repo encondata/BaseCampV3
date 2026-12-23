@@ -279,7 +279,7 @@ async def test_worker_never_attaches_a_job_timesheet_to_the_jobs_files(db):
     run = await db.get(ReportRun, run_id)
     await db.refresh(run)
     assert run.status == "completed", run.error
-    assert run.storage_key == f"reports/{ini.id}/{run_id}.xlsx"
+    assert run.storage_key == f"reports/{ini.id}/{run_id}-1.xlsx"
     assert run.filename.startswith("Timesheet - 2026-10-01 to 2026-10-31 - Job A")
     assert run.attachment_id is None
     assert await db.scalar(select(Attachment).where(
@@ -299,7 +299,7 @@ async def test_worker_runs_a_timesheet_with_no_job_and_attaches_nothing(db):
     await db.refresh(run)
     assert run.status == "completed", run.error
     assert run.attachment_id is None
-    assert run.storage_key == f"reports/standalone/{run_id}.xlsx"
+    assert run.storage_key == f"reports/standalone/{run_id}-1.xlsx"
 
 
 async def test_worker_maps_too_many_entries_to_its_error_code(db, monkeypatch):

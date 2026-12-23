@@ -2,7 +2,7 @@
 container is on: the helper, and the three responses that carry it."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import event, select
 
@@ -49,12 +49,11 @@ async def _box(db, asset, name="Crate 1", **kw):
     return c
 
 
-async def _truck(db, container, name="Truck 1", minutes=0, **kw):
+async def _truck(db, container, name="Truck 1", **kw):
     t = Truck(name=name, **kw)
     db.add(t)
     await db.flush()
-    db.add(TruckContainer(truck_id=t.id, container_id=container.id,
-                          added_at=T0 + timedelta(minutes=minutes)))
+    db.add(TruckContainer(truck_id=t.id, container_id=container.id))
     await db.flush()
     return t
 
@@ -93,25 +92,6 @@ async def test_archived_truck_is_skipped(db):
     await _truck(db, box, archived_at=T0)
     got = await asset_placements(db, [a.id], FULL, PID)
     assert got == {a.id: Placement(box.id, "Crate 1")}
-
-
-async def test_two_trucks_latest_added_wins(db):
-    a = await _asset(db)
-    box = await _box(db, a)
-    await _truck(db, box, "Old", minutes=0)
-    newest = await _truck(db, box, "New", minutes=30)
-    await _truck(db, box, "Mid", minutes=10)
-    got = await asset_placements(db, [a.id], FULL, PID)
-    assert (got[a.id].truck_id, got[a.id].truck_name) == (newest.id, "New")
-
-
-async def test_same_added_at_is_deterministic_by_truck_id(db):
-    a = await _asset(db)
-    box = await _box(db, a)
-    t1 = await _truck(db, box, "A", minutes=5)
-    t2 = await _truck(db, box, "B", minutes=5)
-    got = await asset_placements(db, [a.id], FULL, PID)
-    assert got[a.id].truck_id == min(t1.id, t2.id)
 
 
 async def test_client_actor_gets_nothing(db, client):

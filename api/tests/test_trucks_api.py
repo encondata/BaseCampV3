@@ -1,16 +1,20 @@
 """Trucks API — CRUD, location updates, and the map query."""
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
 from serversherpa.db.models import (
     AuditLog, Client, Container, PermissionOverride, Person, PersonRole, Site,
+    Truck, TruckContainer,
 )
 
 from tests.test_initiative_assets_api import _move
 from tests.test_initiatives_client_scope import client_login
 from tests.test_sites_api import login, make_login
+
+LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 async def test_crud_roundtrip_with_labels_and_audit(client, db, seeded_user):
@@ -270,3 +274,168 @@ async def test_archive_and_clear_updates_require_delete_not_just_change(
                               headers=admin)).status_code == 204
     assert (await client.delete(f"/trucks/{truck_id}/updates",
                                 headers=admin)).status_code == 204
+
+
+# ── a crate rides on one truck ────────────────────────────────────
+
+async def _loaded(db, name, *crates, **fields):
+    """A truck with these crates on it."""
+    truck = Truck(name=name, updated_at=LONG_AGO, **fields)
+    db.add(truck)
+    await db.flush()
+    db.add_all([TruckContainer(truck_id=truck.id, container_id=c.id) for c in crates])
+    await db.commit()
+    return truck
+
+
+async def _crates(db, *names):
+    crates = [Container(name=n) for n in names]
+    db.add_all(crates)
+    await db.commit()
+    return crates
+
+
+async def _links(db):
+    """crate id -> the trucks it is on"""
+    out = {}
+    for truck_id, crate_id in (await db.execute(
+            select(TruckContainer.truck_id, TruckContainer.container_id))).all():
+        out.setdefault(crate_id, set()).add(truck_id)
+    return out
+
+
+async def _audits(db, truck_id, action="update"):
+    return list(await db.scalars(select(AuditLog).where(
+        AuditLog.entity_type == "truck", AuditLog.entity_id == str(truck_id),
+        AuditLog.action == action)))
+
+
+async def test_adding_a_crate_in_the_portal_moves_it(client, db, seeded_user):
+    hdrs = await login(client)
+    actor_id = seeded_user.id
+    moving, stays = await _crates(db, "Crate 7", "Crate 8")
+    a = await _loaded(db, "Truck A", moving, stays)
+    b = await _loaded(db, "Truck B")
+    a_id, b_id, moving_id, stays_id = a.id, b.id, moving.id, stays.id
+
+    resp = await client.patch(f"/trucks/{b_id}", headers=hdrs,
+                              json={"container_ids": [str(moving_id)]})
+    assert resp.status_code == 200, resp.text
+    assert [c["name"] for c in resp.json()["containers"]] == ["Crate 7"]
+
+    db.expire_all()
+    assert await _links(db) == {moving_id: {b_id}, stays_id: {a_id}}
+    # the truck it came off says so in its own history, by whom, and is touched
+    [row] = await _audits(db, a_id)
+    assert row.changes["containers"] == {"from": ["Crate 7", "Crate 8"], "to": ["Crate 8"]}
+    assert row.actor_person_id == actor_id
+    assert (await db.get(Truck, a_id)).updated_at > LONG_AGO
+    [row] = await _audits(db, b_id)
+    assert row.changes == {"container_ids": {"from": [], "to": [str(moving_id)]}}
+
+
+async def test_two_crates_off_one_truck_make_one_audit_row(client, db, seeded_user):
+    hdrs = await login(client)
+    one, two, three = await _crates(db, "Crate 1", "Crate 2", "Crate 3")
+    a = await _loaded(db, "Truck A", one, two)
+    # an archived truck gives up its crate like any other
+    old = await _loaded(db, "Old Truck", three, archived_at=LONG_AGO, status="historical")
+    b = await _loaded(db, "Truck B")
+    a_id, old_id, b_id, ids = a.id, old.id, b.id, [one.id, two.id, three.id]
+
+    resp = await client.patch(f"/trucks/{b_id}", headers=hdrs,
+                              json={"container_ids": [str(i) for i in ids]})
+    assert resp.status_code == 200, resp.text
+
+    db.expire_all()
+    assert await _links(db) == {i: {b_id} for i in ids}
+    [row] = await _audits(db, a_id)
+    assert row.changes["containers"] == {"from": ["Crate 1", "Crate 2"], "to": []}
+    [row] = await _audits(db, old_id)
+    assert row.changes["containers"] == {"from": ["Crate 3"], "to": []}
+
+
+async def test_saving_a_trucks_own_crates_again_changes_nothing(client, db, seeded_user):
+    hdrs = await login(client)
+    [crate] = await _crates(db, "Crate 7")
+    a = await _loaded(db, "Truck A", crate)
+    a_id, crate_id = a.id, crate.id
+
+    resp = await client.patch(f"/trucks/{a_id}", headers=hdrs,
+                              json={"container_ids": [str(crate_id)]})
+    assert resp.status_code == 200, resp.text
+
+    db.expire_all()
+    assert await _links(db) == {crate_id: {a_id}}
+    assert await _audits(db, a_id) == []
+    assert (await db.get(Truck, a_id)).updated_at == LONG_AGO
+
+
+async def test_a_save_that_names_no_crates_leaves_a_moved_one_where_it_is(
+        client, db, seeded_user):
+    """Truck A's form was opened with crate 7 on it, then the crate went to Truck B. Saving A
+    without `container_ids` (the form's list was not changed) must not bring it back."""
+    hdrs = await login(client)
+    [crate, stays] = await _crates(db, "Crate 7", "Crate 8")
+    a = await _loaded(db, "Truck A", crate, stays)
+    b = await _loaded(db, "Truck B")
+    a_id, b_id, crate_id, stays_id = a.id, b.id, crate.id, stays.id
+    resp = await client.patch(f"/trucks/{b_id}", headers=hdrs,
+                              json={"container_ids": [str(crate_id)]})
+    assert resp.status_code == 200, resp.text
+
+    resp = await client.patch(f"/trucks/{a_id}", headers=hdrs, json={"driver_name": "Grace"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["driver_name"] == "Grace"
+
+    db.expire_all()
+    assert await _links(db) == {crate_id: {b_id}, stays_id: {a_id}}
+
+
+async def test_creating_a_truck_with_a_crate_from_another_moves_it(
+        client, db, seeded_user):
+    hdrs = await login(client)
+    [crate] = await _crates(db, "Crate 7")
+    a = await _loaded(db, "Truck A", crate)
+    a_id, crate_id = a.id, crate.id
+
+    resp = await client.post("/trucks", headers=hdrs, json={
+        "name": "Truck B", "container_ids": [str(crate_id), str(crate_id)]})
+    assert resp.status_code == 201, resp.text
+    b_id = uuid.UUID(resp.json()["id"])
+    assert resp.json()["container_count"] == 1
+
+    db.expire_all()
+    assert await _links(db) == {crate_id: {b_id}}
+    [row] = await _audits(db, a_id)
+    assert row.changes["containers"] == {"from": ["Crate 7"], "to": []}
+    assert (await db.get(Truck, a_id)).updated_at > LONG_AGO
+
+
+async def test_creating_a_truck_with_a_crate_from_another_also_needs_change(
+        client, db, seeded_user):
+    """It takes the crate off the other truck, which is a change to that truck."""
+    adder = await _staff_without(db, client, "trucks", "change", "adder@test.example.com")
+    taken, free = await _crates(db, "Crate 7", "Crate 8")
+    a = await _loaded(db, "Truck A", taken)
+    a_id, taken_id = a.id, taken.id
+
+    resp = await client.post("/trucks", headers=adder, json={
+        "name": "Truck B", "container_ids": [str(free.id), str(taken_id)]})
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == {"code": "crate_move_forbidden"}
+
+    db.expire_all()
+    assert list(await db.scalars(select(Truck.name))) == ["Truck A"]
+    assert await _links(db) == {taken_id: {a_id}}
+    assert (await db.get(Truck, a_id)).updated_at == LONG_AGO
+    assert await db.scalar(select(AuditLog).where(AuditLog.entity_type == "truck")) is None
+
+
+async def test_creating_a_truck_with_a_free_crate_needs_only_add(client, db, seeded_user):
+    adder = await _staff_without(db, client, "trucks", "change", "adder@test.example.com")
+    [free] = await _crates(db, "Crate 8")
+    resp = await client.post("/trucks", headers=adder, json={
+        "name": "Truck B", "container_ids": [str(free.id)]})
+    assert resp.status_code == 201, resp.text
+    assert [c["name"] for c in resp.json()["containers"]] == ["Crate 8"]

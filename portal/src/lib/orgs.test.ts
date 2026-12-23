@@ -205,6 +205,7 @@ describe('ORG_ERRORS', () => {
       'name_or_code_in_use', 'manager_not_found', 'org_not_found',
       'name_required', 'status_required', 'tier_required', 'country_required',
       'tier_not_allowed', 'service_region_not_allowed', 'forbidden',
+      'staff_only_field',
     ]) {
       expect(ORG_ERRORS[code]).toBeTruthy();
     }

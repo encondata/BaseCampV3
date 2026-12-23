@@ -83,7 +83,7 @@ async def test_rules_fire_in_the_request_against_this_initiative(client, db, see
     assert ex.processed_scan_id == scan.id
 
 
-async def test_rule_failure_blocks_the_edit(client, db, seeded_user):
+async def test_rule_failure_blocks_the_edit(client, db, seeded_user, caplog):
     hdrs = await login(client)
     _iid, asset, row = await _attached(client, db, hdrs)
     db.add(_rule("Broken", status="in_transit", actions=(
@@ -96,7 +96,14 @@ async def test_rule_failure_blocks_the_edit(client, db, seeded_user):
     detail = resp.json()["detail"]
     assert detail["code"] == "rule_failed"
     assert detail["rule_name"] == "Broken"
-    assert detail["reason"]
+    # a sentence for the person editing; what the database said is in the log
+    assert detail["reason"] == (
+        "one of its actions could not be saved, so your edit was not saved either. "
+        "The Executions tab on the Status rules page shows the error.")
+    logged = [r.getMessage() for r in caplog.records
+              if r.name == "serversherpa.api.routes.initiatives"]
+    assert len(logged) == 1
+    assert "'Broken'" in logged[0] and "ForeignKeyViolationError" in logged[0]
 
     # nothing persisted: status, scan, audit
     assoc = await db.get(InitiativeAsset, row["id"])

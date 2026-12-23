@@ -20,6 +20,7 @@ preview with the stored picks, then every approved update in one
 transaction — status changes as manual scans through the rules engine,
 a placement recheck for each move holding an asset whose model changed."""
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -52,6 +53,7 @@ from serversherpa.scans.manual import (
 from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.status.availability import person_is_developer, pickable_asset_statuses
 from serversherpa.status_rules.engine import RuleExecutionError
+from serversherpa.status_rules.recency import LOCATION_FIELDS
 
 __all__ = ["BulkImportError"]
 
@@ -607,7 +609,6 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
         job.finished_at = datetime.now(UTC)
         return
 
-    now = datetime.now(UTC)
     counts = {"updated": 0, "skipped": 0, "unchanged": 0}
     applied: list[dict] = []
     model_changed: set[uuid.UUID] = set()
@@ -622,7 +623,10 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
                 before = snapshot(asset, list(changes))
                 for attr, value in changes.items():
                     setattr(asset, attr, uuid.UUID(value) if attr in UUID_ATTRS else value)
-                asset.updated_at = now
+                # this row's own time, not the run's: a scan may land in between
+                now = asset.updated_at = datetime.now(UTC)
+                if changes.keys() & LOCATION_FIELDS:
+                    asset.location_at = now
                 audit(db, actor_id=actor, entity_type="asset", entity_id=str(asset.id),
                       action="update", changes=diff(before, snapshot(asset, list(changes))))
                 if "status" in changes:
@@ -647,7 +651,7 @@ async def apply_job(db: AsyncSession, job: ImportJob, *,
         if progress is not None:
             # one more heartbeat right before the (possibly slow) recheck and
             # commit tail, so progress_at stays fresh and the job doesn't look
-            # stale to requeue_stale while it's still being worked
+            # stale to recover_stale while it's still being worked
             await progress(len(preview["rows"]))
 
         summary = dict(counts)
@@ -769,5 +773,6 @@ async def export_rows(db: AsyncSession) -> list[dict]:
 
 
 async def build_export_xlsx(db: AsyncSession, *, developer: bool) -> bytes:
-    return build_rows_xlsx(await export_rows(db),
-                          await _reference_lists(db, developer=developer))
+    rows = await export_rows(db)
+    reference = await _reference_lists(db, developer=developer)
+    return await asyncio.to_thread(build_rows_xlsx, rows, reference)

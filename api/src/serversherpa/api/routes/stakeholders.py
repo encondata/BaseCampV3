@@ -124,7 +124,8 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
     ) -> None:
         """Target-person rank check always applies; the new-role rank check
         only applies when a role_name is given (i.e. a tier is changing —
-        metadata-only edits skip it per the design spec)."""
+        metadata-only edits skip it per the design spec, and a removal gives
+        no new role)."""
         if role_name is not None:
             role = await db.get(Role, role_name)
             if role is None or not can_touch_rank(actor.access.max_rank, role.rank):
@@ -322,6 +323,21 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         if is_partner and "parent_id" in data and not actor.access.is_global:
             raise _err(403, "forbidden")
 
+    def _guard_staff_fields(actor: AuthContext, org, data: dict) -> None:
+        """Staff set an organization's tier, status and account manager; its
+        own client or vendor logins may not. A value equal to the stored one
+        is dropped from `data` instead of refused, so a form that sends every
+        field still saves. (Partners have no tier: _apply answers a partner
+        request that names one.)"""
+        if actor.access.is_global:
+            return
+        stored = {"status": org.status, "account_manager_id": org.account_manager}
+        if not is_partner:
+            stored["tier"] = org.tier
+        for field, value in stored.items():
+            if field in data and data.pop(field) != value:
+                raise _err(403, "staff_only_field", field=field)
+
     async def _set_parent(
         db: AsyncSession, org, parent_id: uuid.UUID | None, actor: AuthContext,
     ) -> None:
@@ -416,6 +432,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         data.setdefault("country", "US")
         if data["country"] is None:
             data["country"] = "US"
+        _guard_staff_fields(actor, org, data)
         await _apply(db, org, data, actor)
         changes: dict = {"name": {"from": None, "to": org.name}}
         if getattr(org, "parent_id", None) is not None:
@@ -443,6 +460,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         # caller learns the field is off-limits (mirrors the read side).
         if "notes" in data and not actor.access.is_global:
             raise _err(403, "notes_internal")
+        _guard_staff_fields(actor, org, data)
         required_fields = ("name", "status", "country") + (() if is_partner else ("tier",))
         for required in required_fields:
             if required in data and data[required] is None:
@@ -736,16 +754,21 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "change"),
     ) -> None:
+        """End a contact's role here. The rank rule is the one for editing a
+        contact, except that anyone may remove themselves."""
         await _get_org(db, org_id, actor)
         col = getattr(PersonRole, scope_col)
-        if not actor.access.is_global and not is_partner:
-            cur_role = await db.scalar(select(PersonRole.role).where(
-                PersonRole.person_id == person_id,
-                PersonRole.role.in_(tier_role_names),
-                col == org_id, PersonRole.revoked_at.is_(None)))
-            if cur_role is not None and await _is_restricted(
-                    db, org_id, person_id, cur_role):
-                raise _err(403, "restricted_contact")
+        cur_role = await db.scalar(select(PersonRole.role).where(
+            PersonRole.person_id == person_id,
+            PersonRole.role.in_(tier_role_names),
+            col == org_id, PersonRole.revoked_at.is_(None)))
+        if cur_role is None:
+            raise _err(404, "contact_not_found")
+        if not actor.access.is_global and await _is_restricted(
+                db, org_id, person_id, cur_role):
+            raise _err(403, "restricted_contact")
+        if person_id != actor.person.id:
+            await _check_rank(db, actor, person_id)
         result = await db.execute(
             update(PersonRole)
             .where(PersonRole.person_id == person_id,

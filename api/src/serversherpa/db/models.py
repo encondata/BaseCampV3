@@ -261,7 +261,25 @@ class Role(Base):
 
 
 class PersonRole(Base):
+    """One role a person holds or held. A client or partner role names its org,
+    and no other role may: the CHECKs below (migrations 0128, 0009, 0002) are
+    declared here so the developer deletes (devtools/cascade.py) can see them."""
+
     __tablename__ = "person_roles"
+    __table_args__ = (
+        CheckConstraint(
+            "(role IN ('client_owner','client_admin','client_viewer','client_individual')) "
+            "= (client_id IS NOT NULL)",
+            name="person_roles_client_scope_check"),
+        CheckConstraint(
+            "(revoked_at IS NOT NULL) OR "
+            "((role IN ('vendor_owner','vendor_admin','vendor_viewer')) "
+            "= (partner_id IS NOT NULL))",
+            name="person_roles_partner_scope_check"),
+        CheckConstraint(
+            "(revoked_at IS NULL) = (revoked_by IS NULL) OR granted_by IS NULL",
+            name="person_roles_revoke_pair_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -287,6 +305,10 @@ class ContactProfile(Base):
     partial indexes in the migration, not by this table's declared PK."""
 
     __tablename__ = "contact_profiles"
+    __table_args__ = (
+        CheckConstraint("(client_id IS NOT NULL) != (partner_id IS NOT NULL)",
+                        name="contact_profiles_org_scope_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -377,6 +399,11 @@ asset_owner_current = Table(
 
 class AuthSession(Base):
     __tablename__ = "auth_sessions"
+    __table_args__ = (
+        # a rotated row must point at its successor
+        CheckConstraint("(rotated_at IS NULL) = (replaced_by IS NULL)",
+                        name="auth_sessions_rotation_pair_check"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -395,7 +422,9 @@ class AuthSession(Base):
     # which app minted the login: "portal" | "kiosk". A kiosk login skips
     # the 2FA challenge, so its session is held to the kiosk routes.
     client: Mapped[str] = mapped_column(server_default="portal")
-    # The move a move-password kiosk session is locked to (NULL otherwise).
+    # The move a move-password kiosk session is locked to. NULL on every other
+    # session, where it means "not locked": never empty it on a move session
+    # (services/auth.lost_its_move refuses one that lost its move).
     initiative_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("initiatives.id"))
     # The kiosk serial a kiosk session belongs to: bound by its first
     # /kiosk/heartbeat (first binding wins), carried through rotation. Config
@@ -893,6 +922,11 @@ class Asset(Base):
     status: Mapped[str] = mapped_column(server_default="unknown")
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'asset'"))  # GENERATED column; never written
+    # Migration 0138: when the status, and the site and location together,
+    # became true; NULL = unknown. An older scan never overwrites them
+    # (status_rules/recency.py), so whoever writes one writes its time.
+    status_at: Mapped[datetime | None]
+    location_at: Mapped[datetime | None]
     has_rails: Mapped[bool | None] = mapped_column(Boolean)
     last_seen_at: Mapped[datetime | None]
     legacy_id: Mapped[int] = mapped_column(  # the human Asset ID (0047)
@@ -917,6 +951,7 @@ class Container(Base):
     status: Mapped[str] = mapped_column(server_default="available")
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'container'"))  # GENERATED column; never written
+    status_at: Mapped[datetime | None]  # when the status became true (0138), as on assets
     type_record_type: Mapped[str] = mapped_column(
         server_default=text("'container_type'"))  # GENERATED; never written
     site_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sites.id"))
@@ -943,7 +978,8 @@ class Container(Base):
 
 class Truck(Base):
     """A truckload on a move (V2 parity). Status keys live in status_values
-    record_type='truck'; containers ride via truck_containers."""
+    record_type='truck'; containers ride via truck_containers, each on one
+    truck at most."""
 
     __tablename__ = "trucks"
 
@@ -978,7 +1014,13 @@ class Truck(Base):
 
 
 class TruckContainer(Base):
+    """A crate on a truck. A crate is on one truck at most, archived and finished
+    trucks included; trucks/crates.py is the only writer."""
+
     __tablename__ = "truck_containers"
+    __table_args__ = (
+        Index("uq_truck_containers_container_id", "container_id", unique=True),
+    )
 
     truck_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("trucks.id", ondelete="CASCADE"), primary_key=True)
@@ -1119,8 +1161,10 @@ class RawScan(Base):
         comment="last matcher attempt; NULL = never tried")
     # kiosk ingest (migration 0063)
     client_scan_id: Mapped[uuid.UUID | None] = mapped_column(
-        comment="kiosk-generated scan id; UNIQUE where set, which is what "
-                "makes POST /kiosk/scans idempotent on a retried batch")
+        comment="kiosk-generated scan id; UNIQUE where set, so a retried "
+                "batch adds no second raw row (once the row has been "
+                "processed, the worker drops the resend by the same id on "
+                "processed_scans)")
     scan_status: Mapped[str | None] = mapped_column(
         comment="checkpoint the scanning device was set to, as reported — "
                 "un-FK'd device data (cf. devices.scan_status); `status` is "
@@ -1156,6 +1200,11 @@ class ProcessedScan(Base):
             "(match_type = 'container' AND container_id IS NOT NULL) OR "
             "(match_type = 'person' AND person_id IS NOT NULL)",
             name="processed_scans_match_target_chk"),
+        # migration 0137: a kiosk scan is processed once, however often the
+        # kiosk sends it
+        Index("uq_processed_scans_client_scan_id", "client_scan_id",
+              unique=True,
+              postgresql_where=text("client_scan_id IS NOT NULL")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -1643,6 +1692,7 @@ class InitiativeAsset(Base):
     status: Mapped[str] = mapped_column(server_default="loaded_in_system")
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'asset'"))  # GENERATED column; never written
+    status_at: Mapped[datetime | None]  # when the status became true (0138), as on assets
     added_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id"))
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
@@ -1925,6 +1975,10 @@ class LabelTemplate(Base):
     customized one kept inactive after an update from the parent. Rows
     from before the builder are schema 1 with no parent."""
     __tablename__ = "label_templates"
+    __table_args__ = (
+        CheckConstraint("parent_id IS NULL OR schema_version >= 2",
+                        name="ck_label_templates_child_schema"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         primary_key=True, server_default=text("gen_random_uuid()"))
@@ -2108,9 +2162,12 @@ class LabelGenerationRun(Base):
 class GeneratedLabel(Base):
     """One row per (entity, initiative, label_type, dpi_key) — regenerating
     replaces the row (upsert); each DPI keeps its own (0103). `values`
-    holds the substituted placeholder values for audit/preview; `stale` is
-    set only by explicit regeneration (this phase never auto-invalidates
-    it)."""
+    holds the values the label was printed from. A label whose server, crate
+    or move has changed since, or whose template has a newer version, is out
+    of date: labels/generate/staleness.py works that out from `values` and
+    `template_version` when labels are read, so the API can answer stale for
+    a row whose `stale` column is false. Nothing sets the column to true
+    today; one that is still counts, and generating again clears it."""
     __tablename__ = "generated_labels"
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -2173,6 +2230,8 @@ class ReportRun(Base):
     attachment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("attachments.id"))
     filename: Mapped[str | None]
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    # migration 0140: how many times a worker has claimed it (reports/jobs.py)
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

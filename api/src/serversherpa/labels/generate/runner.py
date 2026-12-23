@@ -20,7 +20,16 @@ DPI and its labels replace only that DPI's labels — each DPI keeps its own
 schema 2 design) prints through its child at the run's DPI, from the field
 values labels/fields.py `field_values` computes on the kiosk sync's row
 shape (labels/generate/payloads.py), the text the laptop edge prints; an
-older template keeps the placeholder catalog (`values_for_row`).
+older template keeps the placeholder catalog (`values_for_row`). Both come
+from labels/generate/roster.py `row_values`.
+
+Unless the run regenerates existing labels, a row's label is skipped when
+its template, the template's version and the values it was printed from are
+all the same as now; anything else is generated again. The roster is read
+once, at the start of the run. A server edited while the run is going gets
+a label from the values the run read, and that label is stored with those
+same values, so reading it (labels/generate/staleness.py) says it is out of
+date and the next run replaces it.
 
 Per type, `run.template_overrides` (validated by `enqueue_run`) wins
 over `select.select_template`'s auto-match. If the override template
@@ -46,25 +55,24 @@ lose_other_writes_in_batch for the regression proof."""
 
 import logging
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from sqlalchemy import literal_column, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import (
-    Asset, AssetModel, Container, ContainerAsset, GeneratedLabel, Initiative,
-    InitiativeAsset, LabelGenerationRun, LabelPlaceholder, LabelTemplate, LabelVocab, Site,
+    GeneratedLabel, Initiative, LabelGenerationRun, LabelTemplate, LabelVocab,
 )
-from serversherpa.db.ordering import natural
-from serversherpa.labels.fields import design_field_keys, field_values
+from serversherpa.labels.fields import FT_PREFIX, design_field_keys
 from serversherpa.labels.generate import entity_for_type
 from serversherpa.labels.generate.engine import render_label
-from serversherpa.labels.generate.payloads import (
-    asset_payload, container_payload, label_context, load_status_labels)
+from serversherpa.labels.generate.roster import MoveInputs, load_move, load_roster, row_values
 from serversherpa.labels.generate.select import select_template
-from serversherpa.labels.generate.values import (
-    AssetRow, ContainerRow, Sites, values_for_row)
+from serversherpa.labels.generate.staleness import is_out_of_date, printed_from
+from serversherpa.labels.generate.values import ContainerRow
 from serversherpa.labels.kiosk_templates import design_schema
 from serversherpa.notifications.inbox import notify
 
@@ -93,58 +101,6 @@ def _tag_error(error_summary: dict[str, int], error_details: list[dict], *,
     _record_error(error_details, item=item, label_type=label_type, kind=cls, message=str(exc))
 
 
-async def _load_roster(db: AsyncSession, initiative_id: uuid.UUID) -> list[AssetRow]:
-    rows = (await db.execute(
-        select(Asset, InitiativeAsset, AssetModel)
-        .join(InitiativeAsset, InitiativeAsset.asset_id == Asset.id)
-        .outerjoin(AssetModel, AssetModel.id == Asset.model_id)
-        .where(InitiativeAsset.initiative_id == initiative_id)
-        .order_by(Asset.legacy_id))).all()
-    statuses = await load_status_labels(db, "asset")
-    # the crate each asset is packed in, as /kiosk/sync/assets sends it
-    packed_in = dict((await db.execute(
-        select(ContainerAsset.asset_id, ContainerAsset.container_id)
-        .join(InitiativeAsset, InitiativeAsset.asset_id == ContainerAsset.asset_id)
-        .where(InitiativeAsset.initiative_id == initiative_id))).all())
-    return [
-        AssetRow(asset_id=asset.id, legacy_id=asset.legacy_id, name=asset.name,
-                serial_number=asset.serial_number, make=model.make if model else None,
-                model=model.model if model else None, source_rack=ia.source_rack,
-                source_ru=ia.source_ru, source_position=ia.source_position,
-                destination_rack=ia.destination_rack, destination_ru=ia.destination_ru,
-                destination_position=ia.destination_position,
-                payload=asset_payload(asset, ia, model, statuses,
-                                      container_id=packed_in.get(asset.id)))
-        for asset, ia, model in rows
-    ]
-
-
-async def _load_container_roster(db: AsyncSession,
-                                 initiative_id: uuid.UUID) -> list[ContainerRow]:
-    """The initiative's live containers. Archived containers are excluded:
-    a crate that has been archived should not be getting fresh labels (the
-    Avery PDF path still labels them — see that feature's follow-ups)."""
-    rows = (await db.execute(
-        select(Container, Site.name)
-        .outerjoin(Site, Site.id == Container.site_id)
-        .where(Container.initiative_id == initiative_id,
-               Container.archived_at.is_(None))
-        .order_by(natural(Container.name)))).all()
-    ids = [c.id for c, _ in rows]
-    counts = dict((await db.execute(
-        select(ContainerAsset.container_id, func.count())
-        .where(ContainerAsset.container_id.in_(ids))
-        .group_by(ContainerAsset.container_id))).all()) if ids else {}
-    statuses = await load_status_labels(db, "container")
-    types = await load_status_labels(db, "container_type")
-    return [ContainerRow(container_uuid=c.id, legacy_id=c.legacy_id,
-                         name=c.name, label_tag=c.label_tag,
-                         payload=container_payload(
-                             c, status_labels=statuses, type_labels=types,
-                             site_name=site_name, asset_count=counts.get(c.id, 0)))
-            for c, site_name in rows]
-
-
 def _item_label(row) -> str:
     """What the run's progress and error rows call this item."""
     if isinstance(row, ContainerRow):
@@ -154,24 +110,31 @@ def _item_label(row) -> str:
     return str(row.legacy_id) if row.legacy_id is not None else "unknown"
 
 
+class _Existing(NamedTuple):
+    """The label a roster row already has, for the skip check."""
+
+    template_id: uuid.UUID
+    template_version: int
+    stale: bool
+    values: dict[str, str]
+
+
 async def _load_existing_for_type(
     db: AsyncSession, initiative_id: uuid.UUID, label_type: str,
     *, entity_type: str, dpi_key: str,
-) -> dict[uuid.UUID, tuple[uuid.UUID, int, bool]]:
+) -> dict[uuid.UUID, _Existing]:
     """One query per label type instead of one SELECT per row: every
     current `generated_labels` row for this (initiative, entity kind,
-    type, DPI), keyed by entity_id -> (template_id, template_version,
-    stale) — everything `_generate_one` needs to decide skip vs
-    regenerate."""
+    type, DPI), keyed by entity_id — everything `_generate_one` needs to
+    decide skip vs regenerate."""
     rows = (await db.execute(select(
         GeneratedLabel.entity_id, GeneratedLabel.template_id,
-        GeneratedLabel.template_version, GeneratedLabel.stale,
+        GeneratedLabel.template_version, GeneratedLabel.stale, GeneratedLabel.values,
     ).where(GeneratedLabel.entity_type == entity_type,
            GeneratedLabel.initiative_id == initiative_id,
            GeneratedLabel.label_type == label_type,
            GeneratedLabel.dpi_key == dpi_key))).all()
-    return {entity_id: (template_id, version, stale)
-           for entity_id, template_id, version, stale in rows}
+    return {entity_id: _Existing(*label) for entity_id, *label in rows}
 
 
 async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID,
@@ -205,36 +168,38 @@ async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID, run_id: u
 async def _generate_one(
     db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID,
     regenerate_existing: bool, row, item: str, label_type: str, entity_type: str,
-    template: LabelTemplate, size_meta: dict, dpi_meta: dict, catalog_keys: list[str],
-    initiative: Initiative, sites: Sites, context: dict, seen_unknown: set[str],
+    template: LabelTemplate, printed: Callable[[dict[str, str]], dict[str, str]],
+    size_meta: dict, dpi_meta: dict,
+    move: MoveInputs, seen_unknown: set[str],
     error_summary: dict[str, int], error_details: list[dict],
-    existing_by_entity: dict[uuid.UUID, tuple[uuid.UUID, int, bool]],
+    existing_by_entity: dict[uuid.UUID, _Existing],
 ) -> str:
     """Generate (or skip) one roster row's label for one type. Returns
     'generated', 'skipped', or 'error' — errors are recorded onto
     error_summary/error_details here so the caller stays a flat counter
-    bump. Only `_upsert_label`'s statement can fail at the DB level (the
-    skip check is now a plain dict lookup, not a query); it runs in its
-    own SAVEPOINT so a failure there can't cost the batch's other
-    already-written rows."""
+    bump. A label is skipped only when its template, the template's version
+    and the values it was printed from (`printed`, see
+    staleness.printed_from) are all still the same. Only `_upsert_label`'s
+    statement can fail at the DB level (the skip check is a plain dict
+    lookup, not a query); it runs in its own SAVEPOINT so a failure there
+    can't cost the batch's other already-written rows."""
     existing = existing_by_entity.get(row.entity_id)
-    if (existing is not None and not regenerate_existing
-            and existing[0] == template.id and existing[1] == template.version
-            and not existing[2]):
-        return "skipped"
-
-    # a label builder design prints the builder's field values (the laptop
-    # edge's text) and keeps the ones it places; an older template the
-    # placeholder catalog
-    builder = design_schema(template) >= 2
     try:
-        values = (field_values(row.payload, context) if builder
-                  else values_for_row(row, initiative, sites, catalog_keys,
-                                      generation_rules=template.generation_rules))
+        values = row_values(template, row, move)
+        if (existing is not None and not regenerate_existing
+                and existing.template_id == template.id
+                and existing.template_version == template.version
+                and not existing.stale
+                and not is_out_of_date(existing.values, values, printed)):
+            return "skipped"
+
         code, unknown = render_label(template, values, size_meta=size_meta, dpi_meta=dpi_meta,
                                      language_key=template.language_key)
-        if builder:
-            values = {k: values[k] for k in design_field_keys(template.design) if k in values}
+        if design_schema(template) >= 2:
+            # a builder label keeps only the fields its design places; a
+            # From-To column this row does not have printed blank
+            values = {k: values.get(k, "") for k in design_field_keys(template.design)
+                      if k in values or k.startswith(FT_PREFIX)}
     except Exception as exc:
         _tag_error(error_summary, error_details, item=item, label_type=label_type, exc=exc)
         return "error"
@@ -308,12 +273,7 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
         if initiative is None:
             raise RuntimeError(f"initiative {initiative_id} not found")
 
-        origin = (await db.get(Site, initiative.origin_site_id)
-                  if initiative.origin_site_id else None)
-        destination = (await db.get(Site, initiative.destination_site_id)
-                       if initiative.destination_site_id else None)
-        sites = Sites(origin=origin, destination=destination)
-        context = label_context(initiative, origin, destination)
+        move = await load_move(db, initiative)
         template_site_id = initiative.destination_site_id or initiative.origin_site_id
 
         rosters: dict[str, list] = {}
@@ -322,14 +282,8 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
             """One roster per ENTITY KIND, loaded at most once per run."""
             kind = entity_for_type(label_type)
             if kind not in rosters:
-                rosters[kind] = (await _load_container_roster(db, initiative_id)
-                                 if kind == "container"
-                                 else await _load_roster(db, initiative_id))
+                rosters[kind] = await load_roster(db, initiative_id, kind)
             return rosters[kind]
-
-        catalog_keys = list((await db.execute(
-            select(LabelPlaceholder.key).where(LabelPlaceholder.is_active == True)  # noqa: E712
-        )).scalars())
 
         # total is a SUM, not len(roster) * len(label_types) — with two entity
         # kinds in one run the rosters have different lengths.
@@ -368,13 +322,14 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                     template = None
             else:
                 template = await select_template(db, label_type, template_site_id, dpi_key)
-            size_meta = dpi_meta = None
-            existing_by_entity: dict[uuid.UUID, tuple[uuid.UUID, int, bool]] = {}
+            size_meta = dpi_meta = printed = None
+            existing_by_entity: dict[uuid.UUID, _Existing] = {}
             if template is not None:
                 size_row = await db.get(LabelVocab, ("size", template.size_key))
                 dpi_row = await db.get(LabelVocab, ("dpi", template.dpi_key))
                 size_meta = size_row.meta if size_row else {}
                 dpi_meta = dpi_row.meta if dpi_row else {}
+                printed = printed_from(template)
                 existing_by_entity = await _load_existing_for_type(
                     db, initiative_id, label_type, entity_type=entity_type, dpi_key=dpi_key)
 
@@ -392,8 +347,7 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                         db, initiative_id=initiative_id, run_id=run_id,
                         regenerate_existing=regenerate_existing, row=row, item=item,
                         label_type=label_type, entity_type=entity_type, template=template,
-                        size_meta=size_meta, dpi_meta=dpi_meta, catalog_keys=catalog_keys,
-                        initiative=initiative, sites=sites, context=context,
+                        printed=printed, size_meta=size_meta, dpi_meta=dpi_meta, move=move,
                         seen_unknown=seen_unknown,
                         error_summary=error_summary, error_details=error_details,
                         existing_by_entity=existing_by_entity)

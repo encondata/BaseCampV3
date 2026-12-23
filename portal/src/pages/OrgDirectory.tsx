@@ -52,8 +52,9 @@ import {
 import { VirtualRows } from '../lib/virtualRows';
 import { naturalCompare } from '../lib/sites';
 import {
-  effectiveStatus, ORG_ERRORS, ORG_GOD_FIELDS, orgCellText, partnerDescendantIds,
-  partnerTypeColor, partnerTypeLabel, STATUS_META, type OrgItem,
+  effectiveStatus, ORG_ERRORS, ORG_GOD_FIELDS, ORG_TIER_LABEL, orgCellText,
+  partnerDescendantIds, partnerTypeColor, partnerTypeLabel, REMOVE_CONTACT_ERRORS,
+  STATUS_META, type OrgItem,
 } from '../lib/orgs';
 import '../styles/directory.css';
 import '../styles/profile.css';
@@ -947,7 +948,7 @@ function ContactsPanel({ cfg, orgId, contacts, canManage, onChanged }: {
   const errorFor = async (resp: Response, fallback: string): Promise<string> => {
     try {
       const code = (await resp.json())?.detail?.code;
-      return NEW_CONTACT_ERRORS[code] ?? fallback;
+      return REMOVE_CONTACT_ERRORS[code] ?? fallback;
     } catch {
       return fallback;
     }
@@ -1227,7 +1228,9 @@ function OrgFormModal({ cfg, org, partnerTypes, allOrgs, onClose, onSaved }: {
   // `Organization.notes` is staff-internal: the API redacts it on read and
   // refuses (403 notes_internal) any PATCH that names it from a non-global
   // actor, so a scoped client/vendor contact editing its own org neither
-  // sees the field nor sends it.
+  // sees the field nor sends it. Tier, status and account manager are set by
+  // staff too (403 staff_only_field): such a login sees them as plain text,
+  // and they are not sent.
   const { scope } = useAuth();
   const isGlobal = scope?.global ?? true;
   // The parent link is staff-only: the API 403s any partner write that names
@@ -1265,10 +1268,11 @@ function OrgFormModal({ cfg, org, partnerTypes, allOrgs, onClose, onSaved }: {
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!isGlobal) return;   // only the account manager picker needs them
     void apiFetch('/people').then(async (r) => {
       if (r.ok) setPeople(await r.json());
     });
-  }, []);
+  }, [isGlobal]);
 
   const set = (key: keyof typeof form) =>
     (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
@@ -1281,18 +1285,20 @@ function OrgFormModal({ cfg, org, partnerTypes, allOrgs, onClose, onSaved }: {
     const payload: Record<string, unknown> = {
       name: form.name.trim(),
       code: form.code.trim() || null,
-      status: form.status,
       phone: form.phone.trim() || null,
       website: form.website.trim() || null,
       city: form.city.trim() || null,
       region: form.region.trim() || null,
-      account_manager_id: form.account_manager_id || null,
     };
-    if (isGlobal) payload.notes = form.notes.trim() || null;
     // tier is client-only, service_region is partner-only — the API
     // rejects (422) the other kind's field outright, so never send it.
-    if (cfg.kind === 'client') payload.tier = form.tier;
-    else payload.service_region = form.service_region.trim() || null;
+    if (isGlobal) {
+      payload.notes = form.notes.trim() || null;
+      payload.status = form.status;
+      payload.account_manager_id = form.account_manager_id || null;
+      if (cfg.kind === 'client') payload.tier = form.tier;
+    }
+    if (cfg.kind === 'partner') payload.service_region = form.service_region.trim() || null;
     if (cfg.hasType) payload.partner_types = [...types];
     if (canSetParent && parentId !== (org?.parent_id ?? '')) payload.parent_id = parentId || null;
     const resp = await apiFetch(org ? `${cfg.apiBase}/${org.id}` : cfg.apiBase, {
@@ -1341,35 +1347,47 @@ function OrgFormModal({ cfg, org, partnerTypes, allOrgs, onClose, onSaved }: {
                 </div>
               )}
               <div><label>Status</label>
-                <select className="org-select" value={form.status} onChange={set('status')}>
-                  {cfg.kind === 'client' && <option value="prospect">Prospect</option>}
-                  <option value="active">Active</option>
-                  <option value="inactive">In-Active</option>
-                </select></div>
+                {isGlobal ? (
+                  <select className="org-select" value={form.status} onChange={set('status')}>
+                    {cfg.kind === 'client' && <option value="prospect">Prospect</option>}
+                    <option value="active">Active</option>
+                    <option value="inactive">In-Active</option>
+                  </select>
+                ) : (
+                  <p className="pf-static">{STATUS_META[form.status]?.label ?? form.status}</p>
+                )}</div>
               {cfg.kind === 'client' ? (
                 <div><label>Tier</label>
-                  <select className="org-select" value={form.tier} onChange={set('tier')}>
-                    <option value="standard">Standard</option>
-                    <option value="preferred">Preferred</option>
-                    <option value="strategic">Strategic</option>
-                  </select></div>
+                  {isGlobal ? (
+                    <select className="org-select" value={form.tier} onChange={set('tier')}>
+                      {Object.entries(ORG_TIER_LABEL).map(([value, label]) => (
+                        <option key={value} value={value}>{label}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="pf-static">{ORG_TIER_LABEL[form.tier] ?? form.tier}</p>
+                  )}</div>
               ) : (
                 <div><label>Service region</label>
                   <input value={form.service_region} onChange={set('service_region')}
                          placeholder="e.g. Southeast US" /></div>
               )}
               <div><label>Account manager</label>
-                <ComboBox
-                  placeholder="Type to search people…"
-                  value={form.account_manager_id}
-                  clearable
-                  onChange={(v) => setForm({ ...form, account_manager_id: v })}
-                  options={(people ?? []).map((p) => ({
-                    value: p.person_id,
-                    label: p.display_name,
-                    sub: p.email,
-                  }))}
-                /></div>
+                {isGlobal ? (
+                  <ComboBox
+                    placeholder="Type to search people…"
+                    value={form.account_manager_id}
+                    clearable
+                    onChange={(v) => setForm({ ...form, account_manager_id: v })}
+                    options={(people ?? []).map((p) => ({
+                      value: p.person_id,
+                      label: p.display_name,
+                      sub: p.email,
+                    }))}
+                  />
+                ) : (
+                  <p className="pf-static">{org?.account_manager?.display_name ?? '—'}</p>
+                )}</div>
               {canSetParent && (
                 <div className="full"><label>Parent partner</label>
                   <ComboBox

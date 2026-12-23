@@ -27,6 +27,7 @@ export const SKIP_REASONS = new Map([
   ['no_location_on_move_asset', 'The move asset has no rack or RU on that side'],
   ['not_a_presence_read', 'Not a physical read (a portal edit)'],
   ['not_in_container', "The asset isn't in a container"],
+  ['older_than_current', 'Skipped: a newer scan or edit already set this'],
   ['nobody_to_tell', 'Nobody to notify'],
   ['notified_within_hour', 'Notified within the hour'],
   ['not_sent_on_reprocess', 'Not sent during a reprocess'],

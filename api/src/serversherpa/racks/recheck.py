@@ -8,7 +8,10 @@ not counted, even if it sits in a collision. A row in any conflict gets
 COLLISION; a row that is only an orphan gets ORPHAN; a flagged row whose
 condition is gone goes back to CLEAR. Statuses are set directly, the
 same way the importer always has; this is not a manual status edit and
-does not go through record_status_edit. The caller owns the commit.
+does not go through record_status_edit. They are not dated (`status_at`)
+either: had a scan that arrives late come in time, the row would have
+progressed and kept its status, so it may still overwrite one of these.
+The caller owns the commit.
 """
 
 import uuid

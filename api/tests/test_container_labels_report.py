@@ -5,8 +5,11 @@ renderer subprocess bridge itself (mirrors test_rack_renderer.py), and a
 true end-to-end worker run (registry -> build -> renderer -> storage ->
 attachment), not the FakeModule test_report_worker.py otherwise uses."""
 
+import asyncio
+import gc
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -421,6 +424,27 @@ async def test_timeout_is_unavailable(tmp_path, monkeypatch, python_as_node):
         await container_label_renderer.render({})
 
 
+async def test_a_canceled_run_kills_the_renderer(tmp_path, monkeypatch, python_as_node):
+    """The run's own timeout cancels the wait: nothing may go on drawing."""
+    pid_file = tmp_path / "pid"
+    monkeypatch.setattr(container_label_renderer, "_script_path", lambda: _script(
+        tmp_path, "import os, time; "
+                  f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"))
+    gc.disable()                   # asyncio kills a process it forgets, whenever that is collected
+    try:
+        drawing = asyncio.create_task(container_label_renderer.render({}))
+        async with asyncio.timeout(20):
+            while not (pid_file.exists() and pid_file.read_text()):
+                await asyncio.sleep(0.01)
+        drawing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await drawing
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
+    finally:
+        gc.enable()
+
+
 async def test_bad_base64_output_is_unavailable(tmp_path, monkeypatch, python_as_node):
     monkeypatch.setattr(
         container_label_renderer, "_script_path",
@@ -544,7 +568,7 @@ async def test_worker_runs_container_labels_end_to_end(db, monkeypatch):
     # re-read of the row the worker's own (separate) session committed.
     await db.refresh(run)
     assert run.status == "completed" and run.finished_at is not None
-    assert run.storage_key == f"reports/{ini.id}/{run.id}.pdf"
+    assert run.storage_key == f"reports/{ini.id}/{run.id}-1.pdf"
     assert run.filename.startswith("Container Labels - NAP11")
     assert run.size_bytes == len(fake_pdf)
     assert await get_object(run.storage_key) == fake_pdf

@@ -7,11 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import Person, ReportRun
 from serversherpa.reports import rack_renderer
+from serversherpa.reports.child_pdf import render_html_in_child
 from serversherpa.reports.move_report.gather import gather
 from serversherpa.reports.move_report.racks import Renderer, rack_svgs
-from serversherpa.reports.move_report.render import (
-    build_context, render_html, render_pdf_async,
-)
+from serversherpa.reports.move_report.render import build_context, render_html
 from serversherpa.reports.registry import OptionsError, ReportResult
 
 report_type = "move_report"
@@ -37,7 +36,8 @@ def validate_options(options: dict) -> dict:
 
 async def build(db: AsyncSession, run: ReportRun, *,
                 renderer: Renderer = rack_renderer.render) -> ReportResult:
-    """gather → compute (inside build_context) → rack SVGs → HTML → PDF."""
+    """gather → compute (inside build_context) → rack SVGs → HTML → PDF (in a
+    child process the run's timeout can kill)."""
     options = validate_options(run.options or {})
     data = await gather(db, run.initiative_id)
     requester = await db.get(Person, run.requested_by)
@@ -49,7 +49,7 @@ async def build(db: AsyncSession, run: ReportRun, *,
     now = datetime.now()
     ctx = build_context(data, options, source_racks=src, destination_racks=dst,
                         generated_by=generated_by, generated_at=now)
-    pdf = await render_pdf_async(render_html(ctx))
+    pdf = await render_html_in_child(render_html(ctx))
     safe_name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", data.name).strip() or "initiative"
     filename = f"Move Report - {safe_name} - {now:%Y-%m-%d %H%M}.pdf"
     return ReportResult(content=pdf, filename=filename)

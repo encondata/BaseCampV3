@@ -41,6 +41,7 @@ from serversherpa.services.audit import audit, diff, snapshot
 from serversherpa.status.availability import is_developer
 from serversherpa.status.labels import UNKNOWN_COLOR, status_labels
 from serversherpa.status_rules.engine import RuleExecutionError
+from serversherpa.status_rules.recency import LOCATION_FIELDS
 
 router = APIRouter(prefix="/assets", tags=["assets"])
 
@@ -428,7 +429,9 @@ async def update_asset(
         setattr(asset, field, value)
     changes = diff(before, snapshot(asset, fields))
     if changes:
-        asset.updated_at = datetime.now(UTC)
+        now = asset.updated_at = datetime.now(UTC)
+        if changes.keys() & LOCATION_FIELDS:
+            asset.location_at = now
         audit(db, actor_id=actor.person.id, entity_type="asset",
               entity_id=str(asset_id), action="update", changes=changes)
     if "status" in changes:

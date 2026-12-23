@@ -328,3 +328,19 @@ export function staleLabelCount(
 ): number {
   return selectedIds.filter((id) => labelStatusFor(id, byEntity, dpi) === 'stale').length;
 }
+
+/** What the notice after a print adds when `stale` of the printed labels were
+ *  out of date ('' for none). `canGenerate`: labels are generated in this
+ *  app (the portal), not somewhere else (the web kiosk). */
+export function staleSuffix(stale: number, canGenerate: boolean): string {
+  if (stale <= 0) return '';
+  const one = stale === 1;
+  const reason = one
+    ? '1 was out of date: the server or the template changed after it was generated.'
+    : `${stale} were out of date: the server or the template changed after they were generated.`;
+  const them = one ? 'it' : 'them';
+  const next = canGenerate
+    ? `Generate ${them} again for ${one ? 'a current label' : 'current labels'}.`
+    : `Ask someone with the portal to generate ${them} again.`;
+  return `. ${reason} ${next}`;
+}

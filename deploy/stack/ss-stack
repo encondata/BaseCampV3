@@ -438,6 +438,27 @@ data_up() {
   fi
 }
 
+# The old version still answers while the database migrates. A migration that
+# can't have a table within 5 seconds, or meets a request head-on, fails
+# (api/migrations/env.py): what was finished stays, and the next try goes on
+# from there. After the last try, or a signal (Ctrl-C, a killed container),
+# up stops with migrate's exit code, before any app restarts.
+MIGRATE_TRIES=3
+MIGRATE_PAUSE=5
+migrate() {
+  local try status
+  for (( try = 1; ; try++ )); do
+    status=0
+    dc api run --rm migrate || status=$?
+    if (( status == 0 )); then return 0; fi
+    if (( status > 128 || try == MIGRATE_TRIES )); then break; fi
+    echo "migrate failed (exit $status), try $try of $MIGRATE_TRIES: trying again in $MIGRATE_PAUSE seconds"
+    sleep "$MIGRATE_PAUSE"
+  done
+  echo "ss-stack: migrate failed (exit $status, try $try of $MIGRATE_TRIES), so no app was started or updated. Finished migrations stay: fix the error above, then run up again to go on from there." >&2
+  return "$status"
+}
+
 # A restored copy's sessions and remembered browsers belong to the source.
 CLEAR_SESSIONS="DO \$\$ BEGIN IF to_regclass('public.auth_sessions') IS NOT NULL THEN DELETE FROM auth_sessions; END IF; IF to_regclass('public.trusted_devices') IS NOT NULL THEN DELETE FROM trusted_devices; END IF; END \$\$;"
 
@@ -472,7 +493,7 @@ case $cmd in
     if lan_db; then write_hba; fi
     ensure_network
     data_up
-    dc api run --rm migrate
+    migrate
     # Learning off: a copied database's Learning data goes before any app starts
     if ! app_on learn; then
       dc api run --rm "$LEARNING_STRIP" || die "the Learning strip failed (see above), so nothing more starts"

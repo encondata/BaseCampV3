@@ -1637,6 +1637,8 @@ export interface TruckBulkRowResult {
   matched_name: string | null;
   errors: string[];
   diff: BulkDiff | null;
+  /** The crates this row takes off another truck, and which one. */
+  crate_moves: { container: string; from_truck: string }[];
   truck_id: string | null;
   cells: Record<string, string>;
   data: Record<string, unknown> | null;
@@ -2026,12 +2028,14 @@ export interface AssetBulkCompletedResults {
 export interface AssetBulkRuleFailure { row: number; rule_name: string; message: string }
 /** `results` per outcome, narrowed on `error`: completed (`error` null),
  *  or failed with `rows_invalid` (the offending lines), `rule_failed` (the
- *  line and the status rule that stopped it), `apply_conflict`. */
+ *  line and the status rule that stopped it), `apply_conflict`, or
+ *  `interrupted` (the worker stopped and the job was given up on). */
 export type AssetBulkJobResults =
   | { error: null; results: AssetBulkCompletedResults | null }
   | { error: 'rows_invalid'; results: { rows: AssetBulkRow[] } }
   | { error: 'rule_failed'; results: AssetBulkRuleFailure }
-  | { error: 'apply_conflict'; results: { message: string } };
+  | { error: 'apply_conflict'; results: { message: string } }
+  | { error: 'interrupted'; results: null };
 /** The asset bulk-update job: an ImportJobOut whose status also covers the
  *  `preview` stage and whose `results` are typed by `error`. */
 export type AssetBulkJob =
@@ -3337,7 +3341,7 @@ export async function getStatusProvenance(
   return resp.json();
 }
 
-/** One UTC day's raw-scan count — zero-filled, oldest first. */
+/** One UTC day's device-scan count (raw plus matched) — zero-filled, oldest first. */
 export interface ScanDailyStat { day: string; count: number }
 
 export async function listScanDailyStats(days: number): Promise<ScanDailyStat[]> {
@@ -4224,13 +4228,19 @@ export interface PendingDeleteReference {
   table: string;
   column: string;
   nullable: boolean;
-  /** pure association table: force deletes these rows instead of nulling */
+  /** force deletes these rows instead of nulling the column: association
+   *  rows the record is a side of (a crate's packing list, but not for the
+   *  person who packed it), a client's or partner's contact roles and
+   *  profiles, the kiosk sign-ins locked to a move, and rows the database
+   *  deletes itself (ON DELETE CASCADE) */
   purgeable: boolean;
-  /** a CHECK constraint keeps this column non-null even though it's
-   *  nullable — force can't clear it (processed_scans match FKs) */
+  /** a CHECK constraint refuses to null this column on at least one of these
+   *  rows even though it's nullable — force can't clear it (a scan matched
+   *  to this record) */
   check_guarded: boolean;
   /** the foreign key declares ON DELETE CASCADE or SET NULL, so the
-   *  database clears it on delete — it never blocked anything */
+   *  database deletes the rows or clears the column — it never blocked
+   *  anything */
   db_handled: boolean;
   count: number;
   labels: string[];
@@ -4260,8 +4270,9 @@ export async function reconcilePendingDeletes(): Promise<PendingDeleteReconcileO
 }
 
 /** Single-marker variant — same semantics and summary shape, one target.
- *  `force` nulls every nullable reference to the target before deleting it
- *  (bulk reconcile has no such switch — see routes/devtools.py). */
+ *  `force` first detaches what the reference list says it can: it deletes
+ *  the purgeable rows and nulls the other nullable references (bulk
+ *  reconcile has no such switch — see routes/devtools.py). */
 export async function reconcilePendingDelete(
   markerId: string, force = false,
 ): Promise<PendingDeleteReconcileOut> {
@@ -4371,6 +4382,8 @@ export async function getDbBackupDownload(backupId: string): Promise<{ url: stri
   return resp.json();
 }
 
+/** Errors: 409 `snapshot_in_use` while an unfinished DB Testing session
+ *  needs this backup to revert. A 404 counts as deleted. */
 export async function deleteDbBackup(backupId: string): Promise<void> {
   const resp = await apiFetch(`/devtools/backups/${backupId}`, { method: 'DELETE' });
   if (!resp.ok && resp.status !== 404) throw await errorFrom(resp);

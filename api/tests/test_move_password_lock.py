@@ -120,6 +120,39 @@ async def test_revoke_move_sessions_catches_an_unlocked_identity_session(db, see
     assert (await db.get(AuthSession, other.session_id)).revoked_at is None
 
 
+async def test_a_move_session_without_its_move_is_refused(client, db, seeded_user):
+    """No move on a session means "not locked", so a move-password session
+    that lost its move (deletes used to empty the column) would reach every
+    move. It counts as ended, for requests and at refresh."""
+    init = await _move(db, "Lost move")
+    await svc.set_password(db, init, PW, actor_id=seeded_user.id)
+    await db.commit()
+    hdrs = await _move_session(client)
+    move_token = client.cookies["ss_refresh"]
+    client.cookies.clear()
+    person = await _person_kiosk_session(client)
+    person_token = client.cookies["ss_refresh"]
+    client.cookies.clear()
+    assert (await client.get("/kiosk/setup-options", headers=hdrs)).status_code == 200
+
+    await db.execute(update(AuthSession).where(AuthSession.initiative_id == init.id)
+                     .values(initiative_id=None))
+    await db.commit()
+
+    for path in ("/auth/me", "/kiosk/setup-options",
+                 f"/kiosk/sync/assets?initiative_id={init.id}"):
+        r = await client.get(path, headers=hdrs)
+        assert (r.status_code, _code(r)) == (401, "session_ended"), path
+    r = await client.post("/auth/refresh?client=kiosk",
+                          headers={"Cookie": f"ss_refresh={move_token}"})
+    assert (r.status_code, _code(r)) == (401, "invalid_session")
+    # a session that never had a move is an ordinary one
+    assert (await client.get("/kiosk/setup-options", headers=person)).status_code == 200
+    r = await client.post("/auth/refresh?client=kiosk",
+                          headers={"Cookie": f"ss_refresh={person_token}"})
+    assert r.status_code == 200
+
+
 # ── kiosk routes ─────────────────────────────────────────────────────
 
 async def _world(db, client):
