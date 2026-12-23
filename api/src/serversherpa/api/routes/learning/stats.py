@@ -4,14 +4,16 @@ learning history and their sign-off certificate PDF.
 The dashboard and grid are for learning managers (`require_manager`). A
 person's history also opens to someone with `workers:view` over that worker
 (the worker detail's Learning history panel; a worker outside their scope is
-a 404, never a 403), without initiative names unless they can view
-initiatives. The certificate (typed names, drawn signatures) is for
-learning managers only."""
+a 404, never a 403), naming only the initiatives they can view. The
+certificate (typed names, drawn signatures) is for learning managers
+only."""
 import re
 import uuid
 
 from fastapi import APIRouter, HTTPException, Response
+from sqlalchemy import false
 
+from serversherpa.access.scope import scope_conditions
 from serversherpa.api.deps import AuthContext, CurrentUser, DbSession
 from serversherpa.api.routes.workers import _check_worker_scope, _require_worker
 from serversherpa.db.models import Initiative, Person
@@ -38,7 +40,7 @@ async def _readable_person(db: DbSession, actor: AuthContext, person_id: uuid.UU
     if person is None:
         raise _not_found("person_not_found")
     if not manager:
-        await _check_worker_scope(db, actor, person_id)
+        await _check_worker_scope(db, actor, person_id, "view")
         await _require_worker(db, person_id)
     return person
 
@@ -74,9 +76,15 @@ async def person_history(
     actor: CurrentUser,
 ) -> dict:
     person = await _readable_person(db, actor, person_id)
-    # a workers:view reader may not be allowed to see initiatives at all
-    names = is_manager(actor.access, "view") or actor.access.can("initiatives", "view")
-    return await stats.history(db, person, initiative_names=names)
+    # a workers:view reader sees the names of the initiatives they may open:
+    # perhaps none at all, or only those of a client they are a contact of
+    if is_manager(actor.access, "view"):
+        named = None
+    elif not actor.access.can("initiatives", "view"):
+        named = false()
+    else:
+        named = scope_conditions("initiatives", actor.access, actor.person.id)
+    return await stats.history(db, person, named=named)
 
 
 @router.get("/people/{person_id}/certificate.pdf")

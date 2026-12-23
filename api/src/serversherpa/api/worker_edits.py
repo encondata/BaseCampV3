@@ -185,6 +185,19 @@ async def target_rank(db: AsyncSession, person_id: uuid.UUID) -> int:
                PersonRole.revoked_at.is_(None)))) or 0
 
 
+def _actor_rank(actor: AuthContext, profile: WorkerProfile | None) -> int:
+    """The actor's rank over the worker with this profile: a global actor's
+    highest, anyone else's at the partner that supplies the worker. A role
+    at another partner gives no rank here (SS-675). `target_rank` stays the
+    worker's highest anywhere: what these edits reach is their one login."""
+    access = actor.access
+    if access.is_global:
+        return access.max_rank
+    if profile is None or profile.partner_id is None:
+        return access.base_rank
+    return access.rank_at(profile.partner_id)
+
+
 async def apply_person_update(
     db: AsyncSession, actor: AuthContext, person: Person, data: dict, *,
     audit_extra: dict | None = None,
@@ -203,7 +216,8 @@ async def apply_person_update(
     # self-target exclusion — self-edits are allowed here).
     account = await db.get(UserAccount, person.id)
     if account is not None and person.id != actor.person.id:
-        if not can_touch_rank(actor.access.max_rank, await target_rank(db, person.id)):
+        actor_rank = _actor_rank(actor, await db.get(WorkerProfile, person.id))
+        if not can_touch_rank(actor_rank, await target_rank(db, person.id)):
             raise _err(403, "rank_too_low")
 
     for required in REQUIRED_PERSON_FIELDS:
@@ -282,7 +296,7 @@ async def apply_profile_update(
         # holds an elevated role must not be un-blacklisted (silently
         # re-enabling that account) by someone who couldn't have
         # blacklisted them in the first place.
-        if not can_touch_rank(actor.access.max_rank, await target_rank(db, person_id)):
+        if not can_touch_rank(_actor_rank(actor, profile), await target_rank(db, person_id)):
             raise _err(403, "rank_too_low")
         if person_id == actor.person.id:
             raise _err(403, "cannot_target_self")

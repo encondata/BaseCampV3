@@ -75,18 +75,24 @@ async def _require_worker(db: AsyncSession, person_id: uuid.UUID) -> Person:
 
 
 async def _check_worker_scope(
-    db: AsyncSession, actor: AuthContext, person_id: uuid.UUID,
+    db: AsyncSession, actor: AuthContext, person_id: uuid.UUID, action: str,
 ) -> None:
-    """Detail/mutation re-check: 404 (never 403) on an out-of-scope worker —
-    no ID probing."""
-    cond = scope_conditions("workers", actor.access, actor.person.id)
-    if cond is None:
-        return
-    visible = await db.scalar(
-        select(WorkerProfile.person_id)
-        .where(WorkerProfile.person_id == person_id, cond))
-    if visible is None:
+    """Detail/mutation re-check, for a route that does `action` to the
+    worker: 404 (never 403) on an out-of-scope worker — no ID probing — then
+    403 `forbidden` on one the actor may see but not do this to. The role
+    that counts is the one at the worker's own partner (or the worker's own,
+    on their own row); the route's guard only knows that some role grants
+    `action`."""
+    async def reaches(asked: str) -> bool:
+        cond = scope_conditions("workers", actor.access, actor.person.id, asked)
+        return cond is None or await db.scalar(
+            select(WorkerProfile.person_id)
+            .where(WorkerProfile.person_id == person_id, cond)) is not None
+
+    if not await reaches("view"):
         raise _err(404, "person_not_found")
+    if action != "view" and not await reaches(action):
+        raise _err(403, "forbidden")
 
 
 @router.get("", response_model=list[WorkerItem])
@@ -257,7 +263,7 @@ async def get_worker(
     actor: AuthContext = require_permission("workers", "view"),
 ) -> WorkerDetailOut:
     person = await _require_worker(db, person_id)
-    await _check_worker_scope(db, actor, person_id)
+    await _check_worker_scope(db, actor, person_id, "view")
 
     profile = await db.get(WorkerProfile, person_id)
     partner = (await db.get(Partner, profile.partner_id)
@@ -336,7 +342,7 @@ async def update_worker_person(
     imported, account-less workers and confusing for self-edits. The checks
     and the audit live in worker_edits.apply_person_update."""
     person = await _require_worker(db, person_id)
-    await _check_worker_scope(db, actor, person_id)
+    await _check_worker_scope(db, actor, person_id, "change")
     await apply_person_update(db, actor, person, body.model_dump(exclude_unset=True))
     try:
         await db.commit()
@@ -353,7 +359,7 @@ async def upsert_profile(
     actor: AuthContext = require_permission("workers", "change"),
 ) -> None:
     await _require_worker(db, person_id)
-    await _check_worker_scope(db, actor, person_id)
+    await _check_worker_scope(db, actor, person_id, "change")
     await apply_profile_update(db, actor, person_id, body.model_dump(exclude_unset=True))
     await db.commit()
 
@@ -368,7 +374,7 @@ async def list_certifications(
     actor: AuthContext = require_permission("workers", "view"),
 ) -> list[CertItem]:
     await _require_worker(db, person_id)
-    await _check_worker_scope(db, actor, person_id)
+    await _check_worker_scope(db, actor, person_id, "view")
     rows = (await db.scalars(
         select(WorkerCertification)
         .where(WorkerCertification.person_id == person_id)
@@ -386,7 +392,7 @@ async def add_certification(
     actor: AuthContext = require_permission("workers", "add"),
 ) -> CertItem:
     await _require_worker(db, person_id)
-    await _check_worker_scope(db, actor, person_id)
+    await _check_worker_scope(db, actor, person_id, "add")
     cert = WorkerCertification(
         person_id=person_id, created_by=actor.person.id,
         **body.model_dump())
@@ -408,7 +414,7 @@ async def delete_certification(
     cert = await db.get(WorkerCertification, cert_id)
     if cert is None or cert.person_id != person_id:
         raise _err(404, "certification_not_found")
-    await _check_worker_scope(db, actor, person_id)
+    await _check_worker_scope(db, actor, person_id, "delete")
     audit(db, actor_id=actor.person.id, entity_type="worker",
           entity_id=str(person_id), action="certification.remove",
           changes={"name": {"from": cert.name, "to": None}})

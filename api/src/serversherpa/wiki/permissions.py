@@ -84,6 +84,8 @@ class Principal:
     person_id: uuid.UUID
     roles: frozenset[str]
     group_ids: frozenset[uuid.UUID]
+    # the clients and partners where the role they hold THERE grants
+    # wiki:view: a grant to an organization covers nobody else (SS-675)
     client_ids: frozenset[uuid.UUID]
     partner_ids: frozenset[uuid.UUID]
     is_internal: bool       # AccessInfo.is_global
@@ -146,8 +148,8 @@ def _principal(person_id: uuid.UUID, access: AccessInfo,
         person_id=person_id,
         roles=frozenset(access.role_names),
         group_ids=frozenset(group_ids),
-        client_ids=frozenset(access.client_ids),
-        partner_ids=frozenset(access.partner_ids),
+        client_ids=frozenset(access.clients_with("wiki", "view")),
+        partner_ids=frozenset(access.partners_with("wiki", "view")),
         is_internal=access.is_global,
         is_admin=access.can("wiki", "delete"),
         can_view_wiki=access.can("wiki", "view"),

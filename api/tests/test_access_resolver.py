@@ -1,9 +1,12 @@
 """Unit tests for effective-permission resolution — precedence, hard gates,
-group gating, floor, multi-role union, scope sets, rank rules."""
+group gating, floor, multi-role union, scope sets, rank rules, and what a
+person may do at each organization (SS-675)."""
 import pytest
 from sqlalchemy import text
 
-from serversherpa.access.resolver import can_touch_rank, resolve_access
+from serversherpa.access.resolver import (
+    can_touch_rank, resolve_access, resolve_access_many,
+)
 from serversherpa.db.models import (
     AccessGroup, AccessGroupMember, Client, Partner, PermissionOverride,
     Person, PersonRole, ResourceGroupGate,
@@ -177,8 +180,6 @@ async def test_resolve_access_many_matches_resolve_access_per_person(db):
     """The batch resolver (notification fan-out, the @mention picker) must
     agree with `resolve_access` exactly: roles, anchors, scope sets,
     overrides, group gates and the rank-60 gate bypass."""
-    from serversherpa.access.resolver import resolve_access_many
-
     acme = Client(name="Batch Acme")
     vendor = Partner(name="Batch Vendor")
     db.add_all([acme, vendor])
@@ -214,8 +215,6 @@ async def test_resolve_access_many_matches_resolve_access_per_person(db):
 async def test_a_held_learning_admin_grants_nothing_with_learning_off(apps_env, db):
     """A hidden role is inert: worker + learning_admin resolves exactly as a
     plain worker while Learning is off, and as both once it's back on."""
-    from serversherpa.access.resolver import resolve_access_many
-
     apps_env(LEARNING_OFF_APPS)
     plain = await make_person(db, "worker")
     held = await make_person(db, "worker")
@@ -236,3 +235,195 @@ async def test_a_held_learning_admin_grants_nothing_with_learning_off(apps_env, 
     assert on.role_names == ["learning_admin", "worker"]
     assert on.max_rank == 40 and on.is_global
     assert on.perms["learning"]["add"] is True
+
+
+# ── each role counts only at its own organization (SS-675) ──────────
+
+
+async def make_contact(db, *grants, overrides=()):
+    """A person with `grants` [(role, {"client_id": ...})] and permission
+    `overrides` [(resource, action, allow)]."""
+    p = Person(first_name="T", last_name="contact")
+    db.add(p)
+    await db.flush()
+    for role, anchor in grants:
+        db.add(PersonRole(person_id=p.id, role=role, **anchor))
+    for resource, action, allow in overrides:
+        db.add(PermissionOverride(person_id=p.id, resource=resource,
+                                  action=action, allow=allow))
+    await db.commit()
+    return p
+
+
+async def make_orgs(db):
+    """Clients A and B and partners P and Q."""
+    orgs = [Client(name="Acme"), Client(name="Bravo"),
+            Partner(name="Pack"), Partner(name="Quick")]
+    db.add_all(orgs)
+    await db.commit()
+    return [o.id for o in orgs]
+
+
+async def resolved(db, person):
+    """The person's access, after checking that the batch resolver agrees."""
+    access = await resolve_access(db, person.id)
+    assert (await resolve_access_many(db, [person.id]))[person.id] == access
+    return access
+
+
+async def test_each_client_gets_what_the_role_there_grants(db):
+    a, b, _p, _q = await make_orgs(db)
+    p = await make_contact(db, ("client_owner", {"client_id": a}),
+                           ("client_viewer", {"client_id": b}))
+    access = await resolved(db, p)
+    assert access.can_at("clients", "change", a) is True
+    assert access.can_at("clients", "change", b) is False
+    assert access.can_at("clients", "view", b) is True
+    assert access.clients_with("clients", "change") == {a}
+    assert access.clients_with("clients", "view") == {a, b}
+    assert (access.rank_at(a), access.rank_at(b)) == (30, 10)
+    assert access.org_ranks == {a: 30, b: 10} and access.base_rank == 0
+    # "anywhere" keeps its meaning
+    assert access.can("clients", "change") is True
+    assert access.max_rank == 30 and access.client_ids == {a, b}
+    # an organization the person has no role at
+    assert access.can_at("clients", "view", _p) is False
+    assert access.rank_at(_p) == 0
+
+
+async def test_a_partner_role_says_nothing_about_a_client(db):
+    a, _b, p_id, q_id = await make_orgs(db)
+    p = await make_contact(db, ("vendor_owner", {"partner_id": p_id}),
+                           ("vendor_viewer", {"partner_id": q_id}),
+                           ("client_viewer", {"client_id": a}))
+    access = await resolved(db, p)
+    assert access.partners_with("partners", "change") == {p_id}
+    assert access.partners_with("partners", "view") == {p_id, q_id}
+    assert access.partners_with("workers", "view") == {p_id}
+    assert access.can_at("clients", "change", a) is False
+    # each organization shows only its own kind's resources
+    assert access.can_at("partners", "view", a) is False
+    assert access.can_at("clients", "view", p_id) is False
+    assert access.partners_with("clients", "view") == set()
+    assert (access.rank_at(p_id), access.rank_at(q_id), access.rank_at(a)) == (30, 10, 10)
+
+
+async def test_two_roles_at_one_client_add_up_there(db):
+    a, b, _p, _q = await make_orgs(db)
+    p = await make_contact(db, ("client_viewer", {"client_id": a}),
+                           ("client_admin", {"client_id": a}),
+                           ("client_viewer", {"client_id": b}))
+    access = await resolved(db, p)
+    assert access.can_at("clients", "change", a) is True
+    assert access.can_at("clients", "change", b) is False
+    assert access.rank_at(a) == 20
+
+
+@pytest.mark.parametrize("allow", [True, False])
+async def test_an_override_applies_at_every_client(db, allow):
+    a, b, p_id, _q = await make_orgs(db)
+    p = await make_contact(db, ("client_owner", {"client_id": a}),
+                           ("client_viewer", {"client_id": b}),
+                           ("vendor_owner", {"partner_id": p_id}),
+                           overrides=[("clients", "change", allow)])
+    access = await resolved(db, p)
+    assert access.clients_with("clients", "change") == ({a, b} if allow else set())
+    # it can't show clients to a partner role, and leaves partners alone
+    assert access.can_at("clients", "change", p_id) is False
+    assert access.partners_with("partners", "change") == {p_id}
+
+
+async def test_a_gated_resource_is_gated_at_every_organization(db):
+    a, b, _p, _q = await make_orgs(db)
+    outsider = await make_contact(db, ("client_owner", {"client_id": a}),
+                                  ("client_viewer", {"client_id": b}))
+    member = await make_contact(db, ("client_owner", {"client_id": a}),
+                                ("client_viewer", {"client_id": b}))
+    group = AccessGroup(name="Finance")
+    db.add(group)
+    await db.flush()
+    db.add(ResourceGroupGate(resource="clients", group_id=group.id))
+    db.add(AccessGroupMember(group_id=group.id, person_id=member.id))
+    await db.commit()
+    gated = await resolved(db, outsider)
+    assert gated.clients_with("clients", "view") == set()
+    assert gated.clients_with("assets", "view") == {a, b}
+    opened = await resolved(db, member)
+    assert opened.clients_with("clients", "view") == {a, b}
+    assert opened.clients_with("clients", "change") == {a}
+
+
+async def test_a_high_role_at_one_client_opens_the_gate_there_only(db):
+    """The rank that skips a group gate is the rank at that organization."""
+    a, b, _p, _q = await make_orgs(db)
+    p = await make_contact(db, ("client_owner", {"client_id": a}),
+                           ("client_viewer", {"client_id": b}))
+    group = AccessGroup(name="Finance")
+    db.add(group)
+    await db.flush()
+    db.add(ResourceGroupGate(resource="clients", group_id=group.id))
+    await db.execute(text("UPDATE roles SET rank = 60 WHERE name = 'client_owner'"))
+    await db.commit()
+    try:
+        access = await resolved(db, p)
+        assert access.clients_with("clients", "view") == {a}
+    finally:
+        await db.execute(text("UPDATE roles SET rank = 30 WHERE name = 'client_owner'"))
+        await db.commit()
+
+
+async def test_a_workers_own_role_does_not_count_at_a_partner(db):
+    _a, _b, p_id, _q = await make_orgs(db)
+    p = await make_contact(db, ("vendor_viewer", {"partner_id": p_id}), ("worker", {}))
+    access = await resolved(db, p)
+    assert access.partners_with("workers", "view") == set()
+    assert access.self_can("workers", "view") is True
+    assert access.self_can("partners", "view") is False
+    assert access.can("workers", "view") is True
+    assert access.base_rank == 10
+
+
+async def test_no_role_of_ones_own_means_no_self_permissions(db):
+    _a, _b, p_id, _q = await make_orgs(db)
+    p = await make_contact(db, ("vendor_owner", {"partner_id": p_id}))
+    access = await resolved(db, p)
+    assert access.self_perms == {}
+    assert access.self_can("workers", "view") is False
+
+
+async def test_a_global_actor_is_asked_as_before(db):
+    a, b, p_id, _q = await make_orgs(db)
+    p = await make_contact(db, ("staff", {}), ("client_viewer", {"client_id": a}))
+    access = await resolved(db, p)
+    for org_id in (a, b, p_id):
+        assert access.can_at("clients", "change", org_id) is True
+        assert access.rank_at(org_id) == 40
+    assert access.can_at("settings", "change", a) is False
+    # the client role still says what it grants at its own client
+    assert access.clients_with("clients", "change") == set()
+    assert access.clients_with("clients", "view") == {a}
+
+
+async def test_the_matrix_preview_reaches_each_organization(db):
+    a, b, _p, _q = await make_orgs(db)
+    p = await make_contact(db, ("client_owner", {"client_id": a}),
+                           ("client_viewer", {"client_id": b}))
+    access = await resolve_access(db, p.id, role_grants_override={
+        "client_viewer": {("clients", "change")}})
+    assert access.clients_with("clients", "change") == {a, b}
+    assert access.clients_with("clients", "view") == {a}
+    assert access.clients_with("assets", "view") == {a}
+
+
+async def test_the_matrix_decides_per_role_at_each_client(db):
+    """`view` taken from the viewer role: gone at the client where the person
+    is a viewer, kept where they are the owner."""
+    a, b, _p, _q = await make_orgs(db)
+    p = await make_contact(db, ("client_owner", {"client_id": a}),
+                           ("client_viewer", {"client_id": b}))
+    await db.execute(text("DELETE FROM role_permissions WHERE role = 'client_viewer' "
+                          "AND resource = 'assets' AND action = 'view'"))
+    await db.commit()
+    access = await resolved(db, p)
+    assert access.can("assets", "view") is True
+    assert access.clients_with("assets", "view") == {a}

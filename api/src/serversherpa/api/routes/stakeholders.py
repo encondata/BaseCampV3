@@ -2,6 +2,10 @@
 the tables share their shape, and contacts are scoped role grants
 (client role @ client, vendor role @ partner) so people↔org linkage
 rides the existing person_roles machinery.
+
+A contact's role counts only at its own organization (SS-675): what they
+may do to one, and which of its contacts they outrank, comes from the role
+they hold there (`_get_org`, `_check_rank`), never from one held at another.
 """
 
 import uuid
@@ -111,42 +115,55 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
     def _tier_of(role_name: str) -> str:
         return role_name.rsplit("_", 1)[-1]
 
-    async def _target_max_rank(db: AsyncSession, person_id: uuid.UUID) -> int:
+    async def _target_rank_at(db: AsyncSession, org_id: uuid.UUID,
+                              person_id: uuid.UUID) -> int:
+        """The highest rank among the person's active roles that are tied to
+        this organization or to none (staff, worker). A contact role at
+        another organization doesn't count here."""
         return (await db.scalar(
             select(func.max(Role.rank))
             .join(PersonRole, PersonRole.role == Role.name)
             .where(PersonRole.person_id == person_id,
-                   PersonRole.revoked_at.is_(None)))) or 0
+                   PersonRole.revoked_at.is_(None),
+                   or_(getattr(PersonRole, scope_col) == org_id,
+                       and_(PersonRole.client_id.is_(None),
+                            PersonRole.partner_id.is_(None)))))) or 0
 
     async def _check_rank(
-        db: AsyncSession, actor: AuthContext, person_id: uuid.UUID,
-        role_name: str | None = None,
+        db: AsyncSession, actor: AuthContext, org_id: uuid.UUID,
+        person_id: uuid.UUID, role_name: str | None = None,
     ) -> None:
-        """Target-person rank check always applies; the new-role rank check
-        only applies when a role_name is given (i.e. a tier is changing —
-        metadata-only edits skip it per the design spec, and a removal gives
-        no new role)."""
+        """Both ranks are the ones at this organization: the actor's from
+        `rank_at` (a global actor's highest), the target's from
+        `_target_rank_at`. The target-person check always applies; the
+        new-role check only applies when a role_name is given (i.e. a tier
+        is changing — metadata-only edits skip it per the design spec, and a
+        removal gives no new role)."""
+        actor_rank = actor.access.rank_at(org_id)
         if role_name is not None:
             role = await db.get(Role, role_name)
-            if role is None or not can_touch_rank(actor.access.max_rank, role.rank):
+            if role is None or not can_touch_rank(actor_rank, role.rank):
                 raise _err(403, "rank_too_low")
-        target_rank = await _target_max_rank(db, person_id)
-        if not can_touch_rank(actor.access.max_rank, target_rank):
+        if not can_touch_rank(actor_rank, await _target_rank_at(db, org_id, person_id)):
             raise _err(403, "rank_too_low")
 
-    async def _get_org(
-        db: AsyncSession, org_id: uuid.UUID, actor: AuthContext | None = None,
-    ):
+    async def _get_org(db: AsyncSession, org_id: uuid.UUID, actor: AuthContext,
+                       action: str):
+        """The organization, for a route that does `action` to it. 404 when
+        the actor can't view it (or it isn't there), then 403 `forbidden`
+        when they can but their role there doesn't grant `action`: the
+        route's own guard only knows that some role of theirs does."""
         org = await db.get(model, org_id)
         if org is None:
             raise _err(404, "org_not_found")
-        if actor is not None:
-            cond = scope_conditions(resource, actor.access, actor.person.id)
-            if cond is not None:
-                visible = await db.scalar(
-                    select(model.id).where(model.id == org_id, cond))
-                if visible is None:
-                    raise _err(404, "org_not_found")
+        cond = scope_conditions(resource, actor.access, actor.person.id)
+        if cond is not None:
+            visible = await db.scalar(
+                select(model.id).where(model.id == org_id, cond))
+            if visible is None:
+                raise _err(404, "org_not_found")
+        if not actor.access.can_at(resource, action, org_id):
+            raise _err(403, "forbidden")
         return org
 
     def _tier_role(tier: str) -> str:
@@ -261,6 +278,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
             logo_url=presign_get(org.logo_key),
             archived_at=org.archived_at,
             created_at=org.created_at,
+            can_change=actor.access.can_at(resource, "change", org.id),
             **extra,
         )
 
@@ -293,7 +311,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "view"),
     ) -> OrgItem:
-        org = await _get_org(db, org_id, actor)
+        org = await _get_org(db, org_id, actor, "view")
         return await _item_for(db, org, actor)
 
     if is_partner:
@@ -303,7 +321,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
             db: DbSession,
             actor: AuthContext = require_permission(resource, "view"),
         ) -> list[OrgItem]:
-            await _get_org(db, org_id, actor)
+            await _get_org(db, org_id, actor, "view")
             query = (select(Partner).where(Partner.parent_id == org_id)
                      .order_by(natural(Partner.name)))
             cond = scope_conditions(resource, actor.access, actor.person.id)
@@ -452,7 +470,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
     ) -> OrgItem:
         data = body.model_dump(exclude_unset=True)
         _require_staff_for_parent(actor, data)
-        org = await _get_org(db, org_id, actor)
+        org = await _get_org(db, org_id, actor, "change")
         # `notes` is staff-internal (redacted to None in _item for non-global
         # actors), so a scoped client/vendor contact holding `change` on its
         # own org must not blind-overwrite it. Refuse explicitly — even an
@@ -502,7 +520,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "delete"),
     ) -> None:
-        org = await _get_org(db, org_id, actor)
+        org = await _get_org(db, org_id, actor, "delete")
         org.archived_at = datetime.now(UTC)
         audit(db, actor_id=actor.person.id, entity_type=entity_type,
               entity_id=str(org_id), action="archive")
@@ -514,13 +532,15 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "delete"),
     ) -> None:
-        org = await _get_org(db, org_id, actor)
+        org = await _get_org(db, org_id, actor, "delete")
         org.archived_at = None
         audit(db, actor_id=actor.person.id, entity_type=entity_type,
               entity_id=str(org_id), action="restore")
         await db.commit()
 
     # ── contacts: scoped role grants ───────────────────────────────
+    # The three writes need `change` at this organization, and compare the
+    # ranks the caller and the contact have here.
 
     @router.get("/{org_id}/contacts", response_model=list[ContactItem])
     async def list_contacts(
@@ -528,7 +548,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "view"),
     ) -> list[ContactItem]:
-        await _get_org(db, org_id, actor)
+        await _get_org(db, org_id, actor, "view")
         col = getattr(PersonRole, scope_col)
         prof_col = getattr(ContactProfile, scope_col)
         rows = (await db.execute(
@@ -572,13 +592,15 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "change"),
     ) -> dict:
-        await _get_org(db, org_id, actor)
+        """Give a person a role here: below the caller's rank here, and only
+        to somebody the caller outranks here (`_check_rank`)."""
+        await _get_org(db, org_id, actor, "change")
         if await db.get(Person, body.person_id) is None:
             raise _err(404, "person_not_found")
         role_name = _tier_role(body.tier)
         if body.tier == "individual" and not actor.access.is_global:
             raise _err(422, "individual_is_staff_only")
-        await _check_rank(db, actor, body.person_id, role_name)
+        await _check_rank(db, actor, org_id, body.person_id, role_name)
 
         col = getattr(PersonRole, scope_col)
         existing = await db.scalar(
@@ -618,7 +640,9 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         db: DbSession,
         actor: AuthContext = require_permission(resource, "change"),
     ) -> dict:
-        await _get_org(db, org_id, actor)
+        """Change a contact's tier, title, functions or groups here, under
+        the rank rule of `_check_rank`."""
+        await _get_org(db, org_id, actor, "change")
         col = getattr(PersonRole, scope_col)
         current = (await db.scalars(
             select(PersonRole).where(
@@ -657,7 +681,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         # rank rules apply whenever a tier is requested (even a no-op one,
         # to match prior behavior); metadata-only edits skip the new-role
         # check but still enforce the target-person rank rule
-        await _check_rank(db, actor, person_id, new_role_name)
+        await _check_rank(db, actor, org_id, person_id, new_role_name)
 
         old_tier = _tier_of(current.role)
         result_tier = old_tier
@@ -755,8 +779,9 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
         actor: AuthContext = require_permission(resource, "change"),
     ) -> None:
         """End a contact's role here. The rank rule is the one for editing a
-        contact, except that anyone may remove themselves."""
-        await _get_org(db, org_id, actor)
+        contact (their role at another organization doesn't protect them),
+        except that anyone may remove themselves."""
+        await _get_org(db, org_id, actor, "change")
         col = getattr(PersonRole, scope_col)
         cur_role = await db.scalar(select(PersonRole.role).where(
             PersonRole.person_id == person_id,
@@ -768,7 +793,7 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
                 db, org_id, person_id, cur_role):
             raise _err(403, "restricted_contact")
         if person_id != actor.person.id:
-            await _check_rank(db, actor, person_id)
+            await _check_rank(db, actor, org_id, person_id)
         result = await db.execute(
             update(PersonRole)
             .where(PersonRole.person_id == person_id,
