@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   updateAdminConfig: vi.fn(),
   refreshSystemStatus: vi.fn(),
   getBranding: vi.fn(),
+  getLabelSettings: vi.fn(),
 }));
 vi.mock('../lib/api', async (orig) => ({
   ...(await orig<typeof import('../lib/api')>()),
@@ -36,6 +37,7 @@ beforeEach(() => {
   api.getAdminConfig.mockResolvedValue({ ...base });
   api.updateAdminConfig.mockImplementation(async (patch) => ({ ...base, ...patch }));
   api.getBranding.mockResolvedValue({ company_name: 'Cumulus Solutions Group', has_logo: false, logo_url: null });
+  api.getLabelSettings.mockResolvedValue({ auto_generate_on_location_update: false });
   plansApi.getProjectPlanSettings.mockResolvedValue(makeSystemSettings());
 });
 afterEach(cleanup);
@@ -46,7 +48,8 @@ function renderAt(path: string) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        {['/settings', '/settings/security', '/settings/ai-lookup', '/settings/branding', '/settings/maintenance',
+        {['/settings', '/settings/security', '/settings/ai-lookup', '/settings/branding', '/settings/labels',
+          '/settings/maintenance',
           '/settings/project-plans', '/settings/about'].map((p) => (
           <Route key={p} path={p} element={<Settings />} />
         ))}
@@ -93,10 +96,10 @@ it('contains no Appearance, Notifications, or Account content', async () => {
   expect(screen.queryByText('Account')).toBeNull();
 });
 
-it('shows seven tabs; placeholder tabs render their placeholder card instead of Administration', async () => {
+it('shows eight tabs; placeholder tabs render their placeholder card instead of Administration', async () => {
   renderAt('/settings');
   expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(
-    ['Administration', 'Security', 'AI lookup', 'Branding', 'Maintenance', 'Project plans', 'About']);
+    ['Administration', 'Security', 'AI lookup', 'Branding', 'Labels', 'Maintenance', 'Project plans', 'About']);
   expect(screen.getByRole('tab', { name: 'Administration' }).getAttribute('aria-selected')).toBe('true');
   cleanup();
   renderAt('/settings/maintenance');
@@ -113,6 +116,16 @@ it('the Branding tab shows the company name and logo controls', async () => {
   await waitFor(() => expect((screen.getByLabelText('Company name') as HTMLInputElement).value)
     .toBe('Cumulus Solutions Group'));
   expect(screen.getByRole('button', { name: 'Upload logo…' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Administration', level: 3 })).toBeNull();
+});
+
+it('the Labels tab shows the auto-generate switch', async () => {
+  renderAt('/settings/labels');
+  expect(screen.getByRole('tab', { name: 'Labels' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('heading', { name: 'Labels', level: 3 })).toBeTruthy();
+  expect(screen.getByText('How asset labels are generated.')).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: 'Auto generate labels on location update' })).toBeTruthy();
+  await waitFor(() => expect(api.getLabelSettings).toHaveBeenCalled());
   expect(screen.queryByRole('heading', { name: 'Administration', level: 3 })).toBeNull();
 });
 

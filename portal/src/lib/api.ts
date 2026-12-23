@@ -4958,6 +4958,26 @@ export async function updateAiLookupConfig(patch: Partial<AiLookupConfig>): Prom
   return resp.json();
 }
 
+// ── system config: Labels (System settings › Labels) ──────────────────
+
+export interface LabelSettings { auto_generate_on_location_update: boolean }
+
+export async function getLabelSettings(): Promise<LabelSettings> {
+  const resp = await apiFetch('/system/labels');
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
+export async function updateLabelSettings(patch: Partial<LabelSettings>): Promise<LabelSettings> {
+  const resp = await apiFetch('/system/labels', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
 // ── system config: Branding (the company on staff ID badges) ──────────
 
 /** System settings › Branding: the company name and logo staff ID badges
