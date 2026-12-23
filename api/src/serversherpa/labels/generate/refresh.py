@@ -10,10 +10,10 @@ What a queued asset gets: every label type and DPI its initiative already
 has asset labels for, from the template its own label was made from, so one
 picked by hand on Generate Labels is kept. An initiative with no asset
 labels yet gets its first ones (FIRST_LABEL_TYPES at FIRST_LABEL_DPI).
-Labels are generated as a run does it (runner.py `_generate_one`), so one
-whose printed text is the same is left alone; a label from here has no
-`run_id`. When nothing can be generated the old label stays, and reads as
-out of date (staleness.py).
+Labels are generated as a run does it (runner.py `_render_one`, then
+`_write_pending`), so one whose printed text is the same is left alone; a
+label from here has no `run_id`. When nothing can be generated the old label
+stays, and reads as out of date (staleness.py).
 
 The queue: each initiative is refreshed in a transaction of its own that
 locks the rows it works on and deletes exactly those. A row added
@@ -49,12 +49,14 @@ from serversherpa.labels.generate.jobs import try_lock_labels
 from serversherpa.labels.generate.roster import load_move, load_roster
 from serversherpa.labels.generate.runner import (
     _connection_lost,
-    _generate_one,
     _item_label,
     _load_existing_for_type,
+    _PendingLabel,
     _print_setup,
     _prints_at,
     _PrintSetup,
+    _render_one,
+    _write_pending,
 )
 from serversherpa.labels.generate.select import select_template
 from serversherpa.labels.generate.values import AssetRow
@@ -179,8 +181,8 @@ async def _generate_labels(
     db: AsyncSession, initiative_id: uuid.UUID, asset_ids: Collection[uuid.UUID],
 ) -> tuple[int, Counter[str], list[dict]]:
     """Generate every label these assets should have. Returns how many of
-    them are still on the initiative, the number of labels per
-    `_generate_one` outcome, and the errors' details."""
+    them are still on the initiative, the number of labels generated,
+    skipped and in error, and the errors' details."""
     initiative = await db.get(Initiative, initiative_id)
     move = await load_move(db, initiative)
     roster = await load_roster(db, initiative_id, "asset", asset_ids)
@@ -196,6 +198,7 @@ async def _generate_labels(
             entity_ids=asset_ids)
         usable: dict[uuid.UUID, tuple[LabelTemplate, _PrintSetup] | None] = {}
         no_template = 0
+        pending: list[_PendingLabel] = []
         for row in roster:
             label = existing.get(row.entity_id)
             if label is None and not _has_location(row):
@@ -208,13 +211,21 @@ async def _generate_labels(
                 no_template += 1
                 continue
             template, setup = usable[wanted_id]
-            outcome = await _generate_one(
-                db, initiative_id=initiative_id, run_id=None, regenerate_existing=False,
+            outcome = _render_one(
+                initiative_id=initiative_id, run_id=None, regenerate_existing=False,
                 row=row, item=_item_label(row), label_type=label_type, entity_type="asset",
                 template=template, setup=setup, move=move, seen_unknown=seen_unknown,
                 error_summary=error_summary, error_details=error_details,
                 existing_by_entity=existing)
-            counts[outcome] += 1
+            if isinstance(outcome, _PendingLabel):
+                pending.append(outcome)
+            else:
+                counts[outcome] += 1
+        # one statement per type and DPI: at most BATCH_SIZE assets each
+        generated, refused = await _write_pending(
+            db, pending, error_summary=error_summary, error_details=error_details)
+        counts["generated"] += generated
+        counts["error"] += refused
         if no_template:
             logger.warning("initiative %s: no active %s template at %s DPI, "
                            "%d asset(s) left as they are",

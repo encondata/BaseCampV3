@@ -44,21 +44,22 @@ rather than silently reverting to the auto-match the operator overrode.
 Session discipline: everything the loop needs from `run` (initiative_id,
 label_types, regenerate_existing, dpi_key) is read ONCE into plain locals up
 front, and `run`'s ORM attributes are only ever written right before a
-commit (the batch boundary, or the terminal write). The one per-asset
-statement that can fail at the DB level — `_upsert_label` — runs inside
-its own SAVEPOINT (`db.begin_nested()`): on failure only that statement
-is rolled back (to the savepoint, not the whole transaction), so the
-rest of the batch's already-executed upserts survive to the next
-commit. An earlier version instead called `Session.rollback()` on the
-whole session and reloaded the long-lived objects it expired — that
-rolled back every OTHER upsert already queued in the same batch too
-while `generated` kept counting them, so the run reported labels that
-were never written. See test_runner_db_failure_on_one_asset_does_not_
-lose_other_writes_in_batch for the regression proof."""
+commit (the batch boundary, or the terminal write), after the batch's labels.
+
+Labels are rendered one by one (`_render_one`, no database) and written a
+batch at a time, always before the commit that counts them. The write is the
+only per-label work that can fail at the DB level. A batch is one statement
+inside a SAVEPOINT (`_upsert_labels`); when the database refuses it, only
+that statement is rolled back and the batch is written one label at a time,
+each in a SAVEPOINT of its own, so a bad label costs only itself
+(`_write_labels`). `generated` counts a label once it is written, never when
+it is rendered: an earlier version rolled back the whole session and lost
+labels it had already counted. See test_runner_db_failure_on_one_asset_does_
+not_lose_other_writes_in_batch for the regression proof."""
 
 import logging
 import uuid
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -88,22 +89,26 @@ ERROR_DETAILS_MAX = 50
 ERROR_MESSAGE_MAX = 500
 ERROR_MAX = 2000
 NIL_UUID = uuid.UUID("00000000-0000-0000-0000-000000000000")
-# The same sentinel rendered verbatim into SQL (see _upsert_label).
+# The same sentinel rendered verbatim into SQL (see _upsert_labels).
 NIL_UUID_SQL = literal_column(f"'{NIL_UUID}'::uuid")
 
 
 def _record_error(details: list[dict], *, item: str, label_type: str, kind: str,
-                  message: str) -> None:
-    if len(details) < ERROR_DETAILS_MAX:
-        details.append({"item": item, "label_type": label_type, "type": kind,
-                        "message": message[:ERROR_MESSAGE_MAX]})
+                  message: str, at: int | None = None) -> None:
+    """Add an error row, at the end or before the row at index `at`; only
+    the first ERROR_DETAILS_MAX are kept."""
+    details.insert(len(details) if at is None else at, {
+        "item": item, "label_type": label_type, "type": kind,
+        "message": message[:ERROR_MESSAGE_MAX]})
+    del details[ERROR_DETAILS_MAX:]
 
 
 def _tag_error(error_summary: dict[str, int], error_details: list[dict], *,
-               item: str, label_type: str, exc: Exception) -> None:
+               item: str, label_type: str, exc: Exception, at: int | None = None) -> None:
     cls = type(exc).__name__
     error_summary[cls] = error_summary.get(cls, 0) + 1
-    _record_error(error_details, item=item, label_type=label_type, kind=cls, message=str(exc))
+    _record_error(error_details, item=item, label_type=label_type, kind=cls, message=str(exc),
+                  at=at)
 
 
 def _connection_lost(exc: Exception) -> bool:
@@ -137,7 +142,8 @@ async def _load_existing_for_type(
     """One query per label type instead of one SELECT per row: every
     current `generated_labels` row for this (initiative, entity kind,
     type, DPI), or only its `entity_ids`, keyed by entity_id — everything
-    `_generate_one` needs to decide skip vs regenerate."""
+    `_render_one` needs to decide skip vs regenerate. Labels still waiting to
+    be written when this is read are of other types, so none is missing."""
     query = select(
         GeneratedLabel.entity_id, GeneratedLabel.template_id,
         GeneratedLabel.template_version, GeneratedLabel.stale, GeneratedLabel.values,
@@ -160,7 +166,7 @@ def _prints_at(template: LabelTemplate | None, dpi_key: str) -> bool:
 
 
 class _PrintSetup(NamedTuple):
-    """What `_generate_one` needs of a template besides the template."""
+    """What `_render_one` needs of a template besides the template."""
 
     printed: Callable[[dict[str, str]], dict[str, str]]     # staleness.printed_from
     size_meta: dict
@@ -175,54 +181,30 @@ async def _print_setup(db: AsyncSession, template: LabelTemplate) -> _PrintSetup
                        dpi_meta=dpi_row.meta if dpi_row else {})
 
 
-async def _upsert_label(db: AsyncSession, *, initiative_id: uuid.UUID,
-                        run_id: uuid.UUID | None,
-                        row, label_type: str, entity_type: str, template: LabelTemplate,
-                        code: str, values: dict) -> None:
-    fields = dict(
-        entity_type=entity_type, entity_id=row.entity_id, initiative_id=initiative_id,
-        label_type=label_type, template_id=template.id, template_version=template.version,
-        language_key=template.language_key, dpi_key=template.dpi_key,
-        size_key=template.size_key, code=code, values=values, run_id=run_id,
-        generated_at=datetime.now(UTC), stale=False)
-    stmt = pg_insert(GeneratedLabel).values(**fields)
-    settable = {k: v for k, v in fields.items()
-               if k not in ("entity_type", "entity_id", "initiative_id", "label_type",
-                            "dpi_key")}
-    stmt = stmt.on_conflict_do_update(
-        index_elements=[GeneratedLabel.entity_type, GeneratedLabel.entity_id,
-                        # Inline literal, NOT a bind parameter: Postgres infers the
-                        # ON CONFLICT target at plan time, and once asyncpg's prepared
-                        # statement flips to a generic plan (after 5 executions) a
-                        # parameter no longer folds to the index's constant — the
-                        # 6th label of every run then failed with "no unique or
-                        # exclusion constraint matching the ON CONFLICT specification".
-                        func.coalesce(GeneratedLabel.initiative_id, NIL_UUID_SQL),
-                        GeneratedLabel.label_type, GeneratedLabel.dpi_key],
-        set_=settable)
-    async with db.begin_nested():        # SAVEPOINT: a failure here rolls back
-        await db.execute(stmt)            # only this statement, not the batch
+class _PendingLabel(NamedTuple):
+    """A rendered label, waiting to be written with its batch."""
+
+    item: str
+    fields: dict            # its `generated_labels` columns
+    error_at: int           # where its error row goes, if the database refuses it
 
 
-async def _generate_one(
-    db: AsyncSession, *, initiative_id: uuid.UUID, run_id: uuid.UUID | None,
+def _render_one(
+    *, initiative_id: uuid.UUID, run_id: uuid.UUID | None,
     regenerate_existing: bool, row, item: str, label_type: str, entity_type: str,
     template: LabelTemplate, setup: _PrintSetup,
     move: MoveInputs, seen_unknown: set[str],
     error_summary: dict[str, int], error_details: list[dict],
     existing_by_entity: dict[uuid.UUID, _Existing],
-) -> str:
-    """Generate (or skip) one roster row's label for one type, for a run or
-    (`run_id` None) a refresh, labels/generate/refresh.py. Returns
-    'generated', 'skipped', or 'error' — errors are recorded onto
+) -> _PendingLabel | str:
+    """Render (or skip) one roster row's label for one type, for a run or
+    (`run_id` None) a refresh, labels/generate/refresh.py. Returns the label,
+    for `_write_pending`, or 'skipped' or 'error' — errors are recorded onto
     error_summary/error_details here so the caller stays a flat counter
     bump. A label is skipped only when its template, the template's version
     and the values it was printed from (`setup.printed`, see
-    staleness.printed_from) are all still the same. Only `_upsert_label`'s
-    statement can fail at the DB level (the skip check is a plain dict
-    lookup, not a query); it runs in its own SAVEPOINT so a failure there
-    can't cost the batch's other already-written rows. A lost connection is
-    raised: it has cost them already."""
+    staleness.printed_from) are all still the same. The skip check is a
+    plain dict lookup, not a query: nothing here touches the database."""
     existing = existing_by_entity.get(row.entity_id)
     try:
         values = row_values(template, row, move)
@@ -251,16 +233,76 @@ async def _generate_one(
             seen_unknown.add(uk)
             error_summary[uk] = 1
 
+    return _PendingLabel(item=item, error_at=len(error_details), fields=dict(
+        entity_type=entity_type, entity_id=row.entity_id, initiative_id=initiative_id,
+        label_type=label_type, template_id=template.id, template_version=template.version,
+        language_key=template.language_key, dpi_key=template.dpi_key,
+        size_key=template.size_key, code=code, values=values, run_id=run_id,
+        generated_at=datetime.now(UTC), stale=False))
+
+
+async def _upsert_labels(db: AsyncSession, labels: Sequence[_PendingLabel]) -> None:
+    """Write the labels in one statement, all or none of them."""
+    stmt = pg_insert(GeneratedLabel).values([label.fields for label in labels])
+    settable = {k: stmt.excluded[k] for k in labels[0].fields
+                if k not in ("entity_type", "entity_id", "initiative_id", "label_type",
+                             "dpi_key")}
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[GeneratedLabel.entity_type, GeneratedLabel.entity_id,
+                        # Inline literal, NOT a bind parameter: Postgres infers the
+                        # ON CONFLICT target at plan time, and once asyncpg's prepared
+                        # statement flips to a generic plan (after 5 executions) a
+                        # parameter no longer folds to the index's constant — the
+                        # 6th label of every run then failed with "no unique or
+                        # exclusion constraint matching the ON CONFLICT specification".
+                        func.coalesce(GeneratedLabel.initiative_id, NIL_UUID_SQL),
+                        GeneratedLabel.label_type, GeneratedLabel.dpi_key],
+        set_=settable)
+    async with db.begin_nested():        # SAVEPOINT: a failure here rolls back
+        await db.execute(stmt)            # only this statement, not the transaction
+
+
+async def _write_labels(
+    db: AsyncSession, pending: Sequence[_PendingLabel],
+) -> list[tuple[_PendingLabel, Exception]]:
+    """Write the waiting labels in one statement or, when the database
+    refuses it, one at a time. Returns the labels it refused, each with its
+    error. A lost connection is raised: it has cost the whole transaction."""
     try:
-        await _upsert_label(db, initiative_id=initiative_id, run_id=run_id, row=row,
-                            label_type=label_type, entity_type=entity_type, template=template,
-                            code=code, values=values)
+        await _upsert_labels(db, pending)
+        return []
     except Exception as exc:
         if _connection_lost(exc):
             raise
-        _tag_error(error_summary, error_details, item=item, label_type=label_type, exc=exc)
-        return "error"
-    return "generated"
+    refused = []
+    for label in pending:
+        try:
+            await _upsert_labels(db, [label])
+        except Exception as exc:
+            if _connection_lost(exc):
+                raise
+            refused.append((label, exc))
+    return refused
+
+
+async def _write_pending(
+    db: AsyncSession, pending: list[_PendingLabel], *,
+    error_summary: dict[str, int], error_details: list[dict],
+) -> tuple[int, int]:
+    """Write the waiting labels and empty the list; the caller commits.
+    Returns how many were generated and how many the database refused, which
+    are recorded as errors."""
+    if not pending:
+        return 0, 0
+    refused = await _write_labels(db, pending)
+    # Each error row goes where it would be had the label been written right
+    # after it was rendered. Last one first, so the earlier places still hold.
+    for label, exc in reversed(refused):
+        _tag_error(error_summary, error_details, item=label.item,
+                   label_type=label.fields["label_type"], exc=exc, at=label.error_at)
+    generated = len(pending) - len(refused)
+    pending.clear()
+    return generated, len(refused)
 
 
 async def _cancel_requested(db: AsyncSession, run_id: uuid.UUID) -> bool:
@@ -343,6 +385,15 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
         error_summary: dict[str, int] = {}
         error_details: list[dict] = []
         seen_unknown: set[str] = set()
+        pending: list[_PendingLabel] = []
+
+        async def write_pending() -> None:
+            """Called before every commit: `generated` counts written labels only."""
+            nonlocal generated, errors
+            written, refused = await _write_pending(
+                db, pending, error_summary=error_summary, error_details=error_details)
+            generated += written
+            errors += refused
 
         run.total = total
         run.processed = 0
@@ -386,15 +437,15 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                     _record_error(error_details, item=item, label_type=label_type,
                                  kind="no_template", message=f"No active template for {label_type}")
                 else:
-                    outcome = await _generate_one(
-                        db, initiative_id=initiative_id, run_id=run_id,
+                    outcome = _render_one(
+                        initiative_id=initiative_id, run_id=run_id,
                         regenerate_existing=regenerate_existing, row=row, item=item,
                         label_type=label_type, entity_type=entity_type, template=template,
                         setup=setup, move=move, seen_unknown=seen_unknown,
                         error_summary=error_summary, error_details=error_details,
                         existing_by_entity=existing_by_entity)
-                    if outcome == "generated":
-                        generated += 1
+                    if isinstance(outcome, _PendingLabel):
+                        pending.append(outcome)
                     elif outcome == "skipped":
                         skipped += 1
                     else:
@@ -403,6 +454,7 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
                 processed += 1
                 batch_count += 1
                 if batch_count >= BATCH_SIZE:
+                    await write_pending()
                     run.current_label_type = label_type
                     run.current_item = item
                     run.processed, run.generated = processed, generated
@@ -418,6 +470,7 @@ async def process_run(db: AsyncSession, run: LabelGenerationRun, *, sessionmaker
             if canceled:
                 break
 
+        await write_pending()
         status = "canceled" if canceled else "completed"
         run.status = status
         run.total, run.processed = total, processed

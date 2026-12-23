@@ -42,7 +42,12 @@ from serversherpa.labels.generate.refresh import (
 from serversherpa.labels.generate.runner import process_run
 from serversherpa.labels.generate.select import select_template
 from serversherpa.labels.generate.staleness import out_of_date_ids
-from tests.test_label_generate_runner import _queued_run, _seed_initiative, kill_connection
+from tests.test_label_generate_runner import (
+    _queued_run,
+    _seed_initiative,
+    kill_connection,
+    label_inserts,
+)
 
 
 async def _switch(db, on=True):
@@ -443,20 +448,34 @@ async def test_waits_for_a_running_run(db):
     assert await _codes(asset) == {("top", "203"): "9000|NAP11 R99"}
 
 
+async def test_refresh_writes_in_one_statement(db, caplog):
+    initiative, person, assets, _ = await _move(db, n_assets=25)
+    await _generate(db, initiative, person)
+    for asset in assets:
+        await _relocate(initiative, asset, destination_rack="NAP11 R99")
+    with label_inserts() as inserts, caplog.at_level(logging.INFO, logger=LOGGER):
+        assert await refresh_once(get_sessionmaker()) is True
+    assert len(inserts) == 1
+    assert "25 asset(s): 25 generated, 0 skipped, 0 errors" in caplog.text
+    assert {label.code for label in (await _labels()).values()} == {
+        f"{asset.legacy_id}|NAP11 R99" for asset in assets}
+    assert await _queued(db) == 0
+
+
 async def test_row_added_during_a_refresh_is_kept(db, monkeypatch):
     """A second edit while the worker is on the first: it does not wait for
     the worker, and its own row is there for the next pass."""
     initiative, person, (asset,), _ = await _move(db, n_assets=1)
     await _generate(db, initiative, person)
     await _relocate(initiative, asset, destination_rack="NAP11 R99")
-    real = refresh_module._generate_one
+    real = refresh_module._write_pending
 
-    async def edit_then_generate(*args, **kwargs):
+    async def edit_then_write(*args, **kwargs):
         await asyncio.wait_for(
             _relocate(initiative, asset, destination_rack="NAP11 R55"), timeout=10)
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(refresh_module, "_generate_one", edit_then_generate)
+    monkeypatch.setattr(refresh_module, "_write_pending", edit_then_write)
     assert await refresh_once(get_sessionmaker()) is True
     monkeypatch.undo()
     assert await _codes(asset) == {("top", "203"): "9000|NAP11 R99"}  # what was read first
@@ -489,15 +508,15 @@ async def test_two_workers_never_leave_the_older_location(db, monkeypatch):
     initiative, person, (asset,), _ = await _move(db, n_assets=1)
     await _generate(db, initiative, person)
     await _relocate(initiative, asset, destination_rack="NAP11 OLD")
-    real, worker_b = refresh_module._generate_one, []
+    real, worker_b = refresh_module._write_pending, []
 
     async def edit_and_worker_b_first(*args, **kwargs):
-        monkeypatch.setattr(refresh_module, "_generate_one", real)       # worker A only
+        monkeypatch.setattr(refresh_module, "_write_pending", real)      # worker A only
         await _relocate(initiative, asset, destination_rack="NAP11 NEW")
         worker_b.append(await refresh_once(get_sessionmaker()))
         return await real(*args, **kwargs)
 
-    monkeypatch.setattr(refresh_module, "_generate_one", edit_and_worker_b_first)
+    monkeypatch.setattr(refresh_module, "_write_pending", edit_and_worker_b_first)
     assert await refresh_once(get_sessionmaker()) is True                # worker A
     while await refresh_once(get_sessionmaker()):
         pass
@@ -520,23 +539,23 @@ async def test_a_run_waits_for_the_refresh_in_progress(db, monkeypatch, caplog):
     run.status = "queued"
     db.add(run)
     await db.commit()
-    real, tasks, order = refresh_module._generate_one, [], []
+    real, tasks, order = refresh_module._write_pending, [], []
 
-    async def a_lock_is_waited_for() -> bool:
+    async def the_labels_lock_is_waited_for() -> bool:       # not a label row's
         async with get_sessionmaker()() as session:
             return bool(await session.scalar(text(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                "AND wait_event_type = 'Lock'")))
+                "AND wait_event_type = 'Lock' AND wait_event = 'advisory'")))
 
-    async def claim_the_run_halfway(*args, **kwargs):
-        order.append(kwargs["label_type"])
-        if len(order) == 3:                    # both fronts are written, no top yet
+    async def claim_the_run_halfway(session, pending, **kwargs):
+        order.extend(label.fields["label_type"] for label in pending)
+        if order[-1] == "top":                 # both fronts are written, no top yet
             tasks.append(asyncio.create_task(worker.run_once(get_sessionmaker())))
-            while not (tasks[0].done() or await a_lock_is_waited_for()):
+            while not (tasks[0].done() or await the_labels_lock_is_waited_for()):
                 await asyncio.sleep(0.02)
-        return await real(*args, **kwargs)
+        return await real(session, pending, **kwargs)
 
-    monkeypatch.setattr(refresh_module, "_generate_one", claim_the_run_halfway)
+    monkeypatch.setattr(refresh_module, "_write_pending", claim_the_run_halfway)
     with caplog.at_level(logging.INFO, logger=LOGGER):
         assert await asyncio.wait_for(refresh_once(get_sessionmaker()), timeout=30) is True
     assert await asyncio.wait_for(tasks[0], timeout=30) is True
@@ -657,7 +676,7 @@ async def test_the_rows_stay_when_the_database_is_down(db, one_of_two_fails, mon
 @pytest.mark.parametrize(("module", "step"), [
     (refresh_module, "_take"),               # before the rows are ours
     (refresh_module, "load_roster"),
-    (runner_module, "_upsert_label"),        # where one asset's own error is only counted
+    (runner_module, "_upsert_labels"),       # where one asset's own error is only counted
     (refresh_module, "_finish"),
 ])
 async def test_a_lost_connection_keeps_the_rows(db, monkeypatch, module, step):
