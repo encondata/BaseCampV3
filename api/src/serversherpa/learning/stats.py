@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from statistics import median
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -422,11 +422,12 @@ async def dashboard(db: AsyncSession, days: int, *, now: datetime | None = None)
 # ── a person's history ───────────────────────────────────────────────
 
 
-async def history(db: AsyncSession, person: Person, *, initiative_names: bool = True) -> dict:
+async def history(db: AsyncSession, person: Person, *,
+                  named: ColumnElement[bool] | None = None) -> dict:
     """Every sign-off (never the signature image), quiz attempt and
-    override of one person, newest first, and what is still open.
-    `initiative_names=False` leaves the initiative ids but not their names
-    (for readers who can't see initiatives)."""
+    override of one person, newest first, and what is still open. `named`
+    is the initiatives whose names the reader may see (None: all of them);
+    the others keep their id but have no name."""
     signoffs = [{
         "id": s.id, "document_id": s.document_id, "document": title, "version": number,
         "language": s.language, "signed_at": s.signed_at, "read_seconds": s.read_seconds,
@@ -477,8 +478,10 @@ async def history(db: AsyncSession, person: Person, *, initiative_names: bool = 
            "open_assignments": open_assignments}
     wanted = {r["initiative_id"] for key in ("signoffs", "quiz_attempts", "overrides",
                                              "open_assignments") for r in out[key]} - {None}
-    names = dict((await db.execute(select(Initiative.id, Initiative.name).where(
-        Initiative.id.in_(wanted)))).all()) if wanted and initiative_names else {}
+    names_q = select(Initiative.id, Initiative.name).where(Initiative.id.in_(wanted))
+    if named is not None:
+        names_q = names_q.where(named)
+    names = dict((await db.execute(names_q)).all()) if wanted else {}
     for key in ("signoffs", "quiz_attempts", "overrides", "open_assignments"):
         for row in out[key]:
             row["initiative"] = names.get(row["initiative_id"])

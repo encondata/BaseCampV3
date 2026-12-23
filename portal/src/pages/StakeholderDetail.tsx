@@ -187,14 +187,17 @@ export default function StakeholderDetail({ kind }: { kind: 'client' | 'partner'
   const { can, preferences, scope } = useAuth();
   const listGridScale = listScale(preferences?.list_size);
   const resource = kind === 'client' ? 'clients' : 'partners';
-  const canChange = can(resource, 'change');
-  // Parent/child links are staff-managed (the API 403s a partner-scoped
-  // actor), so the Add child / Remove controls need global scope too.
-  const canEditHierarchy = canChange && scope?.global === true;
   const listLabel = kind === 'client' ? 'Clients' : 'Partners';
   const backTo = kind === 'client' ? '/stakeholders/clients' : '/stakeholders/partners';
 
   const [org, setOrg] = useState<OrgItem | null>(null);
+  // The permission alone means "at some organization"; can_change is this one.
+  // Only an explicit false says no: during a deploy the API answering may not
+  // send it yet, and it enforces the rule either way. No controls while loading.
+  const canChange = can(resource, 'change') && org !== null && org.can_change !== false;
+  // Parent/child links are staff-managed (the API 403s a partner-scoped
+  // actor), so the Add child / Remove controls need global scope too.
+  const canEditHierarchy = canChange && scope?.global === true;
   const [notFound, setNotFound] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [partnerTypes, setPartnerTypes] = useState<StatusValue[]>([]);

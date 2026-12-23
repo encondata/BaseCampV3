@@ -201,10 +201,10 @@ The docstrings that exist are usually detailed and accurate. These are wrong, mo
 
 ## 7. Found while fixing
 
-None of these is fixed. The slow kiosk clock is a side effect of the fix for finding 3. The others were there before.
+None of these is fixed, except the one marked **Fixed**. The slow kiosk clock is a side effect of the fix for finding 3. The others were there before.
 
 - `api/routes/kiosk.py`: a resent RFID enroll, pack or truck action is applied again, even if someone changed the same thing in between (SS-626).
-- `access/resolver.py`: a person with roles at two organizations has the higher role at both (SS-675, needs a decision).
+- **Fixed** on branch `org-roles`. `access/resolver.py`: a person with roles at two organizations has the higher role at both (SS-675). Decided 2026-12-23: each role counts only at its own organization.
 - `status_rules/recency.py`: a kiosk whose clock is slow dates its scans too early, so they can be skipped as older than another kiosk's. Kiosks don't send their clock, so the API can't tell.
 - `assets/bulk_update.py`: a bulk update can deadlock with a scan of one of its servers when a rule can write to the crate. One of the two is rolled back whole. The lock order fix (7c47a3285) makes this possible in one more case, because a scan now locks the crate even when the rule that writes it turns out not to apply (`status_rules/engine.py:252`).
 - `api/routes/assets.py:451`, and the result of a failed bulk update: show the raw database error text.

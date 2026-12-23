@@ -104,9 +104,9 @@ async def test_client_actor_gets_nothing(db, client):
     access = await resolve_access(db, pid)
     assert await asset_placements(db, [a.id], access, pid) == {}
     # even if the matrix said yes, containers carry no client scope column
-    forced = AccessInfo(client_ids={org.id}, anchors={"client"},
-                        perms={"containers": {"view": True},
-                               "trucks": {"view": True}})
+    perms = {"containers": {"view": True}, "trucks": {"view": True}}
+    forced = AccessInfo(client_ids={org.id}, anchors={"client"}, perms=perms,
+                        client_perms={org.id: perms})
     assert await asset_placements(db, [a.id], forced, pid) == {}
 
 

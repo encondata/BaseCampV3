@@ -12,6 +12,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from serversherpa.db.models import (
+    Client,
     InitiativePerson,
     Partner,
     Person,
@@ -401,6 +402,29 @@ async def test_history_scoped(client, db, seeded_user):
     # managers get a 404 for a person who doesn't exist
     assert (await client.get(f"/learning/people/{uuid.uuid4()}/history",
                              headers=hdrs)).status_code == 404
+
+
+async def test_history_names_only_the_initiatives_the_reader_may_open(client, db, seeded_user):
+    """A vendor's admin who is also one client's contact reads their worker's
+    history: that client's initiative is named, another client's isn't
+    (SS-675: the client role counts at its own client only)."""
+    partner, acme, bravo = Partner(name="Mine"), Client(name="Acme"), Client(name="Bravo")
+    db.add_all([partner, acme, bravo])
+    await db.commit()
+    worker = await _worker_of(db, partner)
+    doc = await _doc(db, "Dress code")
+    moves = [await _initiative(db, name) for name in ("Acme move", "Bravo move", "Ours")]
+    moves[0].client_id, moves[1].client_id = acme.id, bravo.id
+    for days_ago, move in enumerate(moves, start=1):
+        await _sign(db, worker, doc, initiative=move, days_ago=days_ago)
+    contact = await _person(db, "Vic", "Vendor", "vic@test.example.com")
+    db.add_all([PersonRole(person_id=contact.id, role="vendor_admin", partner_id=partner.id),
+                PersonRole(person_id=contact.id, role="client_viewer", client_id=acme.id)])
+    await db.commit()
+    hdrs = await make_login(db, client, contact, "vic@test.example.com")
+    body = (await client.get(f"/learning/people/{worker.id}/history", headers=hdrs)).json()
+    assert [(r["initiative_id"], r["initiative"]) for r in body["signoffs"]] == [
+        (str(moves[0].id), "Acme move"), (str(moves[1].id), None), (str(moves[2].id), None)]
 
 
 # ── certificate ──────────────────────────────────────────────────────

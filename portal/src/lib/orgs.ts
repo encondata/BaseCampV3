@@ -32,6 +32,9 @@ export interface OrgItem {
   logo_url: string | null;
   archived_at: string | null;
   created_at: string;
+  /** whether this login may change THIS organization. `can()` from useAuth
+   *  only says "at some organization"; for staff the two are the same. */
+  can_change: boolean;
   /** partners only (PartnerItem): the parent partner, null when unset OR not
    *  visible to the viewer; the parent's name; children visible to the viewer. */
   parent_id?: string | null;

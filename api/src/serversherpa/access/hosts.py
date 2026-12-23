@@ -1,7 +1,9 @@
 """The record types that host notes and Notes & files attachments, and the
 one read rule both routers share: host resource `view` + the host row
-inside the actor's scope (404 outside it). Per-item visibility (Everyone /
-Internal / Admin) is layered on top by each router.
+inside the actor's scope (404 outside it). The scope goes by the role held
+at the host row's own client or partner (access/scope.py), so a role at
+another organization never opens its notes or files. Per-item visibility
+(Everyone / Internal / Admin) is layered on top by each router.
 
 Client groups (spec answer 3): a login restricted at the host's client (a
 viewer with group chips, or an individual) sees no notes and no files on

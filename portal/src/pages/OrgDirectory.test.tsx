@@ -17,12 +17,12 @@ import type { UiPreferences } from '../lib/api';
 import type { OrgItem } from '../lib/orgs';
 import { LIST_FIT } from '../lib/listTools';
 
-const auth = vi.hoisted(() => ({ global: true }));
+const auth = vi.hoisted(() => ({ global: true, godMode: false }));
 
 vi.mock('../auth/AuthContext', () => ({
   useAuth: () => ({
     can: () => true,
-    godMode: false,
+    godMode: auth.godMode,
     scope: { global: auth.global, client_ids: auth.global ? [] : ['c1'], partner_ids: [] },
     preferences: {
       accent: 'blue', theme: 'dark', density: 'comfortable', list_size: 'default',
@@ -38,6 +38,7 @@ const api = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   listPartnerTypes: vi.fn(),
   addContactLink: vi.fn(),
+  listPendingDeletes: vi.fn(() => Promise.resolve([])),
 }));
 
 vi.mock('../lib/api', async (importActual) => ({
@@ -54,6 +55,7 @@ const ORG: OrgItem = {
   postal_code: null, country: 'US', notes: null,
   account_manager: null, contact_count: 0, logo_url: null, archived_at: null,
   created_at: '2026-01-01T00:00:00Z',
+  can_change: true,
 };
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -61,6 +63,7 @@ const jsonResponse = (body: unknown, status = 200) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  auth.godMode = false;
   api.listPartnerTypes.mockResolvedValue([]);
   api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path === '/clients' && !init?.method) return jsonResponse([ORG]);
@@ -545,4 +548,96 @@ it('add contact: a worker refused with client_worker_conflict shows the plain me
   await waitFor(() => expect(api.addContactLink).toHaveBeenCalledWith('client', 'c1', 'p9', 'viewer'));
   expect(await screen.findByText(
     "This person is a worker. A worker can't also be a client contact.")).not.toBeNull();
+});
+
+/* ── this login's say over each organization (can_change) ───────────── */
+
+const VIEW_ONLY: OrgItem = { ...ORG, id: 'c1', name: 'Acme', can_change: false };
+const OWNED: OrgItem = { ...ORG, id: 'c2', name: 'Beta', can_change: true };
+
+function renderTwoClients() {
+  api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/clients' && !init?.method) return jsonResponse([VIEW_ONLY, OWNED]);
+    if (/^\/clients\/c\d\/contacts$/.test(path)) {
+      return jsonResponse([{
+        person_id: 'p1', display_name: 'Grace Hopper', email: null, phone: null,
+        job_title: null, avatar_url: null, has_account: true,
+        granted_at: '2026-01-01T00:00:00Z', tier: 'viewer', org_title: null,
+        functions: [], group_ids: [], restricted: false,
+      }]);
+    }
+    return jsonResponse([]);
+  });
+  render(
+    <MemoryRouter>
+      <OrgDirectory cfg={{
+        kind: 'client', apiBase: '/clients', title: 'Clients', blurb: '',
+        addLabel: 'Add client', hasType: false,
+      }} />
+    </MemoryRouter>,
+  );
+}
+
+async function expandRow(name: string) {
+  const row = (await screen.findByText(name)).closest('.dir-row') as HTMLElement;
+  fireEvent.click(row.querySelector('.row-main') as HTMLElement);
+  await within(row).findByText('Grace Hopper');
+  return within(row);
+}
+
+it('a row this login can only view has no Edit, contact Add or Remove, or logo upload', async () => {
+  auth.global = false;
+  renderTwoClients();
+
+  const viewOnly = await expandRow('Acme');
+  expect(viewOnly.queryByRole('button', { name: 'Edit client' })).toBeNull();
+  expect(viewOnly.queryByRole('button', { name: '+ Add contact' })).toBeNull();
+  expect(viewOnly.queryByTitle('Remove contact')).toBeNull();
+  expect((viewOnly.getByRole('button', { name: 'Add photo' }) as HTMLButtonElement).disabled).toBe(true);
+  // Archive is its own permission (delete)
+  expect(viewOnly.getByRole('button', { name: 'Archive' })).toBeTruthy();
+
+  const owned = await expandRow('Beta');
+  expect(owned.getByRole('button', { name: 'Edit client' })).toBeTruthy();
+  expect(owned.getByRole('button', { name: '+ Add contact' })).toBeTruthy();
+  expect(owned.getByTitle('Remove contact')).toBeTruthy();
+  expect((owned.getByRole('button', { name: 'Add photo' }) as HTMLButtonElement).disabled).toBe(false);
+
+  // page-level controls follow the permission, not one row
+  expect(screen.getByRole('button', { name: '+ Add client' })).toBeTruthy();
+});
+
+it('inline edit mode leaves a view-only row read-only', async () => {
+  auth.godMode = true;
+  renderTwoClients();
+  await screen.findByText('Acme');
+  fireEvent.click(screen.getByRole('button', { name: /Edit table/ }));
+
+  const rows = [...document.querySelectorAll('.dir-row .row-main')] as HTMLElement[];
+  expect(rows).toHaveLength(2);
+  expect(rows[0].querySelectorAll('input, select')).toHaveLength(0);
+  expect(rows[1].querySelectorAll('input, select').length).toBeGreaterThan(0);
+});
+
+it('a row from an API that does not send can_change keeps its controls', async () => {
+  auth.global = true;
+  const base = api.apiFetch.getMockImplementation()!;
+  const older: Partial<OrgItem> = { ...ORG };
+  delete older.can_change;
+  api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) =>
+    path === '/clients' && !init?.method ? jsonResponse([older]) : base(path, init));
+  render(
+    <MemoryRouter>
+      <OrgDirectory cfg={{
+        kind: 'client', apiBase: '/clients', title: 'Clients', blurb: '',
+        addLabel: 'Add client', hasType: false,
+      }} />
+    </MemoryRouter>,
+  );
+  const row = (await screen.findByText('Acme')).closest('.dir-row') as HTMLElement;
+  fireEvent.click(row.querySelector('.row-main') as HTMLElement);
+  expect(await within(row).findByRole('button', { name: '+ Add contact' })).toBeTruthy();
+  expect(within(row).getByRole('button', { name: 'Edit client' })).toBeTruthy();
+  expect((within(row).getByRole('button', { name: 'Add photo' }) as HTMLButtonElement).disabled)
+    .toBe(false);
 });

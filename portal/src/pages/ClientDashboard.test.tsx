@@ -61,6 +61,7 @@ const org = (over: Partial<OrgItem> = {}): OrgItem => ({
   account_manager: { id: 'm1', display_name: 'Jim Manager' },
   contact_count: 0, logo_url: null, archived_at: null,
   created_at: '2026-01-01T00:00:00Z',
+  can_change: true,
   ...over,
 });
 

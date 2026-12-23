@@ -23,6 +23,7 @@ from serversherpa.db.models import (
     Attachment,
     AuditLog,
     AuthSession,
+    Partner,
     Person,
     PersonRole,
     UserAccount,
@@ -52,6 +53,17 @@ async def _person(db, first, last, *, roles=("worker",), email=None,
 
 async def _actor(db, role="admin") -> AuthContext:
     person = await _person(db, "Ada", role.title(), roles=(role,))
+    access = await resolve_access(db, person.id)
+    return AuthContext(person=person, account=None, roles=access.role_names,
+                       session=None, access=access)
+
+
+async def _vendor(db, *grants) -> AuthContext:
+    """A worker who is also a vendor contact with `grants` [(role, partner)]."""
+    person = await _person(db, "Ven", "Dor")
+    for role, partner in grants:
+        db.add(PersonRole(person_id=person.id, role=role, partner_id=partner.id))
+    await db.commit()
     access = await resolve_access(db, person.id)
     return AuthContext(person=person, account=None, roles=access.role_names,
                        session=None, access=access)
@@ -135,6 +147,58 @@ async def test_apply_person_update_refuses_untouchable_account(db):
     no_login = await _person(db, "Nol", "Ogin", roles=("worker", "admin"))
     assert await apply_person_update(db, actor, no_login, {"job_title": "Rigger"})
     assert await apply_person_update(db, actor, actor.person, {"job_title": "Lead"})
+
+
+async def test_only_a_role_at_the_workers_partner_gives_a_rank_over_them(db):
+    """Neither the actor's own worker role nor a role at another partner
+    reaches a worker, even one who holds no role at all (SS-675)."""
+    ours, other = Partner(name="Ours"), Partner(name="Other")
+    db.add_all([ours, other])
+    await db.flush()
+    actor = await _vendor(db, ("vendor_viewer", ours))
+
+    for name, partner, reached in (("ours", ours, True), ("other", other, False),
+                                   ("nobodys", None, False)):
+        worker = await _person(db, name, "Worker", roles=(), account=True,
+                               email=f"{name}@test.example.com")
+        db.add(WorkerProfile(person_id=worker.id,
+                             partner_id=None if partner is None else partner.id))
+        await db.commit()
+        for edit, target, data in ((apply_person_update, worker, {"job_title": "Lead"}),
+                                   (apply_profile_update, worker.id, {"status": "standby"})):
+            if reached:
+                await edit(db, actor, target, data)
+                continue
+            with pytest.raises(HTTPException) as exc:
+                await edit(db, actor, target, data)
+            assert (exc.value.status_code, exc.value.detail) == (
+                403, {"code": "rank_too_low"}), name
+
+
+async def test_a_first_profile_edit_names_a_partner_only_for_staff(db):
+    """No profile row yet counts as no partner: a vendor contact can't put
+    the worker under one of theirs, and nothing is created."""
+    ours = Partner(name="Ours")
+    db.add(ours)
+    await db.flush()
+    actor = await _vendor(db, ("vendor_owner", ours))
+    worker = await _person(db, "Wan", "Worker")
+
+    with pytest.raises(HTTPException) as exc:
+        await apply_profile_update(db, actor, worker.id,
+                                   {"partner_id": ours.id, "trade": "racking"})
+    assert (exc.value.status_code, exc.value.detail) == (
+        403, {"code": "staff_only_field", "field": "partner_id"})
+    assert await db.get(WorkerProfile, worker.id) is None
+
+    # null is what's stored, so it is dropped and the rest saves
+    changes = await apply_profile_update(db, actor, worker.id,
+                                         {"partner_id": None, "trade": "racking"})
+    assert "partner_id" not in changes and "trade" in changes
+
+    staff = await _actor(db)
+    await apply_profile_update(db, staff, worker.id, {"partner_id": ours.id})
+    assert (await db.get(WorkerProfile, worker.id)).partner_id == ours.id
 
 
 async def test_apply_profile_update_blacklist_needs_note(db):

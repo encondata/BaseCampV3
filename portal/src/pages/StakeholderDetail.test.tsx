@@ -54,6 +54,7 @@ const partnerOrg = (over: Partial<OrgItem> = {}): OrgItem => ({
   postal_code: null, country: 'US', notes: null,
   account_manager: null, contact_count: 0, logo_url: null, archived_at: null,
   created_at: '2026-01-01T00:00:00Z',
+  can_change: true,
   ...over,
 });
 
@@ -72,6 +73,13 @@ vi.mock('../lib/api', async (importActual) => ({
   ...api,
 }));
 
+// Only its canWrite wiring matters here (the real panel is tested on its own).
+vi.mock('../components/NotesFilesPanel', () => ({
+  default: ({ canWrite }: { canWrite: boolean }) => (
+    <div data-testid="notes-panel" data-can-write={String(canWrite)} />
+  ),
+}));
+
 const { default: StakeholderDetail } = await import('./StakeholderDetail');
 
 const org = (over: Partial<OrgItem> = {}): OrgItem => ({
@@ -82,6 +90,7 @@ const org = (over: Partial<OrgItem> = {}): OrgItem => ({
   postal_code: null, country: 'US', notes: null,
   account_manager: null, contact_count: 0, logo_url: null, archived_at: null,
   created_at: '2026-01-01T00:00:00Z',
+  can_change: true,
   ...over,
 });
 
@@ -518,4 +527,72 @@ it('a non-global user on a client page gets no Groups section', async () => {
   await screen.findByText('Acme');
   expect(screen.queryByRole('tab', { name: 'All' })).toBeNull();
   expect(api.listClientGroups).not.toHaveBeenCalled();
+});
+
+/* ── this login's say over THIS organization (can_change) ───────────── */
+
+const logoButton = () => screen.getByRole('button', { name: 'Add photo' }) as HTMLButtonElement;
+
+it('an organization this login can only view: no logo upload, read-only notes, no staff controls', async () => {
+  api.getOrg.mockResolvedValue(org({ can_change: false }));
+  api.listInitiatives.mockResolvedValue([]);
+  api.listOrgContacts.mockResolvedValue([]);
+  api.listPartnerTypes.mockResolvedValue([]);
+
+  renderPage();
+
+  const notes = await screen.findByTestId('notes-panel');
+  expect(notes.getAttribute('data-can-write')).toBe('false');
+  expect(logoButton().disabled).toBe(true);
+  expect(screen.queryByText('Groups')).toBeNull();
+});
+
+it('an organization this login can change keeps the logo upload and writable notes', async () => {
+  api.getOrg.mockResolvedValue(org({ can_change: true }));
+  api.listInitiatives.mockResolvedValue([]);
+  api.listOrgContacts.mockResolvedValue([]);
+  api.listPartnerTypes.mockResolvedValue([]);
+
+  renderPage();
+
+  const notes = await screen.findByTestId('notes-panel');
+  expect(notes.getAttribute('data-can-write')).toBe('true');
+  expect(logoButton().disabled).toBe(false);
+});
+
+it('a partner this login can only view offers no Add child', async () => {
+  mockPartnerPage(partnerOrg({ can_change: false }), [child({ id: 'k1', name: 'Kid Co' })]);
+
+  renderPartnerPage();
+
+  expect(await screen.findByText('Kid Co')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Add child' })).toBeNull();
+});
+
+it('an organization from an API that does not send can_change keeps its controls', async () => {
+  const older: Partial<OrgItem> = org();
+  delete older.can_change;
+  api.getOrg.mockResolvedValue(older);
+  api.listInitiatives.mockResolvedValue([]);
+  api.listOrgContacts.mockResolvedValue([]);
+  api.listPartnerTypes.mockResolvedValue([]);
+
+  renderPage();
+
+  const notes = await screen.findByTestId('notes-panel');
+  expect(notes.getAttribute('data-can-write')).toBe('true');
+  expect(logoButton().disabled).toBe(false);
+});
+
+it('shows no organization controls while the organization is loading', () => {
+  api.getOrg.mockReturnValue(new Promise(() => {}));
+  api.listInitiatives.mockResolvedValue([]);
+  api.listOrgContacts.mockResolvedValue([]);
+  api.listPartnerTypes.mockResolvedValue([]);
+
+  renderPage();
+
+  expect(screen.getByText('Loading…')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Add photo' })).toBeNull();
+  expect(screen.queryByTestId('notes-panel')).toBeNull();
 });

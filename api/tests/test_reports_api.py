@@ -541,7 +541,8 @@ async def test_scan_history_preview_scope_blocks_other_clients_initiative(db, se
 
     access = AccessInfo(perms={"reports": {"view": True}}, max_rank=0,
                         role_names=["client_viewer"], anchors={"client"},
-                        client_ids={client_a.id}, partner_ids=set(), is_global=False)
+                        client_ids={client_a.id}, partner_ids=set(), is_global=False,
+                        client_perms={client_a.id: {"initiatives": {"view": True}}})
     actor = AuthContext(person=viewer, account=None, roles=["client_viewer"],
                         session=None, access=access)
 

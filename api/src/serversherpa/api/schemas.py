@@ -908,6 +908,8 @@ class OrgItem(BaseModel):
     logo_url: str | None
     archived_at: datetime | None
     created_at: datetime
+    # the caller may edit this one and its contacts, by their role at it
+    can_change: bool
 
 
 class PartnerItem(OrgItem):
