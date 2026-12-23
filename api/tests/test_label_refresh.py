@@ -52,7 +52,8 @@ from tests.test_label_generate_runner import (
 
 async def _switch(db, on=True):
     """conftest's clean_db resets system_config before every test."""
-    db.add(SystemConfig(section="labels", data={"auto_generate_on_location_update": on}))
+    await db.merge(SystemConfig(
+        section="labels", data={"auto_generate_on_location_update": on}))
     await db.commit()
 
 
@@ -599,6 +600,70 @@ async def test_takes_one_batch_oldest_first(db, monkeypatch):
     assert (await db.scalars(select(LabelRefresh.asset_id))).all() == [assets[0].id]
     assert await refresh_once(get_sessionmaker()) is True
     assert await _queued(db) == 0
+
+
+async def test_switching_it_off_drops_what_is_waiting(db, caplog):
+    """The queue can be long when it happens: a large import, or a worker
+    that was paused. Off means no label is made any more."""
+    initiative, person, (labeled, unlabeled), _ = await _move(db, n_assets=2)
+    await _generate(db, initiative, person)
+    await db.execute(delete(GeneratedLabel).where(GeneratedLabel.entity_id == unlabeled.id))
+    await db.commit()
+    before = await _labels()
+    for asset in (labeled, unlabeled):
+        await _relocate(initiative, asset, destination_rack="NAP11 R99")
+    await _switch(db, on=False)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        assert await refresh_once(get_sessionmaker()) is True
+    (label,) = (await _labels()).values()
+    assert (label.code, label.generated_at) == (
+        "9000|NAP11 R0", before[(labeled.id, "top", "203")].generated_at)
+    assert await _queued(db) == 0
+    (line,) = [r for r in caplog.records if r.name == LOGGER]
+    assert line.levelno == logging.INFO and "2 queued" in line.getMessage()
+    assert await refresh_once(get_sessionmaker()) is False
+
+
+async def test_switching_it_off_halfway_drops_every_batch_left(db, monkeypatch):
+    monkeypatch.setattr(refresh_module, "BATCH_SIZE", 2)
+    initiative, person, assets, _ = await _move(db, n_assets=7)
+    await _generate(db, initiative, person)
+    for asset in assets:
+        await _relocate(initiative, asset, destination_rack="NAP11 R99")
+    assert await refresh_once(get_sessionmaker()) is True
+    await _switch(db, on=False)
+
+    left = [await _queued(db)]
+    while await refresh_once(get_sessionmaker()):
+        left.append(await _queued(db))
+    assert left == [5, 3, 1, 0]
+    assert [(await _codes(asset))[("top", "203")] for asset in assets] == [
+        "9000|NAP11 R99", "9001|NAP11 R99", *(f"900{i}|NAP11 R{i}" for i in range(2, 7))]
+
+
+async def test_switched_off_drops_only_the_rows_it_took(db):
+    """Those of an initiative with a run going wait for the run, as always."""
+    busy, person, (busy_asset,), _ = await _move(db, n_assets=1)
+    idle, _, (idle_asset,), _ = await _move(
+        db, n_assets=1, top_template=False, model_name="other", legacy_base=9500)
+    await _template(db, "top", dpi_key="300")                    # a first label could be made
+    run = _queued_run(busy.id, person.id)                        # status 'running'
+    db.add(run)
+    await db.commit()
+    await _relocate(busy, busy_asset, destination_rack="NAP11 R99")
+    await _relocate(idle, idle_asset, destination_rack="NAP11 R99")
+    await _switch(db, on=False)
+
+    assert await refresh_once(get_sessionmaker()) is True
+    assert (await db.scalars(select(LabelRefresh.asset_id))).all() == [busy_asset.id]
+    assert await refresh_once(get_sessionmaker()) is False
+
+    run.status = "completed"
+    await db.commit()
+    assert await refresh_once(get_sessionmaker()) is True
+    assert await _queued(db) == 0
+    assert await _labels() == {}
 
 
 @pytest.mark.parametrize("failure", ["render", "database"])

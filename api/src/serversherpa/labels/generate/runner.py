@@ -274,6 +274,9 @@ async def _write_labels(
     except Exception as exc:
         if _connection_lost(exc):
             raise
+        # only the type: the error's text has the SQL and the labels' values
+        logger.warning("the database refused a batch of %d label(s) (%s), "
+                       "writing them one at a time", len(pending), type(exc).__name__)
     refused = []
     for label in pending:
         try:

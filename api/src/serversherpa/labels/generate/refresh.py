@@ -4,7 +4,8 @@ With System settings › Labels › Auto generate labels on location update on,
 the edit that moves an asset adds it to `label_refresh_queue` in its own
 transaction (`queue_location_refresh`), and the label worker empties that
 queue between runs (`refresh_once`). The edit never waits for a label and
-never fails because of one.
+never fails because of one. Turning the setting off also stops what is still
+waiting: the worker drops those rows instead of making their labels.
 
 What a queued asset gets: every label type and DPI its initiative already
 has asset labels for, from the template its own label was made from, so one
@@ -92,21 +93,30 @@ async def queue_location_refresh(
     this initiative, if the setting is on. Returns the rows added. They are
     part of the caller's transaction; this never commits."""
     ids = dict.fromkeys(asset_ids)                        # de-dupe, keep order
-    if not ids or not (await read_section(db, "labels"))["auto_generate_on_location_update"]:
+    if not ids or not await _switched_on(db):
         return 0
     await db.execute(insert(LabelRefresh), [
         {"initiative_id": initiative_id, "asset_id": asset_id} for asset_id in ids])
     return len(ids)
 
 
+async def _switched_on(db: AsyncSession) -> bool:
+    return (await read_section(db, "labels"))["auto_generate_on_location_update"]
+
+
 # ── the worker's side ────────────────────────────────────────────────
 
 async def refresh_once(sessionmaker) -> bool:
-    """Refresh the labels of one batch of queued assets. False when nothing
-    could be done: the queue is empty, or all of it waits for a run or is
-    with another worker."""
+    """Refresh the labels of one batch of queued assets or, when the setting
+    is off by now, drop that batch. False when nothing could be done: the
+    queue is empty, or all of it waits for a run or is with another worker."""
     async with sessionmaker() as db:
         batch = await _take(db)
+        if batch and not await _switched_on(db):
+            await _finish(db, [row.id for row in batch])
+            logger.info("auto generate labels on location update is off: "
+                        "dropped %d queued asset(s)", len(batch))
+            return True
     by_initiative: dict[uuid.UUID, list[uuid.UUID]] = {}
     for row in batch:
         by_initiative.setdefault(row.initiative_id, []).append(row.id)

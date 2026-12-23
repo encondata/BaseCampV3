@@ -10,6 +10,7 @@ than JSON on the roster row."""
 
 import asyncio
 import contextlib
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -602,6 +603,24 @@ async def test_one_refused_label_costs_only_itself(db, monkeypatch):
     assert "invalid byte sequence" in error["message"]
     written = set(await db.scalars(select(GeneratedLabel.entity_id)))
     assert written == {asset.id for asset in assets} - {assets[5].id}
+
+
+async def test_a_refused_batch_is_logged_without_what_the_labels_say(db, monkeypatch, caplog):
+    """Once, not once per label. The error itself holds the SQL and the
+    labels' values, so only its type is logged."""
+    initiative, person, *_ = await _seed_initiative(db, n_assets=12)
+    _refuse(monkeypatch, "9005")
+    run = _queued_run(initiative.id, person.id)
+    db.add(run)
+    await db.commit()
+    with caplog.at_level(logging.INFO, logger=runner_module.logger.name):
+        assert await process_run(db, run, sessionmaker=get_sessionmaker()) == "completed"
+    (warning,) = [r for r in caplog.records if r.name == runner_module.logger.name]
+    assert warning.levelno == logging.WARNING
+    (error_type,) = run.error_summary
+    assert error_type in warning.getMessage() and "12 label(s)" in warning.getMessage()
+    assert "Nexus 9336C" not in caplog.text                  # every label prints it
+    assert "INSERT" not in caplog.text
 
 
 async def test_error_rows_are_in_roster_order(db, monkeypatch):

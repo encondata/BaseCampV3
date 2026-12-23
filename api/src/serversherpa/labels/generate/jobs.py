@@ -9,13 +9,19 @@ minutes ago" cutoff. So staleness is judged on `heartbeat_at`, which the
 runner bumps at every batch flush (jobs.claim_next also stamps it at
 claim time, before the first batch), not on `started_at`: a run that is
 still actively making progress is never mistaken for a dead worker's
-abandoned row. This does assume a single label-worker process — with
-two or more, a run whose worker really did die more than STALE_MINUTES
-into a batch (rather than between batches) could be re-queued and
-double-processed by another worker. That's still safe (generated_labels
-upserts are idempotent, and both workers converge on the same content)
-but wasteful and confusing for the counters, so keep to one label-worker
-process until this queue gets real per-worker leasing."""
+abandoned row.
+
+Two label workers can share a database (two-slot environments always do).
+A claim gives a queued run to one of them, and the initiative's lock
+(`lock_labels`), with the refresh leaving out initiatives that have a run
+going, keeps a refresh from writing labels a run or another refresh is
+writing. What `requeue_stale` still can't tell apart is a worker that died
+and one that is alive but has not finished a batch for STALE_MINUTES: the
+other worker can then claim the run while the first is still at it. Each
+label is still stored once (an upsert), but the run's counters are those of
+whoever wrote last, and a label can end up with the location the first
+worker read (it reads as out of date). Ruling that out takes real
+per-worker leasing."""
 
 import os
 import socket

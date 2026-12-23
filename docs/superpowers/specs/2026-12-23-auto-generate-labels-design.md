@@ -51,8 +51,9 @@ and run the whole initiative again to replace it.
    the switch on does not go back over assets that are already there **(our
    call)**.
 3. With the switch on, the edit adds the asset to a small queue in the same
-   transaction as the edit. With it off, nothing is queued. The edit never waits
-   for a label, and never fails because of one.
+   transaction as the edit. With it off, nothing is queued. Turning the switch
+   off also drops the location changes still waiting **(our call)**. The edit
+   never waits for a label, and never fails because of one.
 4. `label-worker` empties the queue between runs, normally within a few seconds.
    For the asset it generates every label type and DPI that initiative already
    has asset labels for **(our call)**. On an initiative with no asset labels yet

@@ -33,6 +33,7 @@ async def test_put_saves_and_audits(client, db, seeded_user):
     assert resp.json() == ON
     assert (await client.get("/system/labels", headers=hdrs)).json() == ON
     row = await _audit_row(db)
+    assert row.entity_id == "labels"
     assert row.changes["auto_generate_on_location_update"] == {"from": False, "to": True}
 
 
