@@ -4,7 +4,7 @@ audited clear. Also: logging/env config, the admin controls (read-only
 maintenance mode, worker pause, broadcast banner) — a public status
 endpoint plus a settings:change-gated get/put — Branding (the company
 name and logo staff ID badges show), and the policy sections other
-features read: learning, AI lookup and project plans."""
+features read: learning, AI lookup, project plans and Labels."""
 
 import asyncio
 import contextlib
@@ -28,6 +28,7 @@ from serversherpa.api.schemas import (
     BrandingIn, BrandingOut, LearningSettingsIn, LearningSettingsOut,
     RevokeAllSessionsOut, SecurityConfigIn, SecurityConfigOut,
     AiLookupConfigIn, AiLookupConfigOut,
+    LabelSettingsIn, LabelSettingsOut,
     AdminConfigIn, AdminConfigOut, AppsStatusOut, BackgroundStatusOut, LogEntryOut, LogPageOut, SystemProcessOut,
     SystemStatusOut,
 )
@@ -371,6 +372,44 @@ async def put_ai_lookup_config(
               changes=changes)
     await db.commit()
     return AiLookupConfigOut(**data)
+
+
+LABELS_SECTION = "labels"
+
+
+@router.get("/labels", response_model=LabelSettingsOut)
+async def get_label_settings(
+    db: DbSession,
+    actor: AuthContext = require_permission("settings", "view"),
+) -> LabelSettingsOut:
+    return LabelSettingsOut(**await read_section(db, LABELS_SECTION))
+
+
+@router.put("/labels", response_model=LabelSettingsOut)
+async def put_label_settings(
+    body: LabelSettingsIn,
+    db: DbSession,
+    actor: AuthContext = require_permission("settings", "change"),
+) -> LabelSettingsOut:
+    stored = await read_section(db, LABELS_SECTION)
+    patch = {k: v for k, v in body.model_dump(exclude_unset=True).items()
+             if v is not None}
+    data = {**stored, **patch}
+    row = await db.get(SystemConfig, LABELS_SECTION)
+    if row is None:
+        row = SystemConfig(section=LABELS_SECTION)
+        db.add(row)
+    row.data = data
+    row.updated_at = datetime.now(UTC)
+    row.updated_by = actor.person.id
+    changes = {key: {"from": stored.get(key), "to": data[key]}
+               for key in data if stored.get(key) != data[key]}
+    if changes:
+        audit(db, actor_id=actor.person.id, entity_type="system",
+              entity_id=LABELS_SECTION, action="label_settings_update",
+              changes=changes)
+    await db.commit()
+    return LabelSettingsOut(**data)
 
 
 # ── Branding (System settings › Branding) ──────────────────────────

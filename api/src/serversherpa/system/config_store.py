@@ -56,6 +56,9 @@ DEFAULTS: dict[str, dict] = {
         "retry_after_days": 90,
         "effort": "medium",            # low | medium | high (spec_lookup.provider)
     },
+    # System settings › Labels: whether editing an asset's source or
+    # destination location queues a new label for it.
+    "labels": {"auto_generate_on_location_update": False},
     # Wiki-wide settings, edited by wiki administrators (wiki/statement.py).
     "wiki": {"confidentiality_statement": DEFAULT_CONFIDENTIALITY_STATEMENT},
     # The company staff ID badges name and show (labels/people_badge.py):

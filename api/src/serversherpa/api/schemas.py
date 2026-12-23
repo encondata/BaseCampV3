@@ -2935,6 +2935,18 @@ class AiLookupConfigIn(BaseModel):
     effort: Literal["low", "medium", "high"] | None = None
 
 
+class LabelSettingsOut(BaseModel):
+    auto_generate_on_location_update: bool
+
+
+class LabelSettingsIn(BaseModel):
+    """Partial update — only sent fields change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    auto_generate_on_location_update: bool | None = None
+
+
 class RevokeAllSessionsOut(BaseModel):
     revoked_sessions: int
     revoked_people: int
