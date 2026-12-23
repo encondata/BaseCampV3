@@ -85,7 +85,8 @@ class Principal:
     roles: frozenset[str]
     group_ids: frozenset[uuid.UUID]
     # the clients and partners where the role they hold THERE grants
-    # wiki:view: a grant to an organization covers nobody else (SS-675)
+    # wiki:view: a grant to an organization covers nobody else (SS-675).
+    # For staff (is_internal), every organization they hold a role at
     client_ids: frozenset[uuid.UUID]
     partner_ids: frozenset[uuid.UUID]
     is_internal: bool       # AccessInfo.is_global
@@ -144,12 +145,17 @@ async def principal_for_person(db: AsyncSession, person_id: uuid.UUID) -> Princi
 
 def _principal(person_id: uuid.UUID, access: AccessInfo,
                group_ids: Iterable[uuid.UUID]) -> Principal:
+    if access.is_global:
+        client_ids, partner_ids = access.client_ids, access.partner_ids
+    else:
+        client_ids = access.clients_with("wiki", "view")
+        partner_ids = access.partners_with("wiki", "view")
     return Principal(
         person_id=person_id,
         roles=frozenset(access.role_names),
         group_ids=frozenset(group_ids),
-        client_ids=frozenset(access.clients_with("wiki", "view")),
-        partner_ids=frozenset(access.partners_with("wiki", "view")),
+        client_ids=frozenset(client_ids),
+        partner_ids=frozenset(partner_ids),
         is_internal=access.is_global,
         is_admin=access.can("wiki", "delete"),
         can_view_wiki=access.can("wiki", "view"),
