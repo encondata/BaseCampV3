@@ -12,7 +12,7 @@ from serversherpa.access.apply import apply_overrides
 from serversherpa.access.copy import MODES, PARTS, apply_copy, plan_copy
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.effective import effective_cells
-from serversherpa.access.resolver import can_touch_rank
+from serversherpa.access.resolver import AccessInfo, can_touch_rank
 from serversherpa.access.resources import (
     ACTIONS, hidden_resources, hidden_roles, shown_resources, shown_role_names,
 )
@@ -259,6 +259,22 @@ async def _access_signatures(
     return sigs
 
 
+def _cell_changes(current: AccessInfo, draft: AccessInfo, resource: str,
+                  action: str) -> bool:
+    """Whether a draft changes what one person may do: anywhere, or, for
+    anyone but a global actor, at one of their clients or partners or on
+    their own row. Each role counts only at its own organization (SS-675),
+    so a cell another role still allows somewhere can change at one of them.
+    A global actor's roles count everywhere, so `can` is all there is."""
+    if current.can(resource, action) != draft.can(resource, action):
+        return True
+    if current.is_global:
+        return False
+    return (current.clients_with(resource, action) != draft.clients_with(resource, action)
+            or current.partners_with(resource, action) != draft.partners_with(resource, action)
+            or current.self_can(resource, action) != draft.self_can(resource, action))
+
+
 @router.post("/roles/{name}/matrix/preview")
 async def preview_matrix(
     name: str,
@@ -268,6 +284,8 @@ async def preview_matrix(
 ) -> dict:
     """Who a matrix change would affect: every member's effective cells are
     re-resolved with this role's grants swapped for the draft. Writes nothing.
+    A cell that changes at any of a member's organizations is one flip
+    (`_cell_changes`); one that changes at none is masked.
 
     Members of one role overwhelmingly share the same access, so the two
     resolves run once per distinct access signature (roles + groups +
@@ -306,13 +324,15 @@ async def preview_matrix(
         for res, action in sorted(changed):
             if action not in current.cells.get(res, {}):
                 continue
-            was = current.cells[res][action]["value"]
-            now = draft.cells[res][action]
-            if was != now["value"]:
+            if _cell_changes(current.access, draft.access, res, action):
+                # a cell only ever follows its grant, so it changes the same
+                # way at every organization where it does
+                now = (res, action) in granted_cells
                 flips.append({"resource": res, "action": action,
-                              "from": was, "to": now["value"]})
+                              "from": not now, "to": now})
             else:
-                masked.append({"resource": res, "action": action, "by": now["source"]})
+                masked.append({"resource": res, "action": action,
+                               "by": draft.cells[res][action]["source"]})
         if flips:
             affected += 1
         out.append({"person_id": str(person.id), "display_name": person.display_name,

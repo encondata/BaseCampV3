@@ -182,6 +182,10 @@ describe('WORKER_ERRORS', () => {
       expect(WORKER_ERRORS[code]).toBeTruthy();
     }
   });
+
+  it('says who may change the supplying partner', () => {
+    expect(WORKER_ERRORS.staff_only_field).toBe('Only staff can change the supplying partner.');
+  });
 });
 
 describe('splitTrades', () => {

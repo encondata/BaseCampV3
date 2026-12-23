@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 from serversherpa.access.resolver import AccessInfo
 from serversherpa.api.deps import AuthContext
@@ -18,6 +18,7 @@ from serversherpa.db.models import (
     Client,
     Partner,
     Person,
+    PersonRole,
     WikiGrant,
     WikiNode,
     WikiSpace,
@@ -553,10 +554,11 @@ async def test_principal_for_builds_from_the_auth_context(db):
     await db.flush()
 
     client_id, partner_id = uuid.uuid4(), uuid.uuid4()
+    may_view = {"wiki": {"view": True, "delete": False}}
     access = AccessInfo(
-        perms={"wiki": {"view": True, "delete": False}},
-        role_names=["client_admin", "staff"],
+        perms=may_view, role_names=["client_admin", "staff"],
         client_ids={client_id}, partner_ids={partner_id}, is_global=True,
+        client_perms={client_id: may_view}, partner_perms={partner_id: may_view},
     )
     user = AuthContext(person=person, account=None, roles=access.role_names,
                        session=None, access=access)
@@ -571,8 +573,75 @@ async def test_principal_for_builds_from_the_auth_context(db):
     assert p.can_view_wiki is True
 
 
+async def test_an_organization_counts_only_where_the_role_there_grants_wiki_view(db):
+    """`wiki:view` taken from the viewer roles: a grant to the client or
+    partner where the person is a viewer no longer covers them, although a
+    role elsewhere still opens the wiki (SS-675)."""
+    from serversherpa.wiki.permissions import principal_for_person, principals_for_people
+
+    orgs = [Client(name="Wiki Acme"), Client(name="Wiki Bravo"),
+            Partner(name="Wiki Pack"), Partner(name="Wiki Quick")]
+    db.add_all(orgs)
+    await db.flush()
+    acme, bravo, pack, quick = [o.id for o in orgs]
+    person = await _person(db)
+    db.add_all([
+        PersonRole(person_id=person.id, role="client_owner", client_id=acme),
+        PersonRole(person_id=person.id, role="client_viewer", client_id=bravo),
+        PersonRole(person_id=person.id, role="vendor_owner", partner_id=pack),
+        PersonRole(person_id=person.id, role="vendor_viewer", partner_id=quick)])
+    libraries = {}
+    for key, kind, org_id in (("acme", "client", acme), ("bravo", "client", bravo),
+                              ("pack", "partner", pack), ("quick", "partner", quick)):
+        libraries[key] = await _space(db, key=key, name=key)
+        await _grant(db, libraries[key], kind, str(org_id), "view")
+    await db.commit()
+
+    async def opens() -> set[str]:
+        p = await principal_for_person(db, person.id)
+        assert (await principals_for_people(db, [person.id]))[person.id] == p
+        levels = await AccessIndex(db, p).levels_for_spaces([s.id for s in libraries.values()])
+        return {key for key, s in libraries.items() if levels[s.id] == "view"}
+
+    assert await opens() == {"acme", "bravo", "pack", "quick"}
+    await db.execute(text("DELETE FROM role_permissions WHERE resource = 'wiki' "
+                          "AND role IN ('client_viewer', 'vendor_viewer')"))
+    await db.commit()
+    assert await opens() == {"acme", "pack"}
+    p = await principal_for_person(db, person.id)
+    assert p.client_ids == {acme} and p.partner_ids == {pack}
+    assert p.can_view_wiki is True
+
+
+async def test_a_staff_members_organizations_all_count(db):
+    """Staff are unchanged: a grant to a client or partner still covers a
+    staff member who is a contact there, whatever their role there grants."""
+    from serversherpa.wiki.permissions import principal_for_person, principals_for_people
+
+    bravo, quick = Client(name="Wiki Bravo"), Partner(name="Wiki Quick")
+    db.add_all([bravo, quick])
+    await db.flush()
+    person = await _person(db)
+    db.add_all([
+        PersonRole(person_id=person.id, role="staff"),
+        PersonRole(person_id=person.id, role="client_viewer", client_id=bravo.id),
+        PersonRole(person_id=person.id, role="vendor_viewer", partner_id=quick.id)])
+    libraries = [await _space(db, key="bravo", name="Bravo"),
+                 await _space(db, key="quick", name="Quick")]
+    await _grant(db, libraries[0], "client", bravo.id, "edit")
+    await _grant(db, libraries[1], "partner", quick.id, "edit")
+    await db.execute(text("DELETE FROM role_permissions WHERE resource = 'wiki' "
+                          "AND role IN ('client_viewer', 'vendor_viewer')"))
+    await db.commit()
+
+    p = await principal_for_person(db, person.id)
+    assert (await principals_for_people(db, [person.id]))[person.id] == p
+    assert p.client_ids == {bravo.id} and p.partner_ids == {quick.id}
+    levels = await AccessIndex(db, p).levels_for_spaces([s.id for s in libraries])
+    assert [levels[s.id] for s in libraries] == ["edit", "edit"]
+
+
 async def test_principals_for_people_match_principal_for_person(db):
-    from serversherpa.db.models import PersonRole
     from serversherpa.wiki.permissions import principal_for_person, principals_for_people
 
     acme = Client(name="Principal Acme")

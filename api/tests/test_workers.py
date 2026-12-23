@@ -2,12 +2,21 @@
 
 import uuid
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.config import get_settings
-from serversherpa.db.models import Person, PersonRole, UserAccount, WorkerProfile
+from serversherpa.db.models import (
+    Partner,
+    PermissionOverride,
+    Person,
+    PersonRole,
+    UserAccount,
+    WorkerCertification,
+    WorkerProfile,
+)
 from serversherpa.security.passwords import hash_password
+from tests.test_sites_api import make_login
 
 PW = "CorrectHorse9!"
 
@@ -477,3 +486,203 @@ async def test_profile_travel_fields_round_trip_and_audit(client, seeded_user, d
     assert resp.status_code == 204
     w = (await client.get("/workers", headers=headers)).json()[0]
     assert (w["will_travel"], w["travel_region"], w["travel_restrictions"]) == (False, None, None)
+
+
+# ── each role counts only at its own partner (SS-675) ───────────────
+
+
+async def _partners(db, *names):
+    partners = [Partner(name=n) for n in names]
+    db.add_all(partners)
+    await db.commit()
+    return partners
+
+
+async def _supplied(db, partner, first, email=None):
+    """A worker `partner` supplies; `email` gives them an account too."""
+    person = await _mk_worker(db, first=first, email=email, account=email is not None)
+    db.add(WorkerProfile(person_id=person.id, partner_id=partner.id))
+    await db.commit()
+    return person
+
+
+async def _vendor_login(db, client, email, *grants, worker_of=None, overrides=()):
+    """A login holding `grants` [(role, partner)]; `worker_of` makes the
+    person that partner's worker too. `overrides` are `workers` actions."""
+    person = Person(first_name="Ven", last_name="Dor")
+    db.add(person)
+    await db.flush()
+    for role, partner in grants:
+        db.add(PersonRole(person_id=person.id, role=role, partner_id=partner.id))
+    if worker_of is not None:
+        db.add(PersonRole(person_id=person.id, role="worker"))
+        db.add(WorkerProfile(person_id=person.id, partner_id=worker_of.id))
+    for action in overrides:
+        db.add(PermissionOverride(person_id=person.id, resource="workers",
+                                  action=action, allow=True))
+    await db.commit()
+    return await make_login(db, client, person, email), person
+
+
+async def _grant_workers(db, role, *actions):
+    for action in actions:
+        await db.execute(text(
+            "INSERT INTO role_permissions (role, resource, action) "
+            "VALUES (:r, 'workers', :a) ON CONFLICT DO NOTHING"), {"r": role, "a": action})
+    await db.commit()
+
+
+async def test_writing_to_a_worker_needs_the_action_at_their_partner(
+        client, db, seeded_user):
+    """Allowed to change, add and delete at one partner and only to look at
+    another: the other's workers read, and every write to them is 403. A
+    third partner's don't exist."""
+    pa, pb, pc = await _partners(db, "VendA", "VendB", "VendC")
+    await _grant_workers(db, "vendor_admin", "change", "add", "delete")
+    await _grant_workers(db, "vendor_viewer", "view")
+    mine, theirs, hidden = [await _supplied(db, p, n) for p, n in (
+        (pa, "Mine"), (pb, "Theirs"), (pc, "Hidden"))]
+    hdrs, _ = await _vendor_login(db, client, "both@test.example.com",
+                                  ("vendor_admin", pa), ("vendor_viewer", pb))
+    listed = {w["person_id"] for w in (await client.get("/workers", headers=hdrs)).json()}
+    assert listed == {str(mine.id), str(theirs.id)}
+
+    for worker, status, code in ((theirs, 403, "forbidden"),
+                                 (hidden, 404, "person_not_found"), (mine, None, None)):
+        cert = WorkerCertification(person_id=worker.id, name="OSHA 10")
+        db.add(cert)
+        await db.commit()
+        base = f"/workers/{worker.id}"
+        writes = [
+            await client.patch(f"{base}/person", headers=hdrs, json={"job_title": "Lead"}),
+            await client.put(f"{base}/profile", headers=hdrs, json={"trade": "racking"}),
+            await client.post(f"{base}/certifications", headers=hdrs, json={"name": "New"}),
+            await client.delete(f"{base}/certifications/{cert.id}", headers=hdrs),
+        ]
+        if status is None:
+            assert [r.status_code for r in writes] == [204, 204, 201, 204]
+            continue
+        for resp in writes:
+            assert resp.status_code == status, resp.text
+            assert resp.json()["detail"]["code"] == code
+        await db.refresh(worker)
+        profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+        assert worker.job_title is None and profile.trade is None
+        assert list(await db.scalars(select(WorkerCertification.name).where(
+            WorkerCertification.person_id == worker.id))) == ["OSHA 10"]
+    # and reading the one they may only look at still works
+    assert (await client.get(f"/workers/{theirs.id}", headers=hdrs)).status_code == 200
+
+
+async def test_a_vendor_viewer_who_is_a_worker_sees_only_themself(client, db, seeded_user):
+    """vendor_viewer has no workers:view; the worker role shows a worker
+    their own row and no one else's."""
+    [pa] = await _partners(db, "VendA")
+    mate = await _supplied(db, pa, "Mate")
+    hdrs, me = await _vendor_login(db, client, "me@test.example.com",
+                                   ("vendor_viewer", pa), worker_of=pa)
+    listed = [w["person_id"] for w in (await client.get("/workers", headers=hdrs)).json()]
+    assert listed == [str(me.id)]
+    assert (await client.get(f"/workers/{me.id}", headers=hdrs)).status_code == 200
+    resp = await client.get(f"/workers/{mate.id}", headers=hdrs)
+    assert resp.status_code == 404
+    assert resp.json()["detail"]["code"] == "person_not_found"
+
+
+async def test_a_rank_from_another_partner_does_not_reach_a_worker(
+        client, db, seeded_user):
+    """Editing a worker's login details or status compares the caller's rank
+    at the worker's own partner."""
+    pa, pb = await _partners(db, "VendA", "VendB")
+    worker = await _supplied(db, pa, "Wanda", email="wanda@test.example.com")
+    # the same override for both, so only the rank tells them apart
+    outside, _ = await _vendor_login(db, client, "outside@test.example.com",
+                                     ("vendor_viewer", pa), ("vendor_owner", pb),
+                                     overrides=("view", "change"))
+    owner, _ = await _vendor_login(db, client, "owner@test.example.com",
+                                   ("vendor_owner", pa), overrides=("change",))
+    person, profile = f"/workers/{worker.id}/person", f"/workers/{worker.id}/profile"
+    for resp in (await client.patch(person, headers=outside, json={"job_title": "x"}),
+                 await client.put(profile, headers=outside, json={"status": "standby"})):
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"]["code"] == "rank_too_low"
+    assert (await client.patch(person, headers=owner,
+                               json={"job_title": "Lead"})).status_code == 204
+    assert (await client.put(profile, headers=owner,
+                             json={"status": "standby"})).status_code == 204
+
+
+async def test_a_workers_rank_elsewhere_still_protects_their_login(
+        client, db, seeded_user):
+    """Blacklisting ends a login that works everywhere, so the worker's
+    highest role anywhere still counts."""
+    pa, pb = await _partners(db, "VendA", "VendB")
+    worker = await _supplied(db, pa, "Wanda", email="wanda@test.example.com")
+    db.add(PersonRole(person_id=worker.id, role="vendor_owner", partner_id=pb.id))
+    await db.commit()
+    owner, _ = await _vendor_login(db, client, "owner@test.example.com",
+                                   ("vendor_owner", pa), overrides=("change",))
+    resp = await client.put(f"/workers/{worker.id}/profile", headers=owner,
+                            json={"status": "blacklist", "status_note": "No show"})
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["code"] == "rank_too_low"
+
+
+# ── only staff change a worker's partner (SS-675) ───────────────────
+
+
+async def _admin_here_owner_there(db, client):
+    """Partners P1 and P2, a P1 worker with a login who is also an admin
+    contact there (rank 20), and a login that is an admin at P1 and an owner
+    at P2, both allowed to change workers."""
+    p1, p2 = await _partners(db, "VendOne", "VendTwo")
+    await _grant_workers(db, "vendor_admin", "change")
+    await _grant_workers(db, "vendor_owner", "change")
+    worker = await _supplied(db, p1, "Wanda", email="wanda@test.example.com")
+    db.add(PersonRole(person_id=worker.id, role="vendor_admin", partner_id=p1.id))
+    await db.commit()
+    hdrs, _ = await _vendor_login(db, client, "both@test.example.com",
+                                  ("vendor_admin", p1), ("vendor_owner", p2))
+    return p1, p2, worker, hdrs
+
+
+async def test_moving_a_worker_to_borrow_a_higher_rank_is_refused(client, db, seeded_user):
+    """The partner on file decides whose rank counts, so a contact can't move
+    their worker to where they rank higher and blacklist them from there."""
+    p1, p2, worker, hdrs = await _admin_here_owner_there(db, client)
+    url = f"/workers/{worker.id}/profile"
+    blacklist = {"status": "blacklist", "status_note": "No show"}
+
+    for body in ({"partner_id": str(p2.id)}, {"partner_id": None},
+                 {"partner_id": str(p2.id), "trade": "racking", **blacklist}):
+        resp = await client.put(url, headers=hdrs, json=body)
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == {"code": "staff_only_field", "field": "partner_id"}
+    resp = await client.put(url, headers=hdrs, json=blacklist)
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["code"] == "rank_too_low"
+
+    profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+    assert (profile.partner_id, profile.trade, profile.status) == (p1.id, None, "active")
+    account = await db.get(UserAccount, worker.id, populate_existing=True)
+    assert account.disabled_at is None
+
+
+async def test_a_form_that_repeats_the_partner_still_saves(client, db, seeded_user):
+    p1, _p2, worker, hdrs = await _admin_here_owner_there(db, client)
+    resp = await client.put(f"/workers/{worker.id}/profile", headers=hdrs,
+                            json={"partner_id": str(p1.id), "trade": "racking"})
+    assert resp.status_code == 204, resp.text
+    profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+    assert (profile.partner_id, profile.trade) == (p1.id, "racking")
+
+
+async def test_staff_still_move_a_worker(client, db, seeded_user):
+    _p1, p2, worker, _hdrs = await _admin_here_owner_there(db, client)
+    staff = await _headers(client)
+    for partner_id in (p2.id, None):
+        resp = await client.put(f"/workers/{worker.id}/profile", headers=staff,
+                                json={"partner_id": partner_id and str(partner_id)})
+        assert resp.status_code == 204, resp.text
+        profile = await db.get(WorkerProfile, worker.id, populate_existing=True)
+        assert profile.partner_id == partner_id

@@ -554,7 +554,9 @@ async def test_scoped_actor_never_reaches_another_clients_plan(client, db):
     actor = await _actor(db, hdrs)
     plan_id = uuid.UUID(body["id"])
 
-    actor.access = AccessInfo(anchors={"client"}, client_ids={mine.id})
+    may_view = {"initiatives": {"view": True}}
+    actor.access = AccessInfo(anchors={"client"}, client_ids={mine.id},
+                              client_perms={mine.id: may_view})
     with pytest.raises(HTTPException) as caught:
         await service.plan_for_actor(db, plan_id, actor)
     assert caught.value.detail == {"code": "plan_not_found"}
@@ -562,7 +564,8 @@ async def test_scoped_actor_never_reaches_another_clients_plan(client, db):
         await service.visible_initiative(db, move.id, actor)
     assert caught.value.detail == {"code": "initiative_not_found"}
 
-    actor.access = AccessInfo(anchors={"client"}, client_ids={theirs.id})
+    actor.access = AccessInfo(anchors={"client"}, client_ids={theirs.id},
+                              client_perms={theirs.id: may_view})
     assert (await service.plan_for_actor(db, plan_id, actor)).id == plan_id
     assert (await service.visible_initiative(db, move.id, actor)).id == move.id
 

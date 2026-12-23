@@ -13,6 +13,11 @@ vi.mock('../../lib/api', async (importActual) => ({
   ...(await importActual<typeof import('../../lib/api')>()), ...api,
 }));
 
+const auth = vi.hoisted(() => ({ global: true }));
+vi.mock('../../auth/AuthContext', () => ({
+  useAuth: () => ({ scope: { global: auth.global, client_ids: [], partner_ids: [] } }),
+}));
+
 const { default: ProfileForm } = await import('./ProfileForm');
 
 const WORKER: WorkerItem = {
@@ -24,7 +29,9 @@ const WORKER: WorkerItem = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.apiFetch.mockResolvedValue({ ok: true, json: async () => ({}) } as unknown as Response);
+  auth.global = true;
+  api.apiFetch.mockImplementation(async (path: string) => (
+    { ok: true, json: async () => (path === '/partners' ? [] : {}) } as unknown as Response));
 });
 afterEach(cleanup);
 
@@ -158,4 +165,43 @@ it('seeds the travel fields and No saves as false, distinct from not set', async
   expect(body.will_travel).toBe(false);
   expect(body.travel_region).toBeNull();
   expect(body.travel_restrictions).toBe('Day trips only');
+});
+
+/* ── supplying partner: only staff may change it ────────────────────── */
+
+const partnerCell = () => screen.getByText(/^Supplying partner/).parentElement as HTMLElement;
+
+it('a login without global scope sees the partner as plain text, and saves the other fields', async () => {
+  auth.global = false;
+  renderForm({ ...WORKER, partner: { id: 'p1', name: 'Wire Co' } });
+  expect(partnerCell().querySelector('.pf-static')?.textContent).toBe('Wire Co');
+  expect(partnerCell().querySelector('input, select, button')).toBeNull();
+  fireEvent.change(regionInput(), { target: { value: 'Texas' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+  const body = await savedBody();
+  expect('partner_id' in body).toBe(false);
+  expect(body.travel_region).toBe('Texas');
+  expect(body.trade).toBe('Cable, Hardware');
+  expect(body.status).toBe('active');
+  expect(api.apiFetch.mock.calls.some(([path]) => path === '/partners')).toBe(false);
+});
+
+it('a login without global scope sees that a worker is a direct hire', () => {
+  auth.global = false;
+  renderForm();
+  expect(partnerCell().querySelector('.pf-static')?.textContent).toBe('Direct hire');
+  expect(partnerCell().querySelector('input')).toBeNull();
+});
+
+it('staff keep the partner picker, which loads the partners, and partner_id is sent', async () => {
+  renderForm({ ...WORKER, partner: { id: 'p1', name: 'Wire Co' } });
+  const input = partnerCell().querySelector('input') as HTMLInputElement;
+  expect(input.value).toBe('Wire Co');
+  fireEvent.focus(input);
+  await waitFor(() => expect(api.apiFetch).toHaveBeenCalledWith('/partners'));
+  fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
+  await waitFor(() => expect(api.apiFetch.mock.calls.some(
+    ([path]) => path === '/workers/w1/profile')).toBe(true));
+  const call = api.apiFetch.mock.calls.find(([path]) => path === '/workers/w1/profile')!;
+  expect(JSON.parse((call[1] as RequestInit).body as string).partner_id).toBe('p1');
 });

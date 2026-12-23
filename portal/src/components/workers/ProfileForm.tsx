@@ -2,6 +2,7 @@ import { useId, useMemo, useState, type FormEvent } from 'react';
 
 import ComboBox from '../ComboBox';
 import TagInput from '../TagInput';
+import { useAuth } from '../../auth/AuthContext';
 import { apiFetch, type StatusValue } from '../../lib/api';
 import {
   splitTrades, WORKER_BLACKLIST, type PartnerRef, type WorkerItem, type WorkerLevelDef,
@@ -18,6 +19,10 @@ export default function ProfileForm({ worker, levels, statuses, tradeSuggestions
 }) {
   const [trades, setTrades] = useState(() => splitTrades(worker.trade));
   const [level, setLevel] = useState(worker.level ?? '');
+  // Only staff may change a worker's supplying partner (403 staff_only_field):
+  // anyone else reads it as plain text, and it is not sent.
+  const { scope } = useAuth();
+  const isGlobal = scope?.global === true;
   const [partnerId, setPartnerId] = useState(worker.partner?.id ?? '');
   const [partners, setPartners] = useState<PartnerRef[] | null>(null);
   const [status, setStatus] = useState(worker.status);
@@ -71,7 +76,7 @@ export default function ProfileForm({ worker, levels, statuses, tradeSuggestions
       body: JSON.stringify({
         trade: canonicalTrades(trades).join(', ') || null,
         level: level || null,
-        partner_id: partnerId || null,
+        ...(isGlobal ? { partner_id: partnerId || null } : {}),
         status,
         status_note: note.trim() || null,
         will_travel: travel === '' ? null : travel === 'yes',
@@ -110,16 +115,21 @@ export default function ProfileForm({ worker, levels, statuses, tradeSuggestions
             value: l.level, label: `${l.level} · ${l.title}`, sub: l.description,
           }))}
         /></div>
-      <div><label>Supplying partner (blank = direct hire)</label>
-        <ComboBox
-          placeholder="Type to search partners…"
-          value={partnerId}
-          clearable
-          onChange={setPartnerId}
-          onOpen={() => void loadPartners()}
-          options={(partners ?? (worker.partner ? [worker.partner] : []))
-            .map((p) => ({ value: p.id, label: p.name }))}
-        /></div>
+      {isGlobal ? (
+        <div><label>Supplying partner (blank = direct hire)</label>
+          <ComboBox
+            placeholder="Type to search partners…"
+            value={partnerId}
+            clearable
+            onChange={setPartnerId}
+            onOpen={() => void loadPartners()}
+            options={(partners ?? (worker.partner ? [worker.partner] : []))
+              .map((p) => ({ value: p.id, label: p.name }))}
+          /></div>
+      ) : (
+        <div><label>Supplying partner</label>
+          <p className="pf-static">{worker.partner?.name ?? 'Direct hire'}</p></div>
+      )}
       <div><label>Status</label>
         <select className="org-select" value={status}
                 onChange={(e) => setStatus(e.target.value)}>

@@ -3,7 +3,7 @@
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from serversherpa.config import get_settings
 from serversherpa.db.models import (
@@ -1551,3 +1551,264 @@ async def test_staff_still_can(client, db, seeded_user):
         assert (await client.delete(f"{prefix}/{org['id']}/contacts/{owner_id}",
                                     headers=staff)).status_code == 204
         assert await _active_roles(db, owner_id) == []
+
+
+# ── each role counts only at its own organization (SS-675) ──────────
+
+# (route prefix, role name prefix, the PersonRole column that names the org)
+ORG_KINDS = [("/clients", "client", "client_id"), ("/partners", "vendor", "partner_id")]
+org_kinds = pytest.mark.parametrize("prefix,kind,col", ORG_KINDS)
+
+
+async def _login_at(db, client, email, *grants):
+    """A login holding `grants` [(role, {"client_id": ...})], and its id."""
+    person = Person(first_name="Two", last_name="Orgs")
+    db.add(person)
+    await db.flush()
+    for role, anchor in grants:
+        db.add(PersonRole(person_id=person.id, role=role, **anchor))
+    await db.commit()
+    return await make_login(db, client, person, email), person.id
+
+
+async def _two_orgs(client, staff, prefix):
+    out = []
+    for name in ("Acme", "Bravo"):
+        resp = await client.post(prefix, headers=staff, json={"name": name})
+        assert resp.status_code == 201, resp.text
+        out.append(resp.json()["id"])
+    return out
+
+
+async def _grant_action(db, role, resource, action):
+    await db.execute(text("INSERT INTO role_permissions (role, resource, action) "
+                          "VALUES (:r, :res, :a) ON CONFLICT DO NOTHING"),
+                     {"r": role, "res": resource, "a": action})
+    await db.commit()
+
+
+def _refused(resp, status=403, code="forbidden"):
+    assert resp.status_code == status, resp.text
+    assert resp.json()["detail"]["code"] == code
+
+
+@org_kinds
+async def test_owner_at_one_org_cannot_edit_the_one_they_only_view(
+        client, db, seeded_user, prefix, kind, col):
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    both, _ = await _login_at(db, client, "both@test.example.com",
+                              (f"{kind}_owner", {col: a}), (f"{kind}_viewer", {col: b}))
+
+    _refused(await client.patch(f"{prefix}/{b}", headers=both, json={"phone": "555-0100"}))
+    assert (await client.get(f"{prefix}/{b}", headers=both)).json()["phone"] is None
+    assert await db.scalar(select(AuditLog.id).where(
+        AuditLog.entity_id == b, AuditLog.action == "update")) is None
+
+    resp = await client.patch(f"{prefix}/{a}", headers=both, json={"phone": "555-0100"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["phone"] == "555-0100"
+
+
+@org_kinds
+async def test_owner_at_one_org_cannot_touch_the_contacts_of_the_other(
+        client, db, seeded_user, prefix, kind, col):
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    both, my_id = await _login_at(db, client, "both@test.example.com",
+                                  (f"{kind}_owner", {col: a}), (f"{kind}_viewer", {col: b}))
+    viewer = await _contact(db, f"{kind}_viewer", **{col: b})
+    newcomer = await _mk_person(db)
+
+    contacts = f"{prefix}/{b}/contacts"
+    before = (await client.get(contacts, headers=both)).json()
+    assert {c["person_id"] for c in before} == {str(my_id), str(viewer)}
+    _refused(await client.post(contacts, headers=both,
+                               json={"person_id": str(newcomer.id)}))
+    for body in ({"tier": "admin"}, {"org_title": "CIO"}):
+        _refused(await client.patch(f"{contacts}/{viewer}", headers=both, json=body))
+    # their own row there too: a viewer can't promote themself with a role from A
+    _refused(await client.patch(f"{contacts}/{my_id}", headers=both, json={"tier": "owner"}))
+    _refused(await client.delete(f"{contacts}/{viewer}", headers=both))
+    assert (await client.get(contacts, headers=both)).json() == before
+    # at their own organization all three still work
+    ours = f"{prefix}/{a}/contacts"
+    assert (await client.post(ours, headers=both, json={
+        "person_id": str(newcomer.id)})).status_code == 201
+    assert (await client.patch(f"{ours}/{newcomer.id}", headers=both,
+                               json={"tier": "admin"})).status_code == 200
+    assert (await client.delete(f"{ours}/{newcomer.id}", headers=both)).status_code == 204
+
+
+@org_kinds
+async def test_archiving_needs_delete_at_that_org(client, db, seeded_user, prefix, kind, col):
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    await _grant_action(db, f"{kind}_owner", prefix.strip("/"), "delete")
+    both, _ = await _login_at(db, client, "both@test.example.com",
+                              (f"{kind}_owner", {col: a}), (f"{kind}_viewer", {col: b}))
+    for action in ("archive", "unarchive"):
+        _refused(await client.post(f"{prefix}/{b}/{action}", headers=both))
+        assert (await client.post(f"{prefix}/{a}/{action}",
+                                  headers=both)).status_code == 204
+
+
+@org_kinds
+async def test_an_org_the_role_there_cannot_view_is_404(
+        client, db, seeded_user, prefix, kind, col):
+    """`view` taken from the viewer role: the organization where the person is
+    a viewer reads as missing, although they are an owner elsewhere."""
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    both, my_id = await _login_at(db, client, "both@test.example.com",
+                                  (f"{kind}_owner", {col: a}), (f"{kind}_viewer", {col: b}))
+    await db.execute(text("DELETE FROM role_permissions WHERE role = :r AND resource = :res"),
+                     {"r": f"{kind}_viewer", "res": prefix.strip("/")})
+    await db.commit()
+
+    assert [o["id"] for o in (await client.get(prefix, headers=both)).json()] == [a]
+    _refused(await client.get(f"{prefix}/{b}", headers=both), 404, "org_not_found")
+    _refused(await client.get(f"{prefix}/{b}/contacts", headers=both), 404, "org_not_found")
+    _refused(await client.patch(f"{prefix}/{b}", headers=both, json={"phone": "1"}),
+             404, "org_not_found")
+    _refused(await client.delete(f"{prefix}/{b}/contacts/{my_id}", headers=both),
+             404, "org_not_found")
+
+
+@org_kinds
+async def test_owner_removes_their_admin_who_owns_another_org(
+        client, db, seeded_user, prefix, kind, col):
+    """A rank held at another organization protects nobody here."""
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    owner, _ = await _login_at(db, client, "own-a@test.example.com",
+                               (f"{kind}_owner", {col: a}))
+    admin = await _contact(db, f"{kind}_admin", **{col: a})
+    db.add(PersonRole(person_id=admin, role=f"{kind}_owner", **{col: b}))
+    await db.commit()
+
+    contact = f"{prefix}/{a}/contacts/{admin}"
+    resp = await client.patch(contact, headers=owner, json={"tier": "viewer"})
+    assert resp.status_code == 200, resp.text
+    resp = await client.delete(contact, headers=owner)
+    assert resp.status_code == 204, resp.text
+    assert await _active_roles(db, admin) == [f"{kind}_owner"]      # the one at B
+    # and may add them back
+    resp = await client.post(f"{prefix}/{a}/contacts", headers=owner,
+                             json={"person_id": str(admin), "tier": "admin"})
+    assert resp.status_code == 201, resp.text
+
+
+@org_kinds
+async def test_a_rank_from_another_org_gives_no_power_here(
+        client, db, seeded_user, prefix, kind, col):
+    """An admin here who is an owner elsewhere is an admin here: no touching
+    the owner or a fellow admin, no making owners or admins."""
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    admin, _ = await _login_at(db, client, "adm-a@test.example.com",
+                               (f"{kind}_admin", {col: a}), (f"{kind}_owner", {col: b}))
+    owner_id = await _contact(db, f"{kind}_owner", **{col: a})
+    peer_id = await _contact(db, f"{kind}_admin", **{col: a})
+    viewer_id = await _contact(db, f"{kind}_viewer", **{col: a})
+    newcomer = await _mk_person(db)
+
+    contacts = f"{prefix}/{a}/contacts"
+    for person_id in (owner_id, peer_id):
+        _refused(await client.delete(f"{contacts}/{person_id}", headers=admin),
+                 code="rank_too_low")
+        _refused(await client.patch(f"{contacts}/{person_id}", headers=admin,
+                                    json={"org_title": "x"}), code="rank_too_low")
+    for tier in ("owner", "admin"):
+        _refused(await client.post(contacts, headers=admin, json={
+            "person_id": str(newcomer.id), "tier": tier}), code="rank_too_low")
+        _refused(await client.patch(f"{contacts}/{viewer_id}", headers=admin,
+                                    json={"tier": tier}), code="rank_too_low")
+    assert (await client.delete(f"{contacts}/{viewer_id}", headers=admin)).status_code == 204
+
+
+async def test_a_staff_member_who_is_a_contact_stays_out_of_reach(client, db, seeded_user):
+    """A role tied to no organization counts everywhere, so an owner can't
+    edit or remove a staff member listed as their viewer."""
+    staff = await _headers(client)
+    a, _b = await _two_orgs(client, staff, "/clients")
+    owner, _ = await _login_at(db, client, "own-a@test.example.com",
+                               ("client_owner", {"client_id": a}))
+    member = await _contact(db, "client_viewer", client_id=a)
+    db.add(PersonRole(person_id=member, role="staff"))
+    await db.commit()
+    contact = f"/clients/{a}/contacts/{member}"
+    _refused(await client.delete(contact, headers=owner), code="rank_too_low")
+    _refused(await client.patch(contact, headers=owner, json={"tier": "admin"}),
+             code="rank_too_low")
+    assert await _active_roles(db, member) == ["client_viewer", "staff"]
+
+
+async def test_a_partner_role_gives_no_power_over_a_client(client, db, seeded_user):
+    staff = await _headers(client)
+    a, _b = await _two_orgs(client, staff, "/clients")
+    p, _q = await _two_orgs(client, staff, "/partners")
+    both, person_id = await _login_at(db, client, "both@test.example.com",
+                                      ("vendor_owner", {"partner_id": p}),
+                                      ("client_viewer", {"client_id": a}))
+    # neither role grants clients:change, so the guard itself refuses
+    _refused(await client.patch(f"/clients/{a}", headers=both, json={"phone": "1"}))
+    # an override lets them edit the client, still as the viewer they are there
+    admin_id = await _contact(db, "client_admin", client_id=a)
+    db.add(PermissionOverride(person_id=person_id, resource="clients", action="change",
+                              allow=True))
+    await db.commit()
+    assert (await client.patch(f"/clients/{a}", headers=both,
+                               json={"phone": "1"})).status_code == 200
+    _refused(await client.delete(f"/clients/{a}/contacts/{admin_id}", headers=both),
+             code="rank_too_low")
+
+
+@pytest.mark.parametrize("allow", [True, False])
+async def test_an_override_on_change_applies_at_each_client(client, db, seeded_user, allow):
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, "/clients")
+    both, person_id = await _login_at(
+        db, client, "both@test.example.com",
+        ("client_owner", {"client_id": a}), ("client_viewer", {"client_id": b}))
+    db.add(PermissionOverride(person_id=person_id, resource="clients", action="change",
+                              allow=allow))
+    await db.commit()
+    for org_id in (a, b):
+        resp = await client.patch(f"/clients/{org_id}", headers=both, json={"phone": "1"})
+        assert resp.status_code == (200 if allow else 403), resp.text
+        assert (await client.get(f"/clients/{org_id}", headers=both)
+                ).json()["can_change"] is allow
+
+
+@org_kinds
+async def test_can_change_says_what_the_role_at_that_org_allows(
+        client, db, seeded_user, prefix, kind, col):
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, prefix)
+    both, _ = await _login_at(db, client, "both@test.example.com",
+                              (f"{kind}_owner", {col: a}), (f"{kind}_viewer", {col: b}))
+    looker = await _staff_without(db, client, prefix.strip("/"), "change",
+                                  "looker@test.example.com")
+    for headers, want in ((staff, {a: True, b: True}), (both, {a: True, b: False}),
+                          (looker, {a: False, b: False})):
+        rows = (await client.get(prefix, headers=headers)).json()
+        assert {r["id"]: r["can_change"] for r in rows} == want
+        for org_id, can_change in want.items():
+            row = (await client.get(f"{prefix}/{org_id}", headers=headers)).json()
+            assert row["can_change"] is can_change
+    # the row a save answers with says it too
+    resp = await client.patch(f"{prefix}/{a}", headers=both, json={"phone": "1"})
+    assert resp.json()["can_change"] is True
+
+
+async def test_can_change_on_a_partners_children(client, db, seeded_user):
+    staff = await _headers(client)
+    a, b = await _two_orgs(client, staff, "/partners")
+    assert (await client.patch(f"/partners/{b}", headers=staff,
+                               json={"parent_id": a})).json()["can_change"] is True
+    both, _ = await _login_at(db, client, "both@test.example.com",
+                              ("vendor_owner", {"partner_id": a}),
+                              ("vendor_viewer", {"partner_id": b}))
+    [child] = (await client.get(f"/partners/{a}/children", headers=both)).json()
+    assert child["id"] == b and child["can_change"] is False

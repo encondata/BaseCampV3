@@ -1,6 +1,11 @@
 """Row-scope filters: which ROWS a non-global actor may touch, per resource.
 Composes with (does not replace) the action matrix.
 
+A row passes only when the role the actor holds at THAT row's client or
+partner grants the action (SS-675): a role at one organization never opens
+another's rows, and neither does a worker's or external's own role, which
+only opens their own row.
+
 Client groups: at a client where the actor is restricted (an individual, or
 a viewer with group chips; see `AccessInfo.restricted_clients`), assets and
 roster rows are also filtered by their Owner group. `scope_conditions`
@@ -36,28 +41,32 @@ SCOPE_COLUMNS = {
 
 def scope_conditions(
     resource: str, access: AccessInfo, person_id: uuid.UUID,
+    action: str = "view",
 ) -> ColumnElement | None:
-    """None = unrestricted. sa.false() = actor has no scope into this
-    resource (require_permission should already have blocked; defensive)."""
+    """The rows of `resource` on which the actor may do `action`. None =
+    unrestricted (a global actor). sa.false() = no organization's role, nor
+    their own, grants it. A write route that has already found the row
+    viewable asks again with its own action."""
     if access.is_global:
         return None
     cols = SCOPE_COLUMNS.get(resource, {})
     conds: list[ColumnElement] = []
-    if "client" in cols and access.client_ids:
+    clients = access.clients_with(resource, action) if "client" in cols else set()
+    if clients:
         restricted = access.restricted_clients() if resource == "assets" else {}
-        if not restricted:
-            conds.append(cols["client"].in_(access.client_ids))
-        else:
-            plain = sorted(access.client_ids - set(restricted))
-            if plain:
-                conds.append(cols["client"].in_(plain))
-            for client_id, (tier, groups) in sorted(restricted.items()):
-                rule = _asset_rule(client_id, tier, groups)
-                if rule is not None:
-                    conds.append(sa.and_(Asset.client_id == client_id, rule))
-    if "partner" in cols and access.partner_ids:
-        conds.append(cols["partner"].in_(access.partner_ids))
-    if "self" in cols and "self" in access.anchors:
+        plain = sorted(clients - set(restricted))
+        if plain:
+            conds.append(cols["client"].in_(plain))
+        for client_id, (tier, groups) in sorted(restricted.items()):
+            if client_id not in clients:
+                continue
+            rule = _asset_rule(client_id, tier, groups)
+            if rule is not None:
+                conds.append(sa.and_(Asset.client_id == client_id, rule))
+    partners = access.partners_with(resource, action) if "partner" in cols else set()
+    if partners:
+        conds.append(cols["partner"].in_(partners))
+    if "self" in cols and access.self_can(resource, action):
         conds.append(cols["self"] == person_id)
     if not conds:
         return sa.false()

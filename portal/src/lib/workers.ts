@@ -89,7 +89,7 @@ export function workerCellValues(w: { trade: string | null }, colKey: string): s
  *  workers.py: person_not_found / not_a_worker (_require_worker helper),
  *  status_required (NON_NULLABLE_PROFILE_FIELDS), blacklist_requires_note,
  *  rank_too_low, cannot_target_self, unknown_level, partner_not_found,
- *  unknown_status. */
+ *  unknown_status, staff_only_field (a non-staff partner change). */
 /** Global search-box text — every column's cellText joined, so typing
  *  matches whatever a user can already see in the row. */
 export function workerSearchText(w: WorkerItem, levels: WorkerLevelLookup[]): string {
@@ -135,6 +135,7 @@ export const WORKER_ERRORS: Record<string, string> = {
   unknown_level: 'That level no longer exists — pick another.',
   partner_not_found: 'That partner no longer exists.',
   unknown_status: 'That status no longer exists — pick another.',
+  staff_only_field: 'Only staff can change the supplying partner.',
   forbidden: 'You do not have permission to change workers.',
 };
 
