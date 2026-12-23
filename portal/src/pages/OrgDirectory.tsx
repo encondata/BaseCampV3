@@ -415,7 +415,9 @@ export default function OrgDirectory({ cfg }: { cfg: OrgConfig }) {
   const canManage = can(orgResource, 'change');
   // canManage drives the page-level controls; an organization's own controls
   // also need its can_change (the permission alone means "at some org").
-  const canChangeOrg = (o: OrgItem) => canManage && o.can_change;
+  // Only an explicit false says no: during a deploy the API answering may not
+  // send it yet, and it enforces the rule either way.
+  const canChangeOrg = (o: OrgItem) => canManage && o.can_change !== false;
   // Archive/unarchive is a soft delete — the server gates it on `delete`
   // (client_owner / vendor_owner hold `change` on their own org but not this).
   const canArchive = can(orgResource, 'delete');

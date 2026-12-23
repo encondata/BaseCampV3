@@ -192,7 +192,9 @@ export default function StakeholderDetail({ kind }: { kind: 'client' | 'partner'
 
   const [org, setOrg] = useState<OrgItem | null>(null);
   // The permission alone means "at some organization"; can_change is this one.
-  const canChange = can(resource, 'change') && org?.can_change === true;
+  // Only an explicit false says no: during a deploy the API answering may not
+  // send it yet, and it enforces the rule either way. No controls while loading.
+  const canChange = can(resource, 'change') && org !== null && org.can_change !== false;
   // Parent/child links are staff-managed (the API 403s a partner-scoped
   // actor), so the Add child / Remove controls need global scope too.
   const canEditHierarchy = canChange && scope?.global === true;

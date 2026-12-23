@@ -781,7 +781,8 @@ def _make_org_router(  # noqa: C901 — one cohesive factory beats two copies
     ) -> None:
         """End a contact's role here. The rank rule is the one for editing a
         contact (their role at another organization doesn't protect them),
-        except that anyone may remove themselves."""
+        with one exception: it is not applied when someone who may change the
+        organization removes themselves."""
         await _get_org(db, org_id, actor, "change")
         col = getattr(PersonRole, scope_col)
         cur_role = await db.scalar(select(PersonRole.role).where(

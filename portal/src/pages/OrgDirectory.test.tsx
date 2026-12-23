@@ -63,6 +63,7 @@ const jsonResponse = (body: unknown, status = 200) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  auth.godMode = false;
   api.listPartnerTypes.mockResolvedValue([]);
   api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path === '/clients' && !init?.method) return jsonResponse([ORG]);
@@ -616,5 +617,27 @@ it('inline edit mode leaves a view-only row read-only', async () => {
   expect(rows).toHaveLength(2);
   expect(rows[0].querySelectorAll('input, select')).toHaveLength(0);
   expect(rows[1].querySelectorAll('input, select').length).toBeGreaterThan(0);
-  auth.godMode = false;
+});
+
+it('a row from an API that does not send can_change keeps its controls', async () => {
+  auth.global = true;
+  const base = api.apiFetch.getMockImplementation()!;
+  const older: Partial<OrgItem> = { ...ORG };
+  delete older.can_change;
+  api.apiFetch.mockImplementation(async (path: string, init?: RequestInit) =>
+    path === '/clients' && !init?.method ? jsonResponse([older]) : base(path, init));
+  render(
+    <MemoryRouter>
+      <OrgDirectory cfg={{
+        kind: 'client', apiBase: '/clients', title: 'Clients', blurb: '',
+        addLabel: 'Add client', hasType: false,
+      }} />
+    </MemoryRouter>,
+  );
+  const row = (await screen.findByText('Acme')).closest('.dir-row') as HTMLElement;
+  fireEvent.click(row.querySelector('.row-main') as HTMLElement);
+  expect(await within(row).findByRole('button', { name: '+ Add contact' })).toBeTruthy();
+  expect(within(row).getByRole('button', { name: 'Edit client' })).toBeTruthy();
+  expect((within(row).getByRole('button', { name: 'Add photo' }) as HTMLButtonElement).disabled)
+    .toBe(false);
 });

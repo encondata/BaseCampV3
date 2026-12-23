@@ -568,3 +568,31 @@ it('a partner this login can only view offers no Add child', async () => {
   expect(await screen.findByText('Kid Co')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add child' })).toBeNull();
 });
+
+it('an organization from an API that does not send can_change keeps its controls', async () => {
+  const older: Partial<OrgItem> = org();
+  delete older.can_change;
+  api.getOrg.mockResolvedValue(older);
+  api.listInitiatives.mockResolvedValue([]);
+  api.listOrgContacts.mockResolvedValue([]);
+  api.listPartnerTypes.mockResolvedValue([]);
+
+  renderPage();
+
+  const notes = await screen.findByTestId('notes-panel');
+  expect(notes.getAttribute('data-can-write')).toBe('true');
+  expect(logoButton().disabled).toBe(false);
+});
+
+it('shows no organization controls while the organization is loading', () => {
+  api.getOrg.mockReturnValue(new Promise(() => {}));
+  api.listInitiatives.mockResolvedValue([]);
+  api.listOrgContacts.mockResolvedValue([]);
+  api.listPartnerTypes.mockResolvedValue([]);
+
+  renderPage();
+
+  expect(screen.getByText('Loading…')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Add photo' })).toBeNull();
+  expect(screen.queryByTestId('notes-panel')).toBeNull();
+});
