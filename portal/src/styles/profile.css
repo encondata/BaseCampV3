@@ -3,7 +3,7 @@
    user-menu-and-account.md §5), V3 theme. Fluid width.
    ============================================================ */
 
-.me-tabs { margin: 14px 0 18px; }
+.me-tabs { margin: 14px 0 18px; flex-wrap: wrap; }
 .profile-full { margin-top: 18px; }
 
 .profile-hero {
