@@ -11,7 +11,7 @@
 import * as XLSX from 'xlsx';
 
 import type { MoveAssetTemplateColumn } from './api';
-import { mostlyIps, sensitiveKind } from './ftSensitive';
+import { hasIp, isPlaceholder, mostlyIps, sensitiveKind } from './ftSensitive';
 
 export interface SheetData {
   name: string;
@@ -43,6 +43,8 @@ export interface Conversion {
   /** Each header in the file → the client's own; null for the Serial Number column we add. */
   names: Record<string, string | null>;
   blankRows: number;
+  /** The client's row number of a second table's header, which ends `rows`. */
+  secondTableRow: number | null;
   /** The client's headers of the columns kept as extras, and of those left out. */
   kept: string[];
   stripped: string[];
@@ -148,10 +150,58 @@ function freeName(name: string, taken: Set<string>): string {
   return free;
 }
 
+/** What a second header row is told by: text that labels a column and never
+ *  fills one. Sensitive words won't do, because values have them too (switch
+ *  mgmt-sw1, host web-01-ilo). */
+const LABELS = ['host', 'hostname', 'host name', 'server name', 'device name', 'name', 'serial', 'serial no',
+  's n', 'sn', 'service tag', 'make', 'manufacturer', 'model', 'rack', 'ru'];
+
+interface TableBody {
+  rows: string[][];
+  secondTableRow: number | null;
+  /** The table's own header comes again further down. */
+  repeatsHeader: boolean;
+}
+
+/** The rows of the table under a header: up to the header of a second table on
+ *  the sheet, whose values would land under the wrong columns. The same header
+ *  repeated counts as a blank row. */
+function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTemplateColumn[]): TableBody {
+  const ours = template.filter((t) => !isCableHeader(t.header)).flatMap((t) => [t.header, ...t.aliases]);
+  const labels = new Set([...LABELS, ...ours.map(normalize)]);
+  const header = (rows[headerIndex] ?? []).map((v) => v.toLowerCase());
+  // no label has a digit in it, so most cells need no closer look
+  const isLabel = (text: string) => text !== '' && !/\d/.test(text) && labels.has(normalize(text));
+  const isAddressHeader = (text: string, r: number, c: number) => sensitiveKind(text) === 'ip'
+    && hasIp(rows.slice(r + 1).find((row) => !isPlaceholder(row[c] ?? ''))?.[c] ?? '');
+  const isHeader = (row: string[], r: number) => {
+    const count = row.filter(isLabel).length;
+    return count >= 2 || (count === 1 && row.some((v) => sensitiveKind(v)))
+      || row.some((v, c) => isAddressHeader(v, r, c));
+  };
+
+  const body: string[][] = [];
+  let repeatsHeader = false;
+  for (let r = headerIndex + 1; r < rows.length; r++) {
+    const row = rows[r];
+    if (row.filter((v) => v !== '').length < 2) body.push(row);
+    else if (row.every((v, c) => v === '' || v.toLowerCase() === header[c])) {
+      repeatsHeader = true;
+      body.push([]);
+    } else if (isHeader(row, r)) return { rows: body, secondTableRow: r + 1, repeatsHeader };
+    else body.push(row);
+  }
+  return { rows: body, secondTableRow: null, repeatsHeader };
+}
+
+const isBlankRow = (row: string[]) => row.every((v) => v === '');
+
 /** The columns that a sensitive title reaches, in the header row or a group row
  *  above it: all that its merged cell covers, or, typed over the first of its
- *  columns only, each one up to the next title. In the header row that means
- *  the headerless ones, as a CSV leaves of a merged header. */
+ *  columns only, each one up to the next title. Typed titles count only in the
+ *  rows that touch the header, or a line of project details further up would
+ *  reach the whole table. In the header row a title reaches the headerless
+ *  columns after it, as a CSV leaves of a merged header. */
 function columnsUnderSensitive({ rows, merges }: SheetData, headerIndex: number, width: number): Set<number> {
   const firstUsed = rows.reduce((least, r) => {
     const at = r.findIndex((v) => v !== '');
@@ -159,7 +209,9 @@ function columnsUnderSensitive({ rows, merges }: SheetData, headerIndex: number,
   }, Infinity);
   const mergeAt = new Map(merges.map((m) => [XLSX.utils.encode_cell(m.s), m]));
   const reached = new Set<number>();
-  rows.slice(0, headerIndex + 1).forEach((row, r) => {
+  const above = rows.slice(0, headerIndex);
+  const lastBlank = above.map(isBlankRow).lastIndexOf(true);
+  [...above, rows[headerIndex] ?? []].forEach((row, r) => {
     const isHeader = r === headerIndex;
     // the sheet's own title ("IP Migration 2026") is not a group's
     if (!isHeader && row[firstUsed] && row.filter((v) => v !== '').length === 1) return;
@@ -169,7 +221,7 @@ function columnsUnderSensitive({ rows, merges }: SheetData, headerIndex: number,
         const merge = mergeAt.get(XLSX.utils.encode_cell({ r, c }));
         const sensitive = sensitiveKind(row[c]) !== null;
         if (merge && sensitive) for (let i = c; i <= merge.e.c; i++) reached.add(i);
-        open = sensitive && (isHeader || !merge);
+        open = sensitive && (isHeader || (!merge && r > lastBlank));
       }
       if (open) reached.add(c);
     }
@@ -182,7 +234,7 @@ export function sourceColumns(
 ): SourceColumn[] {
   const { rows } = sheet;
   const header = rows[headerIndex] ?? [];
-  const body = rows.slice(headerIndex + 1);
+  const body = tableBody(rows, headerIndex, template).rows;
   let width = header.length;
   for (const r of body) if (r.length > width) width = r.length;
   const reached = columnsUnderSensitive(sheet, headerIndex, width);
@@ -251,6 +303,8 @@ export function readyForImport(
   const fields = columns.map((c) => ourField(c.header, template));
   if (fields.includes(null) || !fields.includes('serial_number')) return null;
   if (new Set(fields).size < fields.length) return null;     // the importer would keep only the last
+  const table = tableBody(first.rows, 0, template);
+  if (table.secondTableRow !== null || table.repeatsHeader) return null;
   return columns.some((c) => sensitiveKind(c.header) && c.samples.length) ? 'cables' : 'as-is';
 }
 
@@ -368,8 +422,9 @@ export function convertRows(
     });
   }
 
+  const table = tableBody(rows, headerIndex, template);
   let blankRows = 0;
-  const out = rows.slice(headerIndex + 1).map((r) => {
+  const out = table.rows.map((r) => {
     if (columns.every((c) => (r[c.index] ?? '') === '')) { blankRows++; return []; }
     return file.map(({ source }) => (source ? r[source.index] ?? '' : ''));
   });
@@ -378,6 +433,7 @@ export function convertRows(
     rows: out,
     names: Object.fromEntries(file.map((c) => [c.header, c.source?.header ?? null])),
     blankRows,
+    secondTableRow: table.secondTableRow,
     kept: extras.map((c) => c.header),
     stripped,
   };

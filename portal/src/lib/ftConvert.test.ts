@@ -457,6 +457,10 @@ describe('readyForImport', () => {
   ])('is not ready with %s', (_, rows) => {
     expect(ready(rows)).toBeNull();
   });
+  it('is not ready with a second table, or its header repeated, further down', () => {
+    expect(ready([...OURS, ['', '', '', ''], ['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']])).toBeNull();
+    expect(ready([...OURS, OURS[0], ['SN2', 'web-02', '', '']])).toBeNull();
+  });
   it('is not ready with a second sheet of data', () => {
     expect(ready(OURS, sheet([['x']], 'Sheet2'))).toBeNull();
     expect(ready(OURS, sheet([['Host', 'IDRAC IP']], 'Reference'))).toBeNull();
@@ -497,6 +501,7 @@ describe('convertRows', () => {
         'Destination Rack': 'Future Rack', 'Owner (client)': 'Owner', Notes: 'Notes',
       },
       blankRows: 0,
+      secondTableRow: null,
       kept: ['Owner', 'Notes'],
       stripped: ['DATA 1', 'IDRAC IP'],
     });
@@ -679,11 +684,92 @@ describe('columns under a DATA, MGMT or IP title', () => {
     expect(conv.stripped).toEqual(['Switch', 'Port']);
   });
 
+  it('counts a typed title only in the rows that touch the header', () => {
+    const info = [['Client', 'Acme', '', ''], ['Project', 'Data Migration 2026', '', '']];
+    const table = [['Hostname', 'S/N', 'Future Rack', 'Notes'], ['web-01', 'SN1', 'R1', 'n']];
+    const apart = fromFile([...info, ['', '', '', ''], ...table], [], 'xlsx');
+    expect(apart.flagged).toEqual([]);
+    expect(apart.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 2: 'Destination Rack' });
+    // with no blank row between, it can't be told from a group title
+    expect(fromFile([...info, ...table], [], 'xlsx').flagged).toEqual(['S/N', 'Future Rack', 'Notes']);
+  });
+
+  it('counts a merged title in any row above the header', () => {
+    const [groups, ...table] = GROUPS;
+    const { conv } = fromFile([groups, ['', '', '', '', '', ''], ...table], ['C1:D1', 'E1:F1'], 'xlsx');
+    expect(conv.stripped).toEqual(['Switch', 'Port', 'Switch (2)', 'Port (2)']);
+  });
+
   it('lets any other group row change nothing', () => {
     const table = [['S/N', 'Rack', 'RU', 'Rack', 'RU'], ['SN1', 'R1', '4', 'R2', '8']];
     const { conv, flagged } = fromFile([['', 'Current', '', 'Future', ''], ...table], ['B1:C1', 'D1:E1'], 'xlsx');
     expect(flagged).toEqual([]);
     expect(conv).toEqual(fromFile(table, [], 'xlsx').conv);
+  });
+});
+
+describe('a second table below the first', () => {
+  const FIRST = [['S/N', 'Hostname', 'Future Rack', 'Zone'], ['SN1', 'web-01', 'R9', 'z1'], ['', '', '', '']];
+
+  it('ends the table there, and nothing from it is in the file', () => {
+    const { conv, columns } = fromFile([
+      ...FIRST, ['Host', 'S/N', 'IDRAC IP', 'DATA 1'], ['web-01', 'SN1', '10.0.0.1', 'sw1:eth7'],
+      ['web-02', 'SN2', '10.0.0.2', 'sw1:eth8'],
+    ], [], 'xlsx');
+    expect(conv.secondTableRow).toBe(4);
+    expect(conv.rows).toEqual([['SN1', 'web-01', 'R9', 'z1'], []]);
+    expect(columns.map((c) => c.samples)).toEqual([['SN1'], ['web-01'], ['R9'], ['z1']]);
+    expect(columns.some((c) => c.ipValues)).toBe(false);
+    expect(JSON.stringify([columns, conv, written(conv)])).not.toMatch(/10\.0|sw1|IDRAC|DATA/);
+  });
+
+  it('gives its row number in the sheet as the client sent it', () => {
+    const rows = [['Acme list', '', '', ''], ...FIRST, ['Hostname', 'iDRAC', '', ''], ['web-01', '10.0.0.1', '', '']];
+    expect(convert(rows, {}, 1).secondTableRow).toBe(5);
+  });
+
+  it.each<[string, string[][]]>([
+    ['one address column', [['Host', 'S/N', 'IDRAC IP', ''], ['web-01', 'SN1', '10.0.0.1', '']]],
+    ['a host and its iDRAC', [['Hostname', 'iDRAC', '', ''], ['web-01', '10.0.0.1', '', '']]],
+    ['one port column', [['Host', 'S/N', 'DATA 1', 'Notes'], ['web-01', 'SN1', 'sw1:1', 'x']]],
+    ['one label and a port column', [['Device Name', 'Vlan', 'MGMT Port', ''], ['web-01', '7', 'gi0/3', '']]],
+    ['no label, but addresses', [['Box', 'OOB IP', '', ''], ['web-01', 'N/A', '', ''], ['web-02', '10.0.0.2', '', '']]],
+    ['our own headers', [['Serial Number', 'Owner', '', ''], ['SN1', 'ann', '', '']]],
+  ])('knows one with %s', (_, second) => {
+    expect(convert([...FIRST, ...second]).secondTableRow).toBe(4);
+  });
+
+  it.each<[string, string[][]]>([
+    ['our template with management switch names', [['Serial Number', 'Asset Name', 'Mgmt 1', 'Mgmt 2'],
+      ['SN1', 'web-01', 'mgmt-sw1:1', 'mgmt-sw2:1']]],
+    ['data and management switch names', [['Hostname', 'S/N', 'DATA 1', 'DATA 2', 'MGMT'],
+      ['web-01', 'SN1', 'data-sw1:1', 'data-sw2:1', 'mgmt-sw1:1']]],
+    ['eight cable columns', [
+      ['Hostname', 'S/N', 'Make', 'Model', 'Rack', 'RU', 'Future Rack', 'Future RU',
+        'DATA 1', 'DATA 2', 'DATA 3', 'DATA 4', 'DATA 5', 'DATA 6', 'MGMT 1', 'MGMT 2'],
+      ['web-01', 'SN1', 'Dell', 'R740', 'R1', '4', 'R9', '8', 'DATA-SW01 p1', 'DATA-SW02 p1', 'DATA-SW03 p1',
+        'DATA-SW04 p1', 'DATA-SW05 p1', 'DATA-SW06 p1', 'MGMT-SW01 p1', 'MGMT-SW02 p1']]],
+    ['iLO names', [['Hostname', 'S/N', 'iLO Name', 'MGMT'], ['web-01', 'SN1', 'web-01-ilo', 'mgmt-sw1:1']]],
+    ['Management as an owner', [['S/N', 'Name', 'Owner'], ['SN1', 'web-01', 'Management']]],
+    ['data hosts of a data team', [['Name', 'Owner', 'S/N'], ['data-lake-01', 'Data Platform', 'SN1']]],
+    ['a lone label', [['S/N', 'Name'], ['Rack', ''], ['SN1', 'web-01']]],
+  ])('does not take a row of values for one: %s', (_, rows) => {
+    const conv = convert(rows);
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.rows).toHaveLength(rows.length - 1);
+    expect(conv.blankRows).toBe(0);
+  });
+
+  it('reads on past the same header repeated, with every row at its own number', () => {
+    const { conv, columns } = fromFile([
+      ['S/N', 'Hostname', 'IDRAC IP', 'Notes'], ['SN1', 'web-01', '10.0.0.1', 'a'],
+      ['s/n', 'HOSTNAME', 'IDRAC IP', ''], ['SN2', 'web-02', '10.0.0.2', 'b'],
+    ], [], 'xlsx');
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.rows).toEqual([['SN1', 'web-01', 'a'], [], ['SN2', 'web-02', 'b']]);
+    expect(conv.blankRows).toBe(1);
+    expect(columns[0].samples).toEqual(['SN1', 'SN2']);
+    expect(written(conv)[0].rows[3]).toEqual(['SN2', 'web-02', 'b']);
   });
 });
 

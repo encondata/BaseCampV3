@@ -132,9 +132,9 @@ a person matches it. Browser only. Placeholders such as `N/A`, `TBD`, `DHCP` and
 **Columns under a sensitive title (call, added during the build).** A column whose
 own header says nothing (`Switch`, `Port`, or blank) is treated the same way when a
 DATA, MGMT or IP title covers it: one merged over it in the header row or above,
-one typed in a row above over the first column of its group, or the header to the
-left of a blank one, which is what a CSV leaves of a merged header. A column of
-ours keeps its match. A row above the header whose only cell is in the first used
+one typed over the first column of its group, in a row above with no blank row
+between, or the header to the left of a blank one, which is what a CSV leaves of a
+merged header. A column of ours keeps its match. A row above the header whose only cell is in the first used
 column is the sheet's title and says nothing about its columns.
 
 What happens to them:
@@ -179,6 +179,13 @@ For these files only the Data and Mgmt choices are remembered, so the next versi
 passes too.
 
 Anything else is a raw F-T and goes through the match step.
+
+**A second table further down the sheet (call, added during the build)** ends the
+first: nothing from its header row on is read, and the row's number is kept so the
+page can say so. A header row is told by its labels (`Host`, `S/N`, our own
+headers): two of them, or one beside a DATA, MGMT or IP name. An IP name with an
+address below it is enough. The table's own header repeated is read as a blank row.
+A file with either is a raw F-T, even in our template.
 
 ### 4. The cleaned file
 

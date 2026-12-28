@@ -12,6 +12,10 @@ const CONTROLLERS = /^(idrac|ilo|ipmi|bmc)/;           // out-of-band management
 const DATA = /^data\d*$/;
 const CENTER = /^(center|centre)\d*$/;
 
+/** Every sensitive word has one of these in it. A quick no matters because a
+ *  sheet's cells are checked too, not only its headers. */
+const HINT = /ip|idrac|ilo|bmc|data|mgmt|management/i;
+
 const words = (header: string): string[] =>
   header.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter(Boolean);
 
@@ -25,6 +29,7 @@ const isData = (list: string[]): boolean => list.some((w, i) =>
   w.startsWith('dataport') || (DATA.test(w) && !CENTER.test(list[i + 1] ?? '')));
 
 export function sensitiveKind(header: string): 'ip' | 'data' | 'mgmt' | null {
+  if (!HINT.test(header)) return null;
   // judged as written and with run-together names split: splitting alone
   // would break iDRAC and iLO
   const forms = [words(header), words(splitCamel(header))];
@@ -47,13 +52,16 @@ function isIpv6(value: string): boolean {
     && (halves.length === 1 ? groups.length === 8 : halves.length === 2 && groups.length < 8);
 }
 
+/** The value is an IPv6 address, or has an IPv4 one in it. */
+export const hasIp = (value: string): boolean => IPV4.test(value) || isIpv6(value);
+
 /** What people type for "no address": one of these, or no letter or digit at all. */
-const isPlaceholder = (value: string): boolean =>
+export const isPlaceholder = (value: string): boolean =>
   /^(n\/a|na|none|null|tbd|unknown|dhcp)$/i.test(value.trim()) || !/[\p{L}\p{N}]/u.test(value);
 
 /** More than half of the filled values are an IP address. A placeholder does
  *  not count as filled. */
 export function mostlyIps(values: string[]): boolean {
   const filled = values.filter((v) => !isPlaceholder(v));
-  return filled.filter((v) => IPV4.test(v) || isIpv6(v)).length * 2 > filled.length;
+  return filled.filter(hasIp).length * 2 > filled.length;
 }
