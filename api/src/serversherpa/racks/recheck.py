@@ -11,7 +11,8 @@ same way the importer always has; this is not a manual status edit and
 does not go through record_status_edit. They are not dated (`status_at`)
 either: had a scan that arrives late come in time, the row would have
 progressed and kept its status, so it may still overwrite one of these.
-The caller owns the commit.
+The rows are read again from the database: an import read them when it
+started, and a scan may have moved one on since. The caller owns the commit.
 """
 
 import uuid
@@ -34,7 +35,8 @@ async def recheck_placement(db: AsyncSession, initiative_id: uuid.UUID) -> dict:
                AssetModel.ru_size, AssetModel.form_factor)
         .join(Asset, Asset.id == InitiativeAsset.asset_id)
         .outerjoin(AssetModel, AssetModel.id == Asset.model_id)
-        .where(InitiativeAsset.initiative_id == initiative_id))).all()
+        .where(InitiativeAsset.initiative_id == initiative_id)
+        .execution_options(populate_existing=True))).all()
 
     placed: list[Placed] = []
     for ia, name, serial, ru_size, form_factor in rows:

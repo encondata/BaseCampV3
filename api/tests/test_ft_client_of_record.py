@@ -237,7 +237,7 @@ async def test_duplicate_conflict_serial_one_choice(db):
                                               "sn-stay": _pick("skip", bravo)})
     by_row = {d["row"]: d for d in result["details"]}
     assert by_row[2]["status"] == "created" and "client_moved_from" in by_row[2]
-    assert by_row[4]["status"] == "updated"               # same device, already moved
+    assert by_row[4]["status"] == "unchanged"             # same device, already moved
     assert by_row[3]["status"] == by_row[5]["status"] == "skipped"
     assert result["summary"]["moved"] == 1
     assert result["summary"]["skipped"] == 2

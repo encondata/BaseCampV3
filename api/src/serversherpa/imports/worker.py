@@ -21,12 +21,13 @@ every BATCH_SIZE rows, so killing the worker mid-job loses at most one
 uncommitted batch; the other two kinds run in one transaction and lose
 everything they had done. The job sits 'running' with nobody beating for it
 (`_beating`), and within minutes any worker's `recover_stale` puts it back in
-the queue, to run again from the first row. That second run writes the rows
-the first one saved once more: same serials (`_settle_serials`), and each
-status back to `loaded_in_system`. A job found, or claimed again, only hours
-later is failed instead, because by then its assets have moved on, and so is
-one that has stopped more than `MAX_REQUEUES` times. One somebody asked to
-cancel is canceled."""
+the queue, to run again from the first row. That second run finds the rows
+the first one saved (same serials, `_settle_serials`) and has nothing to
+change on them: no status is touched, and each F-T record still says what the
+job as a whole changed (`ft_record.record`). A job found, or claimed again,
+only hours later is failed instead, because by then people may have edited
+those rows, and so is one that has stopped more than `MAX_REQUEUES` times.
+One somebody asked to cancel is canceled."""
 
 import asyncio
 import contextlib

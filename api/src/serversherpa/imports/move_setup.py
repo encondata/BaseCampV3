@@ -420,6 +420,7 @@ async def apply_job(db: AsyncSession, job: ImportJob, plan: Plan, *,
               changes={"source": "move_setup", "draft_id": str(job.id),
                        "assets_created": summary.get("created", 0),
                        "assets_updated": summary.get("updated", 0),
+                       "assets_unchanged": summary.get("unchanged", 0),
                        "assets_left_out": summary.get("review", 0) + summary.get("errors", 0)
                                            + summary.get("skipped", 0),
                        "crates": len(crates), "trucks": len(trucks)})
