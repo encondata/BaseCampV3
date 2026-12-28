@@ -329,6 +329,21 @@ export function secondTableHeadings(
   return headings;
 }
 
+/** The columns that are mostly addresses in a second table, by index. In the
+ *  whole list they can be a few under many other values. `header` is that
+ *  table's `secondTableHeader`, and `listRows` has its `secondTableRow`. It
+ *  ends at the next header, also where that is the list's own again. */
+export function secondTableIpColumns(
+  { rows }: SheetData, headerIndex: number, header: number,
+  template: MoveAssetTemplateColumn[], listRows: ReadonlySet<number>,
+): number[] {
+  const below = tableBody(rows, headerIndex, template, listRows).rows.slice(header - headerIndex - 1);
+  const again = below.findIndex((r) => r.length === 0);       // tableBody has the list's own header as []
+  const body = again === -1 ? below : below.slice(0, again);
+  const width = body.reduce((w, r) => Math.max(w, r.length), 0);
+  return Array.from({ length: width }, (_, c) => c).filter((c) => mostlyIps(body.map((r) => r[c] ?? '')));
+}
+
 /** The client's columns. `listRows` are the rows, by the client's own number
  *  (`secondTableRow`), that a person says are in the list: give convertRows the
  *  same ones. */

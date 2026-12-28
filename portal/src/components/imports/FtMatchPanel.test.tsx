@@ -393,6 +393,65 @@ describe('a second table', () => {
     expect(lines().filter((l) => l!.startsWith('Notes'))).toEqual([]);
   });
 
+  describe('with addresses in a column that has a harmless name', () => {
+    const fromRow = (theirs: string, row: number, target: string) =>
+      `${theirs} is mostly IP addresses from row ${row} on and is matched to ${target}. Skip it if they shouldn't be saved.`;
+    /** Four assets, and a second table with its header on row 6. */
+    const listOf = (header: string, heading: string, ips: string[], first = ['a', 'b', 'c', 'd']) => [
+      ['Hostname', 'S/N', header], ...first.map((v, i) => [`web-0${i}`, `SN${i}`, v]),
+      ['Device Name', 'Serial', heading], ...ips.map((ip, i) => [`core-0${i}`, `C${i}`, ip])];
+    const IPS = ['10.9.0.1', '10.9.0.2'];
+
+    it('names the column when it is matched, before or after, and not once it is skipped', async () => {
+      await open(listOf('Notes', 'Rack', IPS));
+      click('Row 6 is part of this list');
+      expect(lines()).toEqual([]);
+      expect(chipsOf('Notes')).toEqual(['Not saved']);
+      expect((await written()).flat().join()).not.toContain('10.9.0');
+      pick('Notes', 'Owner');
+      expect(lines()).toEqual([fromRow('Notes', 6, 'Owner')]);
+      expect((await written()).flat()).toContain('10.9.0.2');
+      pick('Notes', 'Data 1');
+      expect(lines()).toEqual([fromRow('Notes', 6, 'Data 1')]);
+      pick('Notes', 'Skip');
+      expect(lines()).toEqual([]);
+
+      await open(listOf('Notes', 'Rack', IPS), await remember(listOf('Notes', 'Rack', []).slice(0, 5), { Notes: 'Owner' }));
+      expect(lines()).not.toContain(fromRow('Notes', 6, 'Owner'));
+      click('Row 6 is part of this list');
+      expect(chipsOf('Notes')).toEqual(['Remembered']);
+      expect(lines()).toEqual([fromRow('Notes', 6, 'Owner')]);
+    });
+
+    it('says nothing of racks, nor of a port column', async () => {
+      await open(listOf('Rack', 'Rack', ['14.2.3.10', '14.2.3.11']));
+      click('Row 6 is part of this list');
+      expect(comboOf('Rack').value).toBe('Source Rack');
+      expect(lines()).toEqual([]);
+      pick('Rack', 'Owner');
+      expect(lines()).toEqual([fromRow('Rack', 6, 'Owner')]);
+
+      await open(listOf('DATA 1', 'Rack', IPS));
+      click('Row 6 is part of this list');
+      pick('DATA 1', 'Data 1');
+      expect(lines()).toEqual([]);
+    });
+
+    it('has one line for a column that has another about its addresses or its heading', async () => {
+      await open(listOf('Notes', 'iDRAC IP', IPS));
+      pick('Notes', 'Owner');
+      click('Row 6 is part of this list');
+      expect(lines()).toEqual([headed('Notes', 6, 'Owner')]);
+
+      await open(listOf('Notes', 'Rack', IPS, ['a', '10.9.0.7', '10.9.0.8']));
+      pick('Notes', 'Owner');
+      const ofAll = "Notes is mostly IP addresses and is matched to Owner. Skip it if they shouldn't be saved.";
+      expect(lines()).toContain(ofAll);
+      click('Row 5 is part of this list');
+      expect(lines()).toEqual([ofAll]);
+    });
+  });
+
   it('says how to read a heading of two rows, and shows six cells at most', async () => {
     await open([LIST[0], ['Name', 'Serial', 'Rack', 'Model', 'Make', 'Host', 'Port'], ...LIST.slice(1)]);
     expect(lines()).toEqual([

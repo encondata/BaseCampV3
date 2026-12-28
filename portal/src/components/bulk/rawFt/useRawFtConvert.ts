@@ -13,7 +13,7 @@ import * as XLSX from 'xlsx';
 import type { FtMatches, FtUpload, MoveAssetTemplateColumn } from '../../../lib/api';
 import {
   columnFate, convertRows, convertedFilename, convertedWorkbook, readWorkbook, readyForImport,
-  secondTableHeadings, sheetHasData, sourceColumns, type ColumnMapping, type Conversion, type SheetData,
+  secondTableHeadings, secondTableIpColumns, sheetHasData, sourceColumns, type ColumnMapping, type Conversion, type SheetData,
 } from '../../../lib/ftConvert';
 import {
   applyMatches, buildMatches, matchingSheets, pickHeaderRow, pickSheet as sheetToRead, type AppliedMatches,
@@ -42,13 +42,15 @@ interface LoadedList {
   listRows: ReadonlySet<number>;
   /** The columns with a DATA, MGMT or IP heading in those rows, by index, and the row it is in. */
   joinedHeadings: ReadonlyMap<number, number>;
+  /** The columns that are mostly addresses in one of the tables in those rows, by index, and the row of its header. */
+  joinedIps: ReadonlyMap<number, number>;
   /** Its columns are as they read with those rows. */
   applied: AppliedMatches;
 }
 
 const NO_WORKBOOK: Workbook = { sheets: [], ready: null };
 const NOTHING_APPLIED = applyMatches([], [], null);
-const NO_HEADINGS: ReadonlyMap<number, number> = new Map();
+const NONE_JOINED: ReadonlyMap<number, number> = new Map();
 
 /** Match the columns that only show up now that more rows are in the list, as
  *  if they had been there when it was loaded; the others keep what they have.
@@ -130,7 +132,7 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     const { secondTableRow } = convertRows(sheet, headerRow - 1, matches.columns, matches.mapping, template);
     setList({
       sheet, headerRow, ready, saved: remembered, listNames, listRows: new Set(),
-      joinedHeadings: NO_HEADINGS, applied: matches,
+      joinedHeadings: NONE_JOINED, joinedIps: NONE_JOINED, applied: matches,
       needsMatch: ready !== 'as-is' && (!matches.complete || secondTableRow !== null || listNames.length > 1),
     });
     setHeaderText(String(headerRow));
@@ -184,8 +186,9 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
   /** The row reported as another table's is one of this list: read on from it.
    *  The person's matches stay. So does what is held back: more rows can make a
    *  column of addresses look harmless, and nobody was asked about that. What
-   *  that table has under a DATA, MGMT or IP heading is held back as well,
-   *  whatever the column is called at the top of this list. */
+   *  that table has under a DATA, MGMT or IP heading is held back as well, and
+   *  so is a column that is mostly addresses in it, whatever the column is
+   *  called and has at the top of this list. */
   const addSecondTable = () => {
     const row = conversion?.secondTableRow;
     const header = conversion?.secondTableHeader;
@@ -193,12 +196,16 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     const listRows = new Set(list.listRows).add(row);
     const joinedHeadings = new Map([
       ...secondTableHeadings(list.sheet, row, header, template), ...list.joinedHeadings]);
+    const joinedIps = new Map([
+      ...secondTableIpColumns(list.sheet, list.headerRow - 1, header, template, listRows)
+        .map((index): [number, number] => [index, header]),
+      ...list.joinedIps]);
     const wasHeldBack = new Set(columns.filter((c) => columnFate(c, '') === 'stripped').map((c) => c.index));
     const read = applyMatches(sourceColumns(list.sheet, list.headerRow - 1, template, listRows), template, list.saved);
     const marked = read.columns.map((c) => (
-      wasHeldBack.has(c.index) || joinedHeadings.has(c.index) ? { ...c, wasStripped: true } : c));
+      [wasHeldBack, joinedHeadings, joinedIps].some((held) => held.has(c.index)) ? { ...c, wasStripped: true } : c));
     const joined = matchJoined(applied, { ...read, columns: marked }, mapping);
-    setList({ ...list, listRows, joinedHeadings, applied: joined.applied });
+    setList({ ...list, listRows, joinedHeadings, joinedIps, applied: joined.applied });
     setMapping(joined.mapping);
   };
 
@@ -266,7 +273,10 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     newColumns: list?.saved ? applied.fresh : [],
     /** The columns with a DATA, MGMT or IP heading in the rows that a person added to the list,
      *  by index, and the client's number of the row it is in. */
-    joinedHeadings: list?.joinedHeadings ?? NO_HEADINGS,
+    joinedHeadings: list?.joinedHeadings ?? NONE_JOINED,
+    /** The columns that are mostly addresses in a table that a person added to the list, by index,
+     *  and the client's number of its header row. */
+    joinedIps: list?.joinedIps ?? NONE_JOINED,
     /** A person has to look at the matches before the file is used. Decided when
      *  a file, sheet or header row is loaded, not again as the person edits. */
     needsMatch: list?.needsMatch ?? false,

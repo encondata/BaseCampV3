@@ -19,11 +19,15 @@ type Convert = ReturnType<typeof useRawFtConvert>;
 const PREVIEW_CELLS = 6;
 const RACKS = ['source_rack', 'destination_rack'];
 
+/** Whether a match of a column of addresses needs a look: not one to a rack,
+ *  whose name can look like one, nor of a port column. An IP column has no target. */
+const asksAboutIps = (col: SourceColumn, target: MoveAssetTemplateColumn): boolean =>
+  sensitiveKind(col.header) === null && !RACKS.includes(target.field);
+
 /** Why a match needs a look, or null: the reasons of `applied.check`
  *  (lib/ftMatches.ts), for a match the person makes here too. */
 function checkLine(col: SourceColumn, target: MoveAssetTemplateColumn, remembered: boolean): string | null {
-  const isPort = sensitiveKind(col.header) !== null;          // an IP column has no target
-  if (col.ipValues && !isPort && !RACKS.includes(target.field)) {
+  if (col.ipValues && asksAboutIps(col, target)) {
     return `${col.header} is mostly IP addresses and is matched to ${target.header}. Skip it if they shouldn't be saved.`;
   }
   if (col.underSensitive && !sensitiveKind(target.header)) {
@@ -35,13 +39,22 @@ function checkLine(col: SourceColumn, target: MoveAssetTemplateColumn, remembere
   return null;
 }
 
-/** A matched column that has a DATA, MGMT or IP heading further down, in rows
- *  that were another table's until a person said they are in the list. */
-function headingLine(col: SourceColumn, target: MoveAssetTemplateColumn, { joinedHeadings }: Convert): string | null {
-  const row = joinedHeadings.get(col.index);
-  return row && !sensitiveKind(target.header)
-    ? `${col.header} has a DATA, MGMT or IP heading in row ${row} and is matched to ${target.header}. Skip it if it shouldn't be saved.`
-    : null;
+/** A matched column that has a DATA, MGMT or IP heading further down, or else
+ *  mostly addresses, in rows that were another table's until a person said
+ *  they are in the list. checkLine has said so of one that is mostly addresses
+ *  in the whole list. */
+function joinedLine(
+  col: SourceColumn, target: MoveAssetTemplateColumn, { joinedHeadings, joinedIps }: Convert,
+): string | null {
+  const heading = joinedHeadings.get(col.index);
+  if (heading && !sensitiveKind(target.header)) {
+    return `${col.header} has a DATA, MGMT or IP heading in row ${heading} and is matched to ${target.header}. Skip it if it shouldn't be saved.`;
+  }
+  const ips = joinedIps.get(col.index);
+  if (ips && !col.ipValues && asksAboutIps(col, target)) {
+    return `${col.header} is mostly IP addresses from row ${ips} on and is matched to ${target.header}. Skip it if they shouldn't be saved.`;
+  }
+  return null;
 }
 
 /** Matched as it was last time, and not changed since. */
@@ -76,7 +89,7 @@ export default function FtMatchPanel({ convert, template }: {
   const checks = ordered.flatMap((col) => {
     const target = template.find((t) => t.header === mapping[col.index]);
     if (!target) return [];
-    return [checkLine(col, target, isRemembered(col, convert)), headingLine(col, target, convert)].flatMap((l) => l ?? []);
+    return [checkLine(col, target, isRemembered(col, convert)), joinedLine(col, target, convert)].flatMap((l) => l ?? []);
   });
   return (
     <div className="bulk-import ftc-pane">

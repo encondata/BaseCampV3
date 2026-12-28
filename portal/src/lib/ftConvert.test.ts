@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MoveAssetTemplateColumn } from './api';
 import {
   CONVERTED_SHEET, columnFate, convertRows, convertedFilename, convertedWorkbook, detectHeaderRow,
-  keywordField, normalize, ourField, readWorkbook, readyForImport, secondTableHeadings,
+  keywordField, normalize, ourField, readWorkbook, readyForImport, secondTableHeadings, secondTableIpColumns,
   sheetHasData, sourceColumns, suggestMapping, targetsFor, type ColumnMapping, type SourceColumn,
 } from './ftConvert';
 
@@ -1168,5 +1168,34 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
   it('are the same from a CSV, which has no merged cells', () => {
     expect(headings([['', '', 'MGMT', ''], ['Device Name', 'Serial', 'Switch', 'Port'], asset.slice(0, 4)], ['C4:D4'], 'csv'))
       .toEqual({ C: 4, D: 4 });
+  });
+});
+
+describe('the columns of addresses of a second table', () => {
+  const FIRST = [['Hostname', 'S/N', 'Notes'], ...Array.from({ length: 40 }, (_, i) => [`web-${i}`, `SN${i}`, `n${i}`])];
+  const SECOND = [['Device Name', 'Serial', 'Rack'], ['core-01', 'C1', '10.0.0.1'], ['core-02', 'C2', '10.0.0.2']];
+  const MORE = Array.from({ length: 5 }, (_, i) => [`db-${i}`, `D${i}`, `x${i}`]);
+  /** The letters of those of the table that starts below FIRST. */
+  function found(...rows: string[][]) {
+    const sheet = sheetOf([...FIRST, ...rows]);
+    const { secondTableRow, secondTableHeader } = convertRows(sheet, 0, columnsOf(sheet.rows, 0), {}, TEMPLATE);
+    return secondTableIpColumns(sheet, 0, secondTableHeader!, TEMPLATE, new Set([secondTableRow!]))
+      .map((c) => XLSX.utils.encode_col(c));
+  }
+
+  it('are judged by its own values, under a title and a header too', () => {
+    expect(found(...SECOND)).toEqual(['C']);
+    expect(found([], ['', '', 'MGMT'], ...SECOND)).toEqual(['C']);
+    expect(found(SECOND[0], ['core-01', 'C1', '10.0.0.1'], ['core-02', 'C2', 'N/A'])).toEqual(['C']);
+    expect(found(SECOND[0], ['core-01', 'C1', '10.0.0.1'], ['core-02', 'C2', 'x'])).toEqual([]);
+    expect(found(SECOND[0], ['core-01', 'C1', ''])).toEqual([]);
+    expect(found(SECOND[0], ['core-01', 'C1', 'x', '10.0.0.1'])).toEqual(['D']);        // no heading at all
+  });
+
+  it('are judged up to the next header: of another table, or of the list or that table again', () => {
+    for (const header of [['Host name', 'Serial', 'Rack'], FIRST[0], SECOND[0]]) {
+      expect(found(...SECOND, header, ...MORE)).toEqual(['C']);
+      expect(found(SECOND[0], ...MORE, header, ...SECOND.slice(1))).toEqual([]);
+    }
   });
 });

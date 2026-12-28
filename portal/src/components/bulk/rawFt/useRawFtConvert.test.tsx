@@ -831,6 +831,79 @@ describe('a second table', () => {
     });
   });
 
+  describe('with addresses in a column that has a harmless name and many other values', () => {
+    const ADDRESSES = ['10.9.0.1', '10.9.0.2'];
+    const MANY = Array.from({ length: 40 }, (_, i) => [`web-${i}`, `SN${i}`, `n${i}`]);
+    /** The second table's header is row 42. */
+    const LONG = [['Hostname', 'S/N', 'Notes'], ...MANY,
+      ['Device Name', 'Serial', 'Rack'], ['core-01', 'C1', ADDRESSES[0]], ['core-02', 'C2', ADDRESSES[1]]];
+    async function expectHeldBack(convert: Convert, ...assets: string[]) {
+      expect(convert.stripped).toEqual(['Notes']);
+      const { ft, rows } = await uploaded(convert);
+      expect(rows[0]).toEqual(['Serial Number', 'Asset Name']);
+      expect(rows.flat()).toEqual(expect.arrayContaining(assets));
+      expect(JSON.stringify([rows, ft])).not.toContain('10.9.0');
+      expect(ft.matches!.columns.notes).toEqual({ header: 'Notes', target: null, stripped: true });
+    }
+
+    it('holds the column back, by the values of that table alone', async () => {
+      const { result } = await loaded({ Sheet1: LONG });
+      expect(result.current.stripped).toEqual([]);
+      act(() => result.current.addSecondTable());
+      expect(result.current.columns[2].ipValues).toBe(false);
+      await expectHeldBack(result.current, 'web-39', 'core-02');
+    });
+
+    it('holds it back from the table on that has them, and through the next one', async () => {
+      const { result } = await loaded({ Sheet1: [...LONG.slice(0, 41), ['Host name', 'Serial', 'Rack'], ['db-01', 'D1', 'x1'],
+        ...LONG.slice(41), ['Server name', 'Serial', 'Rack'], ['app-01', 'A1', '10.9.0.3']] });
+      act(() => result.current.addSecondTable());
+      expect(result.current.stripped).toEqual([]);
+      expect((await uploaded(result.current)).rows.flat()).toContain('n39');
+      act(() => result.current.addSecondTable());
+      await expectHeldBack(result.current, 'db-01', 'core-02');
+      act(() => result.current.addSecondTable());
+      expect(result.current.conversion?.secondTableRow).toBeNull();
+      await expectHeldBack(result.current, 'db-01', 'core-02', 'app-01');
+      expect([...result.current.joinedIps]).toEqual([[2, 44]]);
+    });
+
+    it('leaves it with its match, and holds it back once it is skipped', async () => {
+      const { result } = await loaded({ Sheet1: LONG });
+      act(() => result.current.setTarget(2, 'Owner'));
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping[2]).toBe('Owner');
+      expect([...result.current.joinedIps]).toEqual([[2, 42]]);
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[2]).slice(-3)).toEqual(['Rack', ...ADDRESSES]);
+      expect(ft.matches!.columns.notes).toEqual({ header: 'Notes', target: 'owner' });
+      act(() => result.current.setTarget(2, ''));
+      await expectHeldBack(result.current, 'core-02');
+    });
+
+    it('leaves racks whose names look like addresses with their match', async () => {
+      const racks = LONG.map((r, i) => [r[0], r[1], i ? r[2].replace('10.9.0.', '14.2.3.1') : 'Rack']);
+      const { result } = await loaded({ Sheet1: racks });
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping[2]).toBe('Source Rack');
+      expect(result.current.stripped).toEqual([]);
+      const { rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[rows[0].indexOf('Source Rack')]).slice(-2)).toEqual(['14.2.3.11', '14.2.3.12']);
+    });
+
+    it('keeps it out of the next version too, and is forgotten with another header row', async () => {
+      const first = await loaded({ Sheet1: LONG });
+      act(() => first.result.current.addSecondTable());
+      const saved = first.result.current.upload()!.ft!.matches!;
+      const { result } = await loaded({ Sheet1: LONG.filter((_, i) => i !== 41) }, saved);
+      expect(result.current.autoMatched).toBe(true);
+      await expectHeldBack(result.current, 'web-39', 'core-02');
+
+      act(() => first.result.current.changeHeaderRow('2'));
+      expect(first.result.current.joinedIps.size).toBe(0);
+    });
+  });
+
   describe('with a column that looked like addresses until its rows joined the list', () => {
     const ADDRESSES = ['10.9.0.1', '10.9.0.2'];
     /** `Console` is held back at first. Rows 4 and 8 start other tables, which have ordinary text in it. */
