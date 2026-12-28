@@ -22,7 +22,8 @@ class TestInbox:
 
 async def read_test_inbox(db: AsyncSession) -> TestInbox:
     cfg = await read_section(db, SECTION)
-    return TestInbox(enabled=bool(cfg["test_inbox_enabled"]),
+    # only an explicit false sends to real people; a stored null does not
+    return TestInbox(enabled=cfg["test_inbox_enabled"] is not False,
                      address=(cfg["test_inbox_address"] or "").strip())
 
 

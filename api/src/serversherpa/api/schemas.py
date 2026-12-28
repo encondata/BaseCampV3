@@ -2957,13 +2957,13 @@ class EmailConfigOut(BaseModel):
 
 
 class EmailConfigIn(BaseModel):
-    """The whole section. The route checks the address, so that its errors
-    name the field as the logging config's do."""
+    """Partial update — only sent fields change. The route checks the address,
+    so that its errors name the field as the logging config's do."""
 
     model_config = ConfigDict(extra="forbid")
 
-    test_inbox_enabled: bool
-    test_inbox_address: str = Field(max_length=254)
+    test_inbox_enabled: bool | None = None
+    test_inbox_address: str | None = Field(default=None, max_length=254)
 
 
 class RevokeAllSessionsOut(BaseModel):

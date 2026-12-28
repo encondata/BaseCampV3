@@ -124,8 +124,10 @@ async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
                     row.id, row.template)
         return
     to, subject = row.to_address, row.subject
+    redirected = {}    # what the log row of a redirected attempt adds
     if inbox.enabled:
         to, subject = inbox.address, redirected_subject(to, subject)
+        redirected = {"test_inbox": True}
     row.attempts += 1
     try:
         await send(to=to, subject=subject,
@@ -139,7 +141,8 @@ async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
         if row.attempts >= MAX_ATTEMPTS:
             row.status = "failed"
             _record(db, row, "email_failed",
-                    detail={"attempts": row.attempts, "error": error, "smtp_code": code})
+                    detail={"attempts": row.attempts, "error": error, "smtp_code": code,
+                            **redirected})
             logger.error("email %s (%s) failed after %d attempts: %s",
                          row.id, row.template, row.attempts, safe)
         else:
@@ -147,17 +150,15 @@ async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
             row.next_attempt_at = now + timedelta(minutes=BACKOFF_MINUTES[row.attempts - 1])
             _record(db, row, "email_retry",
                     detail={"attempt": row.attempts, "error": error, "smtp_code": code,
-                            "next_attempt_at": row.next_attempt_at.isoformat()})
+                            "next_attempt_at": row.next_attempt_at.isoformat(),
+                            **redirected})
             logger.warning("email %s (%s) attempt %d failed, retrying: %s",
                            row.id, row.template, row.attempts, safe)
         return
     row.status = "sent"
     row.sent_at = now
     row.last_error = None
-    detail = {"attempt": row.attempts}
-    if inbox.enabled:
-        detail["test_inbox"] = True
-    _record(db, row, "email_sent", detail=detail)
+    _record(db, row, "email_sent", detail={"attempt": row.attempts, **redirected})
     logger.info("sent email %s (%s)%s", row.id, row.template,
                 " to the test inbox" if inbox.enabled else "")
 

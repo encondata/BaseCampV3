@@ -4840,8 +4840,9 @@ export async function getEmailConfig(): Promise<EmailConfig> {
   return resp.json();
 }
 
-/** Both keys are required; a bad address answers 422 `invalid_email_config`. */
-export async function putEmailConfig(cfg: EmailConfig): Promise<EmailConfig> {
+/** Only the sent keys change. A bad address, or on without one, answers 422
+ *  `invalid_email_config`. */
+export async function putEmailConfig(cfg: Partial<EmailConfig>): Promise<EmailConfig> {
   const resp = await apiFetch('/system/config/email', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -6970,8 +6971,8 @@ export type DeliveryLogEvent =
  *  inactive_day) → summary_at; email_summarized → nothing (its `outbox_id`
  *  is the summary email); email_sent → attempt; email_retry → attempt, error
  *  (exception class), smtp_code, next_attempt_at; email_failed → attempts,
- *  error, smtp_code. `to_address` and `outbox_status` come from the outbox
- *  row. */
+ *  error, smtp_code; those three also carry test_inbox when true.
+ *  `to_address` and `outbox_status` come from the outbox row. */
 export interface DeliveryLogEntry {
   id: number;
   at: string;

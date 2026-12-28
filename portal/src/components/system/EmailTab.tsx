@@ -1,6 +1,7 @@
 /** Email tab: one switch that sends every outgoing email to a test inbox
  *  instead of the real person, and that inbox's address. The switch saves at
- *  once; the status line reads only what is saved. */
+ *  once; each save sends only what it changes, and the switch and the status
+ *  line show only what the server answers. */
 
 import { useEffect, useState, type FormEvent } from 'react';
 
@@ -34,13 +35,19 @@ export default function EmailTab() {
     return () => { cancelled = true; };
   }, []);
 
+  /** Shows what the server has. The box follows too, unless something else was typed in it. */
+  const show = (cfg: EmailConfig) => {
+    if (address === saved?.test_inbox_address) setAddress(cfg.test_inbox_address);
+    setSaved(cfg);
+  };
+
   /** Saves and answers the stored values, or null after showing why not. */
-  const save = async (cfg: EmailConfig): Promise<EmailConfig | null> => {
+  const save = async (cfg: Partial<EmailConfig>): Promise<EmailConfig | null> => {
     setBusy(true);
     setError(null);
     try {
       const updated = await putEmailConfig(cfg);
-      setSaved(updated);
+      show(updated);
       return updated;
     } catch (e) {
       const field = serverFieldErrors(e).test_inbox_address;
@@ -48,6 +55,11 @@ export default function EmailTab() {
       setError(field
         ? { text: field, aboutAddress: true }
         : { text: readOnly ? e.message : 'Could not save the email settings.', aboutAddress: false });
+      if (!field) {
+        // It may have been saved and only the answer lost, so ask what is stored.
+        const stored = await getEmailConfig().catch(() => null);
+        if (stored) show(stored);
+      }
       return null;
     } finally {
       setBusy(false);
@@ -62,8 +74,10 @@ export default function EmailTab() {
     return <p className="page-hint">Loading…</p>;
   }
 
-  const saveAddress = async (enabled: boolean) => {
-    const updated = await save({ test_inbox_enabled: enabled, test_inbox_address: address });
+  const saveAddress = async (alsoTurnOn = false) => {
+    const updated = await save({
+      test_inbox_address: address, ...(alsoTurnOn ? { test_inbox_enabled: true } : {}),
+    });
     if (updated) setAddress(updated.test_inbox_address);
   };
 
@@ -72,13 +86,12 @@ export default function EmailTab() {
   // Save address, by its button or by Enter in the box.
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!busy && !unchanged) void saveAddress(saved.test_inbox_enabled);
+    if (!busy && !unchanged) void saveAddress();
   };
 
   const toggle = (on: boolean) => {
     if (!on) {
-      // The saved address, so a bad typed one never blocks turning it off.
-      void save({ test_inbox_enabled: false, test_inbox_address: saved.test_inbox_address });
+      void save({ test_inbox_enabled: false });
     } else if (!address.trim()) {
       setError({ text: 'Enter an address first.', aboutAddress: true });
     } else {

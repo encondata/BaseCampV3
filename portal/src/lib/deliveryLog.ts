@@ -282,6 +282,8 @@ const QUEUED_FLAGS: readonly (readonly [string, string])[] = [
  *  nothing to add (an inbox row that logged no routes, an email in a summary). */
 export function describeEntry(e: DeliveryLogEntry): string {
   const d = e.detail ?? {};
+  // test_inbox: the switch in System Config redirected the attempt away from the real person
+  const to = d.test_inbox === true ? ' to the test inbox' : '';
   switch (e.event) {
     case 'inbox_written':
       return routesText(d) || (e.reason ? reasonLabel(e.reason) : '');
@@ -306,21 +308,19 @@ export function describeEntry(e: DeliveryLogEntry): string {
     }
     case 'email_sent': {
       const attempt = count(d.attempt);
-      // test_inbox: the switch in System Config redirected it away from the real person
-      const to = d.test_inbox === true ? ' to the test inbox' : '';
       if (attempt !== null) return `Sent${to} on attempt ${attempt}`;
       return to ? `Sent${to}` : '';
     }
     case 'email_retry': {
       const attempt = count(d.attempt);
       const err = failure(d);
-      return `${attempt !== null ? `Attempt ${attempt}` : 'An attempt'} failed${err ? ` (${err})` : ''} — retrying`;
+      return `${attempt !== null ? `Attempt ${attempt}` : 'An attempt'}${to} failed${err ? ` (${err})` : ''} — retrying`;
     }
     case 'email_failed': {
       const attempts = count(d.attempts);
       const err = failure(d);
       const tries = attempts !== null ? ` after ${attempts} attempt${attempts === 1 ? '' : 's'}` : '';
-      return `Gave up${tries}${err ? ` (${err})` : ''}`;
+      return `Gave up${to && ` sending${to}`}${tries}${err ? ` (${err})` : ''}`;
     }
     case 'push_sent':
     case 'push_cleared': {

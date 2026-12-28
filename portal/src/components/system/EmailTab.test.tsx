@@ -27,10 +27,16 @@ const onLine = (address: string) =>
 const OFF: EmailConfig = { test_inbox_enabled: false, test_inbox_address: '' };
 const ON: EmailConfig = { test_inbox_enabled: true, test_inbox_address: 'tester@test.example.com' };
 
+/** What the server has stored: a save changes only the fields it is sent. */
+let server: EmailConfig;
+
 beforeEach(() => {
   vi.clearAllMocks();
-  api.getEmailConfig.mockResolvedValue(OFF);
-  api.putEmailConfig.mockImplementation(async (cfg: EmailConfig) => cfg);
+  api.getEmailConfig.mockImplementation(async () => server);
+  api.putEmailConfig.mockImplementation(async (cfg: Partial<EmailConfig>) => {
+    server = { ...server, ...cfg };
+    return server;
+  });
 });
 afterEach(cleanup);
 
@@ -40,7 +46,7 @@ const saveButton = () => screen.getByRole('button', { name: 'Save address' }) as
 const status = () => screen.getByRole('status').textContent;
 
 async function open(cfg: EmailConfig = OFF) {
-  api.getEmailConfig.mockResolvedValue(cfg);
+  server = cfg;
   render(<EmailTab />);
   await screen.findByRole('status');
   return userEvent.setup();
@@ -89,19 +95,17 @@ it('turning on with a blank box asks for an address and saves nothing', async ()
   expectBoxNotMarked();
 });
 
-it('turning off sends the saved address and keeps what was typed', async () => {
+it('turning off sends only the switch and keeps what was typed', async () => {
   const user = await open(ON);
   await user.clear(box());
   await user.type(box(), 'nonsense');
   await user.click(toggle());
-  expect(api.putEmailConfig).toHaveBeenCalledWith({
-    test_inbox_enabled: false, test_inbox_address: 'tester@test.example.com',
-  });
+  expect(api.putEmailConfig).toHaveBeenCalledWith({ test_inbox_enabled: false });
   await waitFor(() => expect(status()).toBe(OFF_LINE));
   expect(box().value).toBe('nonsense');
 });
 
-it('Save address waits for a change and keeps the saved switch value', async () => {
+it('Save address waits for a change and sends only the address', async () => {
   const user = await open(ON);
   expect(saveButton().disabled).toBe(true);
   await user.clear(box());
@@ -109,9 +113,7 @@ it('Save address waits for a change and keeps the saved switch value', async () 
   expect(saveButton().disabled).toBe(false);
   expect(status()).toBe(onLine('tester@test.example.com'));   // still the saved one
   await user.click(saveButton());
-  expect(api.putEmailConfig).toHaveBeenCalledWith({
-    test_inbox_enabled: true, test_inbox_address: 'other@test.example.com',
-  });
+  expect(api.putEmailConfig).toHaveBeenCalledWith({ test_inbox_address: 'other@test.example.com' });
   await waitFor(() => expect(status()).toBe(onLine('other@test.example.com')));
   expect(saveButton().disabled).toBe(true);
 });
@@ -121,10 +123,26 @@ it('Enter in the box does what Save address does', async () => {
   await user.clear(box());
   await user.type(box(), 'other@test.example.com{Enter}');
   expect(api.putEmailConfig).toHaveBeenCalledTimes(1);
-  expect(api.putEmailConfig).toHaveBeenCalledWith({
-    test_inbox_enabled: true, test_inbox_address: 'other@test.example.com',
-  });
+  expect(api.putEmailConfig).toHaveBeenCalledWith({ test_inbox_address: 'other@test.example.com' });
   await waitFor(() => expect(status()).toBe(onLine('other@test.example.com')));
+});
+
+it('a tab that still shows off turns to on after its address save', async () => {
+  const user = await open();
+  server = ON;                                      // turned on in another tab
+  await user.type(box(), 'other@test.example.com');
+  await user.click(saveButton());
+  await waitFor(() => expect(status()).toBe(onLine('other@test.example.com')));
+  expect(toggle().checked).toBe(true);
+});
+
+it('an untouched box follows the address the server answers', async () => {
+  const user = await open(ON);
+  server = { ...ON, test_inbox_address: 'other@test.example.com' };   // changed in another tab
+  await user.click(toggle());
+  await waitFor(() => expect(status()).toBe(OFF_LINE));
+  expect(box().value).toBe('other@test.example.com');
+  expect(saveButton().disabled).toBe(true);
 });
 
 it('Enter does nothing when the address is unchanged', async () => {
@@ -180,6 +198,7 @@ it('shows the server field error under the input and keeps the saved switch valu
   expect(status()).toBe(OFF_LINE);
   expect(box().value).toBe('nonsense');
   expectTiedToBox('Enter a valid email address.');
+  expect(api.getEmailConfig).toHaveBeenCalledTimes(1);   // the save is not in doubt
   await user.type(box(), 'x');
   expect(screen.queryByText('Enter a valid email address.')).toBeNull();
 });
@@ -193,6 +212,35 @@ it('shows a plain failure in words', async () => {
   expectBoxNotMarked();
   expect(toggle().checked).toBe(true);
   expect(toggle().disabled).toBe(false);
+});
+
+it('shows what the server has after a failed save, keeping the error and the typed text', async () => {
+  const user = await open();
+  api.putEmailConfig.mockImplementation(async () => {
+    server = ON;
+    throw new TypeError('Failed to fetch');
+  });
+  await user.type(box(), 'other@test.example.com');
+  await user.click(toggle());
+  await waitFor(() => expect(status()).toBe(onLine('tester@test.example.com')));
+  expect(toggle().checked).toBe(true);
+  expect(toggle().disabled).toBe(false);
+  expect(screen.getByText('Could not save the email settings.')).toBeTruthy();
+  expect(box().value).toBe('other@test.example.com');
+});
+
+it('leaves things as they are when loading again fails too', async () => {
+  const user = await open(ON);
+  api.putEmailConfig.mockRejectedValue(new TypeError('Failed to fetch'));
+  api.getEmailConfig.mockRejectedValue(new TypeError('Failed to fetch'));
+  await user.clear(box());
+  await user.type(box(), 'other@test.example.com{Enter}');
+  await waitFor(() => expect(saveButton().disabled).toBe(false));
+  expect(api.getEmailConfig).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('Could not save the email settings.')).toBeTruthy();
+  expect(status()).toBe(onLine('tester@test.example.com'));
+  expect(toggle().checked).toBe(true);
+  expect(box().value).toBe('other@test.example.com');
 });
 
 it('shows the read-only mode message when that refuses a save', async () => {

@@ -42,7 +42,7 @@ from serversherpa.config import get_settings
 from serversherpa.learning.access import require_manager
 from serversherpa.learning.settings import SECTION as LEARNING_SECTION
 from serversherpa.mail import email_enabled
-from serversherpa.mail.test_inbox import SECTION as EMAIL_SECTION
+from serversherpa.mail.test_inbox import SECTION as EMAIL_SECTION, read_test_inbox
 from serversherpa.notifications.push import push_enabled
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -820,7 +820,8 @@ async def get_email_config(
     db: DbSession,
     actor: AuthContext = require_permission("devtools", "change"),
 ) -> EmailConfigOut:
-    return EmailConfigOut(**await read_section(db, EMAIL_SECTION))
+    inbox = await read_test_inbox(db)
+    return EmailConfigOut(test_inbox_enabled=inbox.enabled, test_inbox_address=inbox.address)
 
 
 @router.put("/config/email", response_model=EmailConfigOut)
@@ -829,31 +830,35 @@ async def put_email_config(
     db: DbSession,
     actor: AuthContext = require_permission("devtools", "change"),
 ) -> EmailConfigOut:
-    """422 `invalid_email_config` with `fields` for an address that is not
-    one, or a blank one while the switch is on. It may be blank while off."""
-    address = body.test_inbox_address.strip()
-    error = None
-    if address:
-        try:
-            address = _email_address.validate_python(address)
-        except ValidationError:
-            error = "Enter a valid email address."
-    elif body.test_inbox_enabled:
-        error = "Enter an address first."
-    if error:
-        raise _err(422, "invalid_email_config", fields={"test_inbox_address": error})
+    """Partial update. 422 `invalid_email_config` with `fields` for a sent
+    address that is not one, or when the result would be on with no address."""
+    def refuse(error: str) -> HTTPException:
+        return _err(422, "invalid_email_config", fields={"test_inbox_address": error})
 
-    stored = await read_section(db, EMAIL_SECTION)
-    data = {**stored, "test_inbox_enabled": body.test_inbox_enabled,
-            "test_inbox_address": address}
-    changes = {key: {"from": stored.get(key), "to": data[key]}
-               for key in data if stored.get(key) != data[key]}
-    if changes:
-        row = await db.get(SystemConfig, EMAIL_SECTION)
-        if row is None:
-            row = SystemConfig(section=EMAIL_SECTION)
-            db.add(row)
-        row.data = data
+    sent = body.model_dump(exclude_none=True)    # a null counts as not sent
+    if "test_inbox_address" in sent:
+        # only a sent one: a bad stored address must not block turning it off
+        address = sent["test_inbox_address"].strip()
+        try:
+            sent["test_inbox_address"] = address and _email_address.validate_python(address)
+        except ValidationError:
+            raise refuse("Enter a valid email address.") from None
+
+    # created if missing and locked before it is read, so two partial saves
+    # never undo each other
+    await db.execute(pg_insert(SystemConfig).values(section=EMAIL_SECTION, data={})
+                     .on_conflict_do_nothing(index_elements=[SystemConfig.section]))
+    row = await db.get(SystemConfig, EMAIL_SECTION, with_for_update=True,
+                       populate_existing=True)
+    inbox = await read_test_inbox(db)
+    stored = {"test_inbox_enabled": inbox.enabled, "test_inbox_address": inbox.address}
+    data = {**stored, **sent}
+    if data["test_inbox_enabled"] and not data["test_inbox_address"]:
+        raise refuse("Enter an address first.")
+    changes = {key: {"from": stored[key], "to": data[key]}
+               for key in data if stored[key] != data[key]}
+    if changes:    # otherwise the session closes without a commit, which undoes the insert
+        row.data = {**row.data, **data}
         row.updated_at = datetime.now(UTC)
         row.updated_by = actor.person.id
         audit(db, actor_id=actor.person.id, entity_type="system",

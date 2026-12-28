@@ -638,6 +638,30 @@ async def test_test_inbox_off_sends_to_the_real_person(db, email_on):
     assert sent.detail == {"attempt": 1}
 
 
+async def test_test_inbox_stored_as_null_still_redirects(db, email_on):
+    """Only an explicit false sends to the real person."""
+    await _queue(db)
+    await _test_inbox(None, "tester@test.example.com")
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 1
+    assert [c["to"] for c in send.calls] == ["tester@test.example.com"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("attempts, event", [(0, "email_retry"), (MAX_ATTEMPTS - 1, "email_failed")])
+async def test_a_failed_attempt_says_whether_it_was_redirected(
+        db, email_on, enabled, attempts, event):
+    row_id = await _queue(db, attempts=attempts)
+    await _test_inbox(enabled, "tester@test.example.com")
+    await deliver_once(get_sessionmaker(), send=FakeSend(OSError("connection refused")))
+    [log] = await _logs(row_id, event)
+    assert log.detail["error"] == "OSError"
+    if enabled:
+        assert log.detail["test_inbox"] is True
+    else:
+        assert "test_inbox" not in log.detail
+
+
 async def test_test_inbox_on_without_an_address_sends_nothing(db, email_on):
     row_id = await _queue(db)
     await _test_inbox(True, "  ")
