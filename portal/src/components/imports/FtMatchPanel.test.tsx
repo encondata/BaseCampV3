@@ -452,6 +452,28 @@ describe('a second table', () => {
     });
   });
 
+  it('keeps the line about addresses, whatever other values join them, until the column is skipped or read again', async () => {
+    const more = (name: string, n: number) => [[name, 'Serial', 'Rack'],
+      ...Array.from({ length: n }, (_, i) => [`${name}-${i}`, `C${i}`, `x${i}`])];
+    const ofAll = "Notes is mostly IP addresses and is matched to Owner. Skip it if they shouldn't be saved.";
+    await open([['Hostname', 'S/N', 'Notes'], ['web-01', 'SN1', '10.9.0.1'], ['web-02', 'SN2', '10.9.0.2'],
+      ...more('Device Name', 9), ...more('Host name', 9)]);
+    pick('Notes', 'Owner');
+    expect(lines()).toContain(ofAll);
+    click('Row 4 is part of this list');
+    expect(lines()[0]).toBe(ofAll);
+    click('Row 14 is part of this list');
+    expect(lines()).toEqual([ofAll]);
+    expect((await written()).flat()).toContain('10.9.0.1');
+    pick('Notes', 'Skip');
+    expect(lines()).toEqual([]);
+    expect(chipsOf('Notes')).toEqual(['Not saved']);
+
+    fireEvent.change(screen.getByLabelText('Header row'), { target: { value: '4' } });
+    pick('Rack', 'Owner');
+    expect(lines()).not.toContain(ofAll.replace('Notes', 'Rack'));
+  });
+
   it('says how to read a heading of two rows, and shows six cells at most', async () => {
     await open([LIST[0], ['Name', 'Serial', 'Rack', 'Model', 'Make', 'Host', 'Port'], ...LIST.slice(1)]);
     expect(lines()).toEqual([

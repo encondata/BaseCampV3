@@ -545,6 +545,22 @@ describe('with what the move remembers', () => {
       expect(result.current.savedAt).toBeNull();
     });
 
+    it.each<[string, (convert: Convert) => void, (convert: Convert) => void]>([
+      ['header row', (c) => c.changeHeaderRow('2'), (c) => c.changeHeaderRow('1')],
+      ['sheet', (c) => c.pickSheet('Cover'), (c) => c.pickSheet('Sheet1')],
+    ])('is null from when a person picks another %s, also when they go back, until the next file', async (_, away, back) => {
+      const sheets = { Sheet1: MAIN, Cover: [['Acme', 'move'], ['x', 'y']] };
+      const { result } = await loaded(sheets, await saved({ Sheet1: MAIN }));
+      expect(result.current.savedAt).toBe(DEC_21);
+      act(() => away(result.current));
+      expect(result.current.savedAt).toBeNull();
+      act(() => back(result.current));
+      expect(result.current.autoMatched).toBe(true);
+      expect(result.current.savedAt).toBeNull();
+      await act(async () => { await result.current.onFile(workbookFile(sheets)); });
+      expect(result.current.savedAt).toBe(DEC_21);
+    });
+
     it('is null for a file with a new column, more than one list, or our own columns', async () => {
       const matches = await saved({ Sheet1: MAIN });
       const files: Sheets[] = [
@@ -992,7 +1008,7 @@ describe('a second table', () => {
       const { result } = await loaded({ Sheet1: DILUTED });
       await expectHeldBack(result.current, 'web-02');
       act(() => result.current.addSecondTable());
-      expect(result.current.columns[2].ipValues).toBe(false);
+      expect(result.current.columns[2].ipValues).toBe(true);           // still, though most of it is other text now
       await expectHeldBack(result.current, 'web-02', 'core-03');
       act(() => result.current.addSecondTable());
       expect(result.current.conversion?.secondTableRow).toBeNull();
@@ -1006,7 +1022,7 @@ describe('a second table', () => {
       act(() => result.current.addSecondTable());
       await expectHeldBack(result.current, 'core-03');
       act(() => result.current.addSecondTable());
-      expect(result.current.columns[2].ipValues).toBe(false);
+      expect(result.current.columns[2].ipValues).toBe(true);           // still, though most of it is other text now
       await expectHeldBack(result.current, 'core-03', 'core-05');
     });
 

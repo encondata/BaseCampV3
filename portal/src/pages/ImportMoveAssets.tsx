@@ -35,6 +35,7 @@ import '../styles/initiatives.css';
 import '../styles/profile.css';
 
 const POLL_MS = 2000;
+const FT_SETUP_LOADING = 'Loading the column matches…';
 const FT_SETUP_FAILED = "Couldn't load the column matches. Reload the page to try again.";
 
 type Step = 1 | 2 | 3 | 4;
@@ -325,6 +326,7 @@ export default function ImportMoveAssets() {
                                       {convert.busy && <p className="page-hint">Reading the file…</p>}
                                       {convert.error && <p className="pf-error">{convert.error}</p>}
                                       {ftSetup.failed && <p className="pf-error">{FT_SETUP_FAILED}</p>}
+                                      {!ftSetup.ready && !ftSetup.failed && <p className="page-hint">{FT_SETUP_LOADING}</p>}
                                       {fileLines && (
                                         <FtMatchLines {...fileLines} disabled={busy}
                                                       onChange={convert.needsMatch ? undefined : openMatch} />
@@ -413,7 +415,7 @@ export default function ImportMoveAssets() {
                           Download report (.xlsx)
                         </button>
                         {job.phase === 'validate' && (
-                          <button type="button" className="imp-link-btn" onClick={resetImport}>
+                          <button type="button" className="imp-link-btn" disabled={busy} onClick={resetImport}>
                             Start over
                           </button>
                         )}
@@ -464,7 +466,7 @@ export default function ImportMoveAssets() {
                         <Link className="imp-link-btn" to={id ? `/initiatives/${id}` : '/initiatives'}>
                           Back to move
                         </Link>
-                        <button className="mini-btn" type="button" onClick={resetImport}>
+                        <button className="mini-btn" type="button" disabled={busy} onClick={resetImport}>
                           Import another file
                         </button>
                         {counts.review > 0 && can('initiatives', 'change') && (

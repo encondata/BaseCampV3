@@ -33,6 +33,8 @@ interface Workbook {
 interface LoadedList {
   sheet: SheetData;
   headerRow: number;                                          // 1-based, as the person counts
+  /** A person picked this sheet or header row, also when it is the one the file started with. */
+  isPicked: boolean;
   ready: Workbook['ready'];
   saved: FtMatches | null;
   /** The sheets that could be the move's list. */
@@ -131,7 +133,7 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     const matches = applyMatches(sourceColumns(sheet, headerRow - 1, template), template, remembered, ready !== null);
     const { secondTableRow } = convertRows(sheet, headerRow - 1, matches.columns, matches.mapping, template);
     setList({
-      sheet, headerRow, ready, saved: remembered, listNames, listRows: new Set(),
+      sheet, headerRow, isPicked: givenSheet !== undefined, ready, saved: remembered, listNames, listRows: new Set(),
       joinedHeadings: NONE_JOINED, joinedIps: NONE_JOINED, applied: matches,
       needsMatch: ready !== 'as-is' && (!matches.complete || secondTableRow !== null || listNames.length > 1),
     });
@@ -184,11 +186,11 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
   const blurHeaderRow = () => setHeaderText(String(list?.headerRow ?? 1));
 
   /** The row reported as another table's is one of this list: read on from it.
-   *  The person's matches stay. So does what is held back: more rows can make a
-   *  column of addresses look harmless, and nobody was asked about that. What
-   *  that table has under a DATA, MGMT or IP heading is held back as well, and
-   *  so is a column that is mostly addresses in it, whatever the column is
-   *  called and has at the top of this list. */
+   *  The person's matches stay. So does what is held back, and that a column is
+   *  mostly addresses: more rows can make it look harmless, and nobody was asked
+   *  about that. What that table has under a DATA, MGMT or IP heading is held
+   *  back as well, and so is a column that is mostly addresses in it, whatever
+   *  the column is called and has at the top of this list. */
   const addSecondTable = () => {
     const row = conversion?.secondTableRow;
     const header = conversion?.secondTableHeader;
@@ -202,8 +204,12 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
       ...list.joinedIps]);
     const wasHeldBack = new Set(columns.filter((c) => columnFate(c, '') === 'stripped').map((c) => c.index));
     const read = applyMatches(sourceColumns(list.sheet, list.headerRow - 1, template, listRows), template, list.saved);
-    const marked = read.columns.map((c) => (
-      [wasHeldBack, joinedHeadings, joinedIps].some((held) => held.has(c.index)) ? { ...c, wasStripped: true } : c));
+    const hadIps = new Set(columns.filter((c) => c.ipValues).map((c) => c.index));
+    const marked = read.columns.map((c) => ({
+      ...c,
+      ipValues: c.ipValues || hadIps.has(c.index),
+      wasStripped: c.wasStripped || [wasHeldBack, joinedHeadings, joinedIps].some((held) => held.has(c.index)),
+    }));
     const joined = matchJoined(applied, { ...read, columns: marked }, mapping);
     setList({ ...list, listRows, joinedHeadings, joinedIps, applied: joined.applied });
     setMapping(joined.mapping);
@@ -283,8 +289,9 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     /** It was all matched the way it was last time, with nothing to ask. */
     autoMatched,
     /** For "Matched the same way as last time": when the matches it was loaded with were saved.
-     *  Null when it isn't matched that way: a person had to look at it, or changed a match. */
-    savedAt: autoMatched && isUnchanged ? list.saved?.saved_at ?? null : null,
+     *  Null when it isn't matched that way: a person had to look at it, picked its sheet or
+     *  header row, or changed a match. */
+    savedAt: autoMatched && isUnchanged && !list.isPicked ? list.saved?.saved_at ?? null : null,
     /** The client's names of the columns that are left out of the file. */
     stripped: conversion?.stripped ?? [],
     matched, serialMatched, usedHeaders, previewColumns,

@@ -26,7 +26,8 @@ export interface SourceColumn {
   samples: string[];
   /** The header is blank in their file, so it is known only by its position. */
   unnamed: boolean;
-  /** Most of its filled cells are IP addresses. */
+  /** Most of its filled cells are IP addresses, or were before a person said
+   *  that more rows are in the list. */
   ipValues: boolean;
   /** Not named as sensitive itself, but a DATA, MGMT or IP title stands over it or beside it. */
   underSensitive: boolean;

@@ -393,6 +393,7 @@ const RAW = [
   ['web-01', 'SN1', 'R1', 'keep-1', 'gi1/0/1', '10.0.0.1'],
   ['web-02', 'SN2', 'R2', 'keep-2', 'gi1/0/2', '10.0.0.2'],
 ];
+const LOADING = 'Loading the column matches…';
 const NOT_SAVED = 'Not saved: DATA 1, iDRAC IP';
 const SECRET = /DATA 1|iDRAC|gi1\/0|10\.0\.0/;
 /** What the move remembers once RAW was matched as suggested. */
@@ -470,8 +471,10 @@ describe('before anything can be uploaded', () => {
     await openPage();
     await act(async () => {});
     expect(fileInput().disabled).toBe(true);
+    expect(screen.getByText(LOADING).closest('.imp-card')).toBe(cardOf('Generate serial numbers'));
     await act(async () => { answer.resolve(last === 'getFtMatches' ? null : FT_TEMPLATE); });
     expect(fileInput().disabled).toBe(false);
+    expect(screen.queryByText(LOADING)).toBeNull();
   });
 
   it.each(['getMoveAssetTemplateColumns', 'getFtMatches'] as const)('takes no file when %s fails', async (failing) => {
@@ -486,6 +489,7 @@ describe('before anything can be uploaded', () => {
     expect(screen.queryByText('Acme FT.xlsx')).toBeNull();
     expect(button('Validate file').disabled).toBe(true);
     expect(screen.getByText(LOAD_FAILED)).toBeTruthy();
+    expect(screen.queryByText(LOADING)).toBeNull();
   });
 
   it('holds a handed-off file back until both are there, and for good when one fails', async () => {
@@ -697,7 +701,7 @@ describe('the match card', () => {
     expect(step()).toBe('Match');
     await press('Back');
     expect(button('Validate file').disabled).toBe(false);
-    expect(screen.getByText(lastTime(SAVED_AT))).toBeTruthy();
+    expect(screen.queryByText(/Matched the same way/)).toBeNull();      // a person said which row it is
   });
 
   it('stays open with the error when the upload is refused', async () => {
@@ -802,6 +806,21 @@ describe('the lines about how it was matched', () => {
     expect(within(cards()[0]).getByText(lastTime(SAVED_AT))).toBeTruthy();
     expect(within(cards()[0]).getByRole('button', { name: 'Change matches' })).toBeTruthy();
     expect(within(cards()[1]).queryByText(/Matched the same way|Not saved/)).toBeNull();
+  });
+
+  it("don't say a first list was matched as last time after its check, with another header row and back", async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    await press('Validate file');
+    await screen.findByText('Start over');
+    await press('Change matches');
+    for (const value of ['3', '2']) fireEvent.change(screen.getByLabelText('Header row'), { target: { value } });
+    await press('Validate file');
+    const review = (await screen.findByText('Start over')).closest('.imp-card') as HTMLElement;
+    expect(within(review).getByText(NOT_SAVED)).toBeTruthy();
+    expect(screen.queryByText(/Matched the same way/)).toBeNull();
   });
 
   it('are not there for the flagged rows checked again', async () => {
@@ -963,6 +982,29 @@ describe('starting over', () => {
     expect(fileInput().value).toBe('');
     await read(file);                        // the same one again
     expect(screen.getByText(lastTime(NOW))).toBeTruthy();
+  });
+
+  it.each([
+    ['Start over', []], ['Import another file', ['Import 1 rows']],
+  ])('%s waits for an upload that is on its way', async (name, before) => {
+    serve();
+    await openPage();
+    await read(ourFile());
+    await press('Validate file');
+    await screen.findByText('Start over');
+    for (const b of before) await press(b);
+    await screen.findByRole('button', { name });
+    await read(ourFile());
+    const answer = later<ImportJobOut>();
+    api.createMoveAssetImportJob.mockReturnValue(answer.promise);
+    await press('Validate file');
+    expect(button(name).disabled).toBe(true);
+    await press(name);
+    expect(screen.getByText('assets.xlsx')).toBeTruthy();
+    await act(async () => { answer.resolve(commitJob({ id: 'job-9', phase: 'validate' })); });
+    expect(button('Start over').disabled).toBe(false);
+    await press('Start over');
+    expect(cards()).toHaveLength(1);
   });
 
   it('forgets a handed-off file', async () => {
