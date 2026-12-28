@@ -811,6 +811,7 @@ describe('a second table', () => {
         ['typed', [['', '', 'SOURCE', 'DATA', '']], []],
         ['merged', [['ASSET INFO', '', '', 'MGMT', '']], ['A5:C5', 'D5:E5']],
         ['typed, with other words in it', [['', '', 'SOURCE', 'Data connections to switch', '']], []],
+        ['one of three, with other words in it', [['SOURCE', '', 'DESTINATION', 'Data connections to switch', '']], []],
         ['merged, with other words in it', [['ASSET INFO', '', '', 'Data connections to switch', '']], ['A5:C5', 'D5:E5']],
         ['typed, with a blank row under it', [['', '', 'SOURCE', 'DATA', ''], BLANK], []],
         ['merged, with a blank row under it', [['ASSET INFO', '', '', 'MGMT', ''], BLANK], ['A5:C5', 'D5:E5']],
@@ -840,6 +841,47 @@ describe('a second table', () => {
         const { ft, rows } = await uploaded(hook.result.current);
         expect(rows.flat()).toEqual(expect.arrayContaining(['n2', 'core-02', 'R4']));
         expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1/);
+      });
+
+      it.each<[string, string[]]>([
+        ['DC1 | MGMT', ['', '', 'DC1', 'MGMT', '']],
+        ['NAP11 | NAP7 | DATA', ['NAP11', '', 'NAP7', 'DATA', '']],
+      ])('keeps them out in a list that has fewer columns than the second table: %s', async (_, titles) => {
+        const hook = await loaded(withTable(BLANK, titles, HEADER, ...ASSETS));
+        expect(addAll(hook)).toEqual([6]);
+        expect(hook.result.current.stripped).toEqual(['Column D', 'Column E']);
+        const { ft, rows } = await uploaded(hook.result.current);
+        expect(rows.flat()).toEqual(expect.arrayContaining(['n2', 'core-02', 'R4']));
+        expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1/);
+      });
+
+      it('keeps them out when the titles fill all but one of the columns: DC1 | MGMT over Host | Switch | Port', async () => {
+        const hook = await loaded(withTable(['', '', ''], ['DC1', 'MGMT', ''], ['Host', 'Switch', 'Port'], ['core-01', 'sw-1', 'gi1/0/1']));
+        expect(addAll(hook)).toEqual([6]);
+        expect([...hook.result.current.joinedHeadings]).toEqual([[1, 5], [2, 5]]);
+        expect(hook.result.current.stripped).toEqual(['Notes']);            // S/N is matched, and gets a line
+        const { rows } = await uploaded(hook.result.current);
+        expect(rows.flat()).toContain('core-01');
+        expect(rows.flat()).not.toContain('gi1/0/1');
+      });
+
+      it('takes no asset of a wide list for a title, however few of its columns are filled', async () => {
+        const header = ['Hostname', 'S/N', 'Rack', 'RU', 'Description', 'Zone', 'Team', 'Phase', 'Status', 'Risk', 'Window', 'Contact', 'Ticket', 'Remarks'];
+        const asset = (n: number, description: string) => [`web-0${n}`, `SN${n}`, `R${n}`, `${n}`, description, 'z1'];
+        const hook = await loaded({ Sheet1: [header, asset(1, 'App'), asset(2, 'Management switch'), asset(3, 'Data domain'), asset(4, 'App'),
+          ['Device Name', 'Serial', 'Rack', 'RU', 'Description', 'Zone', 'Team', 'Phase', 'Status'], asset(5, 'App')] });
+        expect(addAll(hook)).toEqual([6]);
+        expect(hook.result.current.joinedHeadings.size).toBe(0);
+        expect(hook.result.current.stripped).toEqual([]);
+        expect((await uploaded(hook.result.current)).rows.flat()).toContain('Data domain');
+      });
+
+      it("takes no asset for a title by its model's name", async () => {
+        const hook = await loaded({ Sheet1: [['Hostname', 'S/N', 'Make', 'Model', 'Zone'], ['web-01', 'SN1', 'Dell', 'R720', 'z1'],
+          ['dd-01', 'SN2', 'Dell', 'Data Domain 9800', ''], HEADER, ...ASSETS] });
+        expect(addAll(hook)).toEqual([4]);
+        expect(hook.result.current.joinedHeadings.size).toBe(0);
+        expect(hook.result.current.stripped).toEqual([]);
       });
 
       it('keeps them out when the title row was taken for a table itself', async () => {

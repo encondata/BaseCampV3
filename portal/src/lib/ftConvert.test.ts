@@ -1169,7 +1169,9 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
     expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
     expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
-    // half as many cells as the list's header has, as titles do: DC1 over one group, MGMT over the next
+    // a row with a title in it is an asset's only when it fills as many cells as that header
+    expect(headings([['web-03', 'SN9', 'MGMT', 'x'], ...table])).toEqual({});
+    expect(headings([['DC1', 'DC2', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
     expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
     // the list has DATA 1 over the third column, and no asset with a number
     const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');
