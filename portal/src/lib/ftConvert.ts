@@ -307,25 +307,36 @@ function columnsUnderSensitive(
   return reached;
 }
 
+/** Tells an asset's row from a title row of a second table, which can have a
+ *  number in it too (DC1). A title stands over a group of columns, so its row
+ *  fills fewer cells than a header does; `header` is the list's own, and
+ *  `second` that table's. An asset has a value under Serial Number and fills
+ *  more than half as many as the shorter of them. In a list with no such column
+ *  the value can be anywhere, and with a cell that could be a title the row has
+ *  to fill as many. */
+function assetTest(header: string[], second: string[], template: MoveAssetTemplateColumn[]): (row: string[]) => boolean {
+  const filled = (row: string[]) => row.filter((v) => v !== '').length;
+  const labels = Math.min(filled(header), filled(second));
+  const ours = header.findIndex((h) => ourField(h, template) === 'serial_number');
+  const serial = ours === -1 ? header.findIndex((h) => keywordField(h) === 'serial_number') : ours;
+  if (serial !== -1) return (row) => isValue(row[serial] ?? '') && filled(row) * 2 > labels;
+  return (row) => row.some(isValue)
+    && (row.some(isBareSensitiveLabel) ? filled(row) >= labels : filled(row) * 2 > labels);
+}
+
 /** The columns with a DATA, MGMT or IP heading of a second table over them, by
  *  index, and the client's number of the row it is in. `headerIndex` is the
  *  list's own header; `row` and `header` are the `secondTableRow` and
  *  `secondTableHeader` of a Conversion. That table's titles are all the rows
  *  above its header up to an asset's: `row` can be below them, as a title row
- *  that also says SOURCE was read as an asset. A title such as DC1 has a number
- *  in it as an asset does, but it stands over a group of columns, so its row
- *  fills fewer cells than the header: an asset's has a value and fills more
- *  than half as many, or as many when one of its cells could be a title. They
- *  reach as far as the first table's do, and as there not over a column that is
- *  ours by its own header. From `row` on, a cell that is such a heading always
- *  counts for its own column. */
+ *  that also says SOURCE was read as an asset. They reach as far as the first
+ *  table's do, and as there not over a column that is ours by its own header.
+ *  From `row` on, a cell that is such a heading always counts for its own
+ *  column. */
 export function secondTableHeadings(
   sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
-  const filled = (cells: string[]) => cells.filter((v) => v !== '').length;
-  const labels = filled(sheet.rows[header - 1]);
-  const isAsset = (cells: string[]) => cells.some(isValue)
-    && (cells.some(isBareSensitiveLabel) ? filled(cells) >= labels : filled(cells) * 2 > labels);
+  const isAsset = assetTest(sheet.rows[headerIndex], sheet.rows[header - 1], template);
   let top = header - 1;
   while (top - 1 > headerIndex && !isAsset(sheet.rows[top - 1])) top--;
   const rows = sheet.rows.slice(top);

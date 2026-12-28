@@ -876,6 +876,79 @@ describe('a second table', () => {
         expect((await uploaded(hook.result.current)).rows.flat()).toContain('Data domain');
       });
 
+      /** The letters of the columns with a heading in the rows that joined. */
+      const headed = (convert: Convert) => [...convert.joinedHeadings.keys()].map((c) => XLSX.utils.encode_col(c)).sort().join('');
+
+      it.each<[string, string[][], string]>([
+        ['NAP11 | NAP7 | DATA over three headings', [['Hostname', 'Rack', 'Notes', 'S/N'], ['web-01', 'R1', 'n1', 'SN1'], ['web-02', 'R2', 'n2', 'SN2'],
+          ['NAP11', 'NAP7', 'DATA', ''], ['Host', 'Switch', 'Port', ''], ['core-01', 'sw-1', 'gi1/0/1', '']], 'C'],
+        ['NAP11 | NAP7 | Data connections to switch over five', [...WIDE,
+          ['NAP11', '', 'NAP7', 'Data connections to switch', ''], HEADER, ...ASSETS], 'DE'],
+      ])('keeps them out when the titles fill more than half of the columns: %s', async (_, rows, columns) => {
+        const hook = await loaded({ Sheet1: rows });
+        addAll(hook);
+        expect(headed(hook.result.current)).toBe(columns);
+        const sent = JSON.stringify((await uploaded(hook.result.current)).rows);
+        expect(sent).toContain('core-01');
+        expect(sent).not.toContain('gi1/0/1');
+      });
+
+      describe.each<[string, string[][]]>([
+        ['with a serial column', WIDE],
+        ['with no serial column', WIDE.map((r, i) => [r[0], i ? `r${i}` : 'Row', ...r.slice(2)])],
+      ])('in a list %s', (__, list) => {
+        it.each<[string, string[], string[][], string]>([
+          ['DC1 | MGMT over Host | Switch | Port', ['DC1', 'MGMT', '', '', ''], [['Host', 'Switch', 'Port', '', ''], ['core-01', 'sw-1', 'gi1/0/1', '', '']], 'BC'],
+          ['SOURCE | DATA', ['', '', 'SOURCE', 'DATA', ''], [HEADER, ...ASSETS], 'DE'],
+          ['DC1 | MGMT | DATA', ['DC1', '', 'MGMT', 'DATA', ''], [HEADER, ...ASSETS], 'CDE'],
+          ['Server | Rack | DATA', ['Server', 'Rack', '', 'DATA', ''], [HEADER, ...ASSETS], 'DE'],
+          ['SOURCE | DESTINATION | Data connections to switch', ['SOURCE', '', 'DESTINATION', 'Data connections to switch', ''], [HEADER, ...ASSETS], 'DE'],
+        ])('finds %s', async (_, titles, table, columns) => {
+          const hook = await loaded({ Sheet1: [...list, BLANK, titles, ...table] });
+          addAll(hook);
+          expect(headed(hook.result.current)).toBe(columns);
+          expect((await uploaded(hook.result.current)).rows.flat()).not.toContain('gi1/0/1');
+        });
+      });
+
+      it.each([
+        ['web-03', 'R720', 'n3', 'MGMT', 'z3'], ['dd-01', '', 'n3', 'Data Domain 9800', 'z3'],
+      ])('takes no asset with no serial for a title: %s | %s | %s | %s | %s', async (...asset) => {
+        const hook = await loaded({ Sheet1: [['Hostname', 'Model', 'Notes', 'Role', 'Zone'], ['web-01', 'R640', 'n1', 'App', 'z1'], asset, HEADER, ...ASSETS] });
+        expect(addAll(hook)).toEqual([4]);
+        expect(hook.result.current.joinedHeadings.size).toBe(0);
+        expect(hook.result.current.stripped).toEqual([]);
+      });
+
+      describe('takes no asset with a serial for a title', () => {
+        const MORE = ['Device Name', 'Serial', 'Rack', 'RU', 'Zone', 'Team', 'Phase', 'Status', 'Risk', 'Window'];
+        async function expectAllIn(rows: string[][]) {
+          const hook = await loaded({ Sheet1: rows });
+          expect(addAll(hook)).toHaveLength(1);
+          expect(hook.result.current.joinedHeadings.size).toBe(0);
+          expect(hook.result.current.stripped).toEqual([]);
+          const { rows: sent } = await uploaded(hook.result.current);
+          for (const v of rows.slice(1).flat().filter(Boolean)) expect(sent.flat()).toContain(v);
+        }
+
+        it.each([[3, 6], [3, 7], [3, 8], [3, 10], [4, 6], [4, 8], [4, 10], [5, 6], [5, 8], [5, 10], [3, 4]])(
+          'in a list of %i columns over a table of %i', async (own, second) => {
+            const asset = (i: number, role: string) => [`web-${i}`, `SN${i}`, role, `z${i}`, `r${i}`].slice(0, own);
+            for (const at of [2, 199]) {                       // near the top, and right above the second header
+              await expectAllIn([['Hostname', 'S/N', 'Role', 'Zone', 'Room'].slice(0, own),
+                ...Array.from({ length: 200 }, (_, i) => asset(i, i === at ? 'MGMT' : 'App')),
+                MORE.slice(0, second), MORE.slice(0, second).map((_, i) => (i ? `v${i}` : 'core-01'))]);
+            }
+          });
+
+        it.each([
+          ['web-03', 'SN3', '', 'MGMT', 'r3'], ['web-03', 'SN3', '', 'MGMT', ''],
+          ['web-03', 'SN3', '', 'Management switch', 'r3'], ['web-03', 'SN3', '', 'Management switch', ''],
+        ])('with blank cells: %s | %s | %s | %s | %s', async (...asset) => {
+          await expectAllIn([['Hostname', 'S/N', 'Notes', 'Role', 'Room'], ['web-01', 'SN1', 'n1', 'App', 'r1'], asset, HEADER, ...ASSETS]);
+        });
+      });
+
       it("takes no asset for a title by its model's name", async () => {
         const hook = await loaded({ Sheet1: [['Hostname', 'S/N', 'Make', 'Model', 'Zone'], ['web-01', 'SN1', 'Dell', 'R720', 'z1'],
           ['dd-01', 'SN2', 'Dell', 'Data Domain 9800', ''], HEADER, ...ASSETS] });

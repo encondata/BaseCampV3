@@ -1169,14 +1169,24 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
     expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
     expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
-    // a row with a title in it is an asset's only when it fills as many cells as that header
-    expect(headings([['web-03', 'SN9', 'MGMT', 'x'], ...table])).toEqual({});
-    expect(headings([['DC1', 'DC2', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
+    // with a serial it is an asset, unless it fills no more than half of the columns
+    expect(headings([['web-03', 'SN9', 'MGMT', ''], ...table])).toEqual({});
+    expect(headings([['DC1', '', 'MGMT', 'SITE2'], ...table])).toEqual({ C: 4 });
     expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
     // the list has DATA 1 over the third column, and no asset with a number
     const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');
     expect(conv.secondTableRow).toBe(3);
     expect(secondTableHeadings(sheet, 0, 3, 3, TEMPLATE).size).toBe(0);
+  });
+
+  it('are told from an asset by the column of serials that is ours, else by the first one that reads like it', () => {
+    const under = (header: string[], row: string[]) => {
+      const { sheet } = fromFile([header, ['web-01', 'P1', 'SN1', 'n1'], row,
+        ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
+      return secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size;
+    };
+    expect(under(['Hostname', 'Parent S/N', 'Serial Number', 'Role'], ['web-02', '', 'SN2', 'MGMT'])).toBe(0);
+    expect(under(['Hostname', 'Service Tag', 'Parent S/N', 'Role'], ['web-02', 'SN2', '', 'MGMT'])).toBe(0);
   });
 
   it('are not a line that names the whole table, as over a first one', () => {
