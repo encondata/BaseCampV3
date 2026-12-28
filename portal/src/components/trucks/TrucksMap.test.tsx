@@ -11,9 +11,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { TruckMapPoint } from '../../lib/api';
 
 vi.mock('react-leaflet', () => ({
-  MapContainer: ({ children, scrollWheelZoom }: any) => (
-    <div data-testid="map" data-scroll-zoom={String(scrollWheelZoom ?? true)}>{children}</div>
-  ),
+  MapContainer: ({ children }: any) => <div data-testid="map">{children}</div>,
   TileLayer: () => null,
   Tooltip: ({ children }: any) => <span>{children}</span>,
   CircleMarker: ({ children, eventHandlers, pathOptions }: any) => (
@@ -21,7 +19,7 @@ vi.mock('react-leaflet', () => ({
          onClick={() => eventHandlers?.click?.()}>{children}</div>
   ),
   Polyline: () => <div className="mock-trail" />,
-  useMap: () => ({ fitBounds: vi.fn() }),
+  useMap: () => ({ getContainer: () => document.createElement('div'), fitBounds: vi.fn() }),
 }));
 
 const { default: TrucksMap } = await import('./TrucksMap');
@@ -105,11 +103,15 @@ it('draws one hollow destination pin per destination site when asked, none by de
   expect(container.querySelectorAll('.mock-marker')).toHaveLength(4);
 });
 
-it('passes scrollWheelZoom through and shows a custom empty text', () => {
-  const { getByTestId } = render(
-    <TrucksMap points={[point({})]} trails={false} onOpen={vi.fn()} scrollWheelZoom={false} />);
-  expect(getByTestId('map').getAttribute('data-scroll-zoom')).toBe('false');
+it('on a page scrolling needs Ctrl/⌘ to zoom; in a dialog a plain scroll zooms', () => {
+  render(<TrucksMap points={[point({})]} trails={false} onOpen={vi.fn()} />);
+  expect(screen.getByTestId('map-scroll-hint')).not.toBeNull();
   cleanup();
+  render(<TrucksMap points={[point({})]} trails={false} onOpen={vi.fn()} inDialog />);
+  expect(screen.queryByTestId('map-scroll-hint')).toBeNull();
+});
+
+it('shows a custom empty text', () => {
   render(<TrucksMap points={[]} trails={false} onOpen={vi.fn()} emptyText="Nothing here yet." />);
   expect(screen.getByText('Nothing here yet.')).not.toBeNull();
 });

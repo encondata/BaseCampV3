@@ -315,7 +315,7 @@ export default function ShipmentsDashboard() {
       ? <div className="trucks-map-empty">{failed.map ? panelError('Could not load the map.') : 'Loading…'}</div>
       : (
         <TrucksMap points={mapPoints} trails destinations onOpen={openTruck}
-                   scrollWheelZoom={inModal} emptyText={MAP_EMPTY}
+                   inDialog={inModal} emptyText={MAP_EMPTY}
                    className="trucks-map shipdash-map" />
       )
   );

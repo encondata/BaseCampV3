@@ -11,6 +11,7 @@ import 'leaflet/dist/leaflet.css';
 
 import type { SiteItem } from '../../lib/api';
 import { MAP_TILE_ATTRIBUTION, MAP_TILE_URL } from '../../lib/mapTiles';
+import PageScrollZoom from '../maps/PageScrollZoom';
 
 // Leaflet's default marker icons resolve to broken paths under a bundler;
 // point them at the packaged assets explicitly.
@@ -77,7 +78,8 @@ export function SiteMapModal({ site, onClose }: {
           </button>
         </div>
         <div className="modal-body site-map-modal-body">
-          <MapContainer center={point} zoom={MINI_ZOOM} className="site-map-modal-map">
+          <MapContainer center={point} zoom={MINI_ZOOM} className="site-map-modal-map"
+                        scrollWheelZoom>
             <TileLayer attribution={MAP_TILE_ATTRIBUTION} url={MAP_TILE_URL} />
             <Marker position={point} icon={icon}>
               <Popup>
@@ -132,6 +134,7 @@ export default function SitesMap({ sites, onSelect }: {
 
   return (
     <MapContainer center={points[0]} zoom={4} className="sites-map">
+      <PageScrollZoom />
       <TileLayer attribution={MAP_TILE_ATTRIBUTION} url={MAP_TILE_URL} />
       <FitBounds points={points} />
       {located.map((s) => (
