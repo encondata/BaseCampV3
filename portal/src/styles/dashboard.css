@@ -418,11 +418,11 @@ a.dash-kpi:hover {
 }
 .dash-sites-map .leaflet-popup-content b { display: block; margin-bottom: 2px; }
 .dash-sites-map .leaflet-popup-content div { font-size: 12.5px; color: #444; }
-/* dark theme: darken the (always-light) OSM tiles so the map sits into
-   the page; the SVG marker overlay is untouched, so the amber dots keep
+/* dark theme: darken the (always-light) street tiles so the map sits into
+   the page (satellite imagery is left as it is); the SVG marker overlay is untouched, so the amber dots keep
    their color */
 .portal-shell[data-theme='dark'] .dash-sites-map { background: #0b0f17; }
-.portal-shell[data-theme='dark'] .dash-sites-map .leaflet-tile {
+.portal-shell[data-theme='dark'] .dash-sites-map .leaflet-layer:not(.map-satellite) .leaflet-tile {
   filter: invert(1) hue-rotate(180deg) brightness(0.85) saturate(0.35);
 }
 .dash-feed-text {
@@ -701,7 +701,7 @@ a.dash-kpi:hover {
 /* dark theme: the same tile darkening as .dash-sites-map; the SVG
    overlay (trucks, tracks, destination rings) keeps its colors */
 .portal-shell[data-theme='dark'] .shipdash-map { background: #0b0f17; }
-.portal-shell[data-theme='dark'] .shipdash-map .leaflet-tile {
+.portal-shell[data-theme='dark'] .shipdash-map .leaflet-layer:not(.map-satellite) .leaflet-tile {
   filter: invert(1) hue-rotate(180deg) brightness(0.85) saturate(0.35);
 }
 

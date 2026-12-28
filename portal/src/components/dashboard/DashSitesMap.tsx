@@ -5,12 +5,12 @@
  */
 
 import { useEffect, useMemo } from 'react';
-import { CircleMarker, MapContainer, Popup, TileLayer, useMap } from 'react-leaflet';
+import { CircleMarker, MapContainer, Popup, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
 import type { SiteItem } from '../../lib/api';
-import { MAP_TILE_URL } from '../../lib/mapTiles';
+import MapBaseLayers from '../maps/MapBaseLayers';
 import PageScrollZoom from '../maps/PageScrollZoom';
 
 function FitBounds({ points }: { points: [number, number][] }) {
@@ -42,7 +42,7 @@ export default function DashSitesMap({ sites, onSelect }: {
     <MapContainer center={points[0]} zoom={2} className="dash-sites-map"
                   attributionControl={false}>
       <PageScrollZoom />
-      <TileLayer url={MAP_TILE_URL} />
+      <MapBaseLayers />
       <FitBounds points={points} />
       {located.map((s) => (
         <CircleMarker key={s.id} radius={5} weight={1.5}
