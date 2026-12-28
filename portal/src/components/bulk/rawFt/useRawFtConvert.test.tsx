@@ -777,6 +777,64 @@ describe('a second table', () => {
       expect(ft.matches!.columns).toMatchObject({ 'column d': { stripped: true }, 'column e': { stripped: true } });
     });
 
+    describe('with its titles in a row that has others too', () => {
+      const HEADER = ['Device Name', 'Serial', 'Rack', 'Switch', 'Port'];
+      const ASSETS = [['core-01', 'SN3', 'R3', 'sw-1', 'gi1/0/1'], ['core-02', 'SN4', 'R4', 'sw-2', 'gi1/0/2']];
+      const BLANK = ['', '', '', '', ''];
+      /** Say that every row reported is in the list, and give the numbers of those. */
+      function addAll({ result }: Awaited<ReturnType<typeof loaded>>): number[] {
+        const added: number[] = [];
+        while (result.current.conversion!.secondTableRow) {
+          added.push(result.current.conversion!.secondTableRow);
+          act(() => result.current.addSecondTable());
+        }
+        return added;
+      }
+
+      it.each<[string, string[][], string[]]>([
+        ['typed', [['', '', 'SOURCE', 'DATA', '']], []],
+        ['merged', [['ASSET INFO', '', '', 'MGMT', '']], ['A5:C5', 'D5:E5']],
+        ['typed, with other words in it', [['', '', 'SOURCE', 'Data connections to switch', '']], []],
+        ['merged, with other words in it', [['ASSET INFO', '', '', 'Data connections to switch', '']], ['A5:C5', 'D5:E5']],
+        ['typed, with a blank row under it', [['', '', 'SOURCE', 'DATA', ''], BLANK], []],
+        ['merged, with a blank row under it', [['ASSET INFO', '', '', 'MGMT', ''], BLANK], ['A5:C5', 'D5:E5']],
+      ])('keeps out the columns under one that is %s', async (_, titles, merges) => {
+        const hook = await loaded(withTable(BLANK, ...titles, HEADER, ...ASSETS), null, merges);
+        expect(addAll(hook)).toEqual([5 + titles.length]);
+        const convert = hook.result.current;
+        expect(convert.stripped).toEqual(['Column D', 'Column E']);
+        expect([...convert.joinedHeadings]).toEqual([[3, 5], [4, 5]]);
+        const { ft, rows } = await uploaded(convert);
+        expect(rows[0]).toEqual(['Serial Number', 'Asset Name', 'Notes']);
+        expect(rows.flat()).toEqual(expect.arrayContaining(['n2', 'core-02', 'R4']));
+        expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1/);
+      });
+
+      it('keeps them out when the title row was taken for a table itself', async () => {
+        const hook = await loaded(withTable(BLANK, ['Server', 'Rack', 'DATA', '', ''],
+          ['Device Name', 'Serial', 'Switch', 'Floor', 'Port'], ['core-01', 'SN3', 'sw-1', 'F2', 'gi1/0/1']));
+        expect(addAll(hook)).toEqual([5, 6]);
+        expect(hook.result.current.stripped).toEqual(['Notes', 'Column D', 'Column E']);
+        const { ft, rows } = await uploaded(hook.result.current);
+        expect(rows.flat()).toContain('core-01');
+        expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1|F2/);
+      });
+
+      it("takes no asset's MGMT for a title, nor a title of the first table", async () => {
+        const roles = [['Hostname', 'S/N', 'Notes', 'Role', 'Zone'], ['web-01', 'SN1', 'n1', 'App', 'z1'], ['web-02', 'SN2', 'n2', 'MGMT', 'z2']];
+        const first = await loaded({ Sheet1: [...roles, HEADER, ...ASSETS] });
+        expect(addAll(first)).toEqual([4]);
+        expect(first.result.current.joinedHeadings.size).toBe(0);
+        expect(first.result.current.stripped).toEqual([]);
+
+        const titled = await loaded({ Sheet1: [['', '', '', 'MGMT', ''], ['Hostname', 'S/N', 'Notes', 'Make', 'Model'],
+          ['alpha', 'N/A', 'x', 'Dell', 'y'], HEADER, ...ASSETS] });
+        expect(titled.result.current.headerRow).toBe(2);
+        expect(addAll(titled)).toEqual([4]);
+        expect(titled.result.current.joinedHeadings.size).toBe(0);
+      });
+    });
+
     /** The heading stands over a column that has a name and values of its own in the first table. */
     const OVER_NOTES = withTable(['Device Name', 'Serial', 'DATA 1'], ['core-01', 'SN3', 'gi1/0/1']);
 

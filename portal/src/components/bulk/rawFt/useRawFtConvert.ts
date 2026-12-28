@@ -195,7 +195,7 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     if (!list || !row || !header) return;
     const listRows = new Set(list.listRows).add(row);
     const joinedHeadings = new Map([
-      ...secondTableHeadings(list.sheet, row, header, template), ...list.joinedHeadings]);
+      ...secondTableHeadings(list.sheet, list.headerRow - 1, row, header, template), ...list.joinedHeadings]);
     const joinedIps = new Map([
       ...secondTableIpColumns(list.sheet, list.headerRow - 1, header, template, listRows)
         .map((index): [number, number] => [index, header]),

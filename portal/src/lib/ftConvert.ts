@@ -165,6 +165,9 @@ const STRONG_LABELS = ['name', 'make', 'manufacturer', 'model'];
 /** Labels that can be values too: a type of Host, a form factor of Rack. */
 const WEAK_LABELS = ['host', 'rack', 'ru', 'serial', 'server', 'switch', 'device', 'port', 'address'];
 
+/** A digit, as an asset's cells have, but not in a heading such as PDU 1 or DATA1. */
+const isValue = (v: string) => /\d/.test(v) && !/\s/.test(v) && !sensitiveKind(v);
+
 interface TableBody {
   rows: string[][];
   secondTableRow: number | null;
@@ -190,8 +193,6 @@ function tableBody(
     while (next < rows.length && isPlaceholder(rows[next][c] ?? '')) next++;
     return hasIp(rows[next]?.[c] ?? '');
   };
-  // a digit, but not in a heading such as PDU 1 or DATA1
-  const isValue = (v: string) => /\d/.test(v) && !/\s/.test(v) && !sensitiveKind(v);
   const isHeader = (r: number) => {
     const row = rows[r] ?? [];
     if (row.filter((v) => v !== '').length < 2) return false;
@@ -306,26 +307,31 @@ function columnsUnderSensitive(
 }
 
 /** The columns with a DATA, MGMT or IP heading of a second table over them, by
- *  index, and the client's number of the row it is in. `row` and `header` are
- *  the `secondTableRow` and `secondTableHeader` of a Conversion. That table's
- *  titles reach as far as the first one's do, and as there not over a column
- *  that is ours by its own header. A cell that is such a heading always counts
- *  for its own column. */
+ *  index, and the client's number of the row it is in. `headerIndex` is the
+ *  list's own header; `row` and `header` are the `secondTableRow` and
+ *  `secondTableHeader` of a Conversion. That table's titles are all the rows
+ *  above its header up to one with a value in it, an asset's: `row` can be
+ *  below them, as a title row that also says SOURCE was read as an asset. They
+ *  reach as far as the first table's do, and as there not over a column that is
+ *  ours by its own header. From `row` on, a cell that is such a heading always
+ *  counts for its own column. */
 export function secondTableHeadings(
-  sheet: SheetData, row: number, header: number, template: MoveAssetTemplateColumn[],
+  sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
-  const rows = sheet.rows.slice(row - 1);
+  let top = header - 1;
+  while (top - 1 > headerIndex && !sheet.rows[top - 1].some(isValue)) top--;
+  const rows = sheet.rows.slice(top);
   const merges = sheet.merges.map(({ s, e }) => (
-    { s: { c: s.c, r: s.r - (row - 1) }, e: { c: e.c, r: e.r - (row - 1) } }));
-  const headerIndex = header - row;
+    { s: { c: s.c, r: s.r - top }, e: { c: e.c, r: e.r - top } }));
+  const ownHeader = header - 1 - top;
   const headings = new Map<number, number>();
-  const body = tableBody(rows, headerIndex, template).rows;
-  for (const [c, r] of columnsUnderSensitive({ ...sheet, rows, merges }, headerIndex, body)) {
-    if (!ourField(rows[headerIndex]?.[c] ?? '', template)) headings.set(c, row + r);
+  const body = tableBody(rows, ownHeader, template).rows;
+  for (const [c, r] of columnsUnderSensitive({ ...sheet, rows, merges }, ownHeader, body)) {
+    if (!ourField(rows[ownHeader]?.[c] ?? '', template)) headings.set(c, top + r + 1);
   }
-  rows.slice(0, headerIndex + 1).forEach((cells, r) => cells.forEach((v, c) => {
-    if (sensitiveKind(v)) headings.set(c, row + r);
-  }));
+  for (let r = row; r <= header; r++) {
+    sheet.rows[r - 1].forEach((v, c) => { if (sensitiveKind(v)) headings.set(c, r); });
+  }
   return headings;
 }
 

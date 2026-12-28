@@ -1141,7 +1141,7 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
   /** Column letter → row number, for the table that starts below FIRST. */
   function headings(table: string[][], merges: string[] = [], as: 'xlsx' | 'csv' = 'xlsx') {
     const { sheet, conv } = fromFile([...FIRST, ...table], merges, as);
-    const found = secondTableHeadings(sheet, conv.secondTableRow!, conv.secondTableHeader!, TEMPLATE);
+    const found = secondTableHeadings(sheet, 0, conv.secondTableRow!, conv.secondTableHeader!, TEMPLATE);
     return Object.fromEntries([...found].sort(([a], [b]) => a - b).map(([c, r]) => [XLSX.utils.encode_col(c), r]));
   }
   const asset = ['core-01', 'SN3', 'x', 'y', 'z', 'zz'];
@@ -1163,6 +1163,20 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
       ['', '', 'MGMT', ''], ['Device Name', 'Serial', 'Switch', 'Port'], asset.slice(0, 4),
       ['Host name', 'Serial', 'Rack', 'Row', 'Zone', 'Hall'], asset,
     ])).toEqual({ C: 4, D: 4 });
+  });
+
+  it('are looked for above its header up to an asset, but not in the header of the list', () => {
+    const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
+    expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
+    expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', '', ''], ...table])).toEqual({});
+    // the list has DATA 1 over the third column, and no asset with a number
+    const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');
+    expect(conv.secondTableRow).toBe(3);
+    expect(secondTableHeadings(sheet, 0, 3, 3, TEMPLATE).size).toBe(0);
+  });
+
+  it('are not a line that names the whole table, as over a first one', () => {
+    expect(headings([[], ['Management servers'], ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)])).toEqual({});
   });
 
   it('are the same from a CSV, which has no merged cells', () => {
