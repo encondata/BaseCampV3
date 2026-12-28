@@ -1212,6 +1212,24 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     }
   });
 
+  it('are looked for past a row with a label up to a title that is surely one, and from there up to an asset', () => {
+    const LIST = [['Hostname', 'S/N', 'Role', 'Zone', 'Room'], ['web-01', '', 'MGMT', 'z1', 'r1'], ['web-02', '', 'App', 'z2', 'r2']];
+    const under = (list: string[][], ...above: string[][]) => {
+      const rows = [...list, ...above, ['Switch', '', 'SW1', 'SW2', 'SW3'], ['Device Name', 'Serial', 'Rack', 'Port 1', 'Port 2'], asset.slice(0, 5)];
+      return [...secondTableHeadings(fromFile(rows, [], 'xlsx').sheet, 0, rows.length - 1, rows.length - 1, TEMPLATE).keys()];
+    };
+    expect(under(LIST, ['', '', '', 'DATA', ''])).toEqual([3, 4]);
+    // the title is over a column the list has no heading for, or has a label too
+    expect(under([['Hostname', 'S/N', 'Role'], ...LIST.slice(1).map((r) => r.slice(0, 3))], ['SOURCE', '', '', 'DATA', ''])).toEqual([3, 4]);
+    // an asset with a serial is between them, or the word can be the role of one with none
+    expect(under(LIST, ['', '', '', 'DATA', ''], ['web-03', 'SN3', 'App', 'z3', 'r3'])).toEqual([]);
+    expect(under(LIST)).toEqual([]);
+    // a row with no name, no serial and no such word is no title for sure
+    for (const gap of [[], ['', '', 'Spares', '', '']]) {
+      expect(under([LIST[0], LIST[2], LIST[1], gap, ['web-03', '', 'App', 'z3', 'r3']])).toEqual([]);
+    }
+  });
+
   it('are not a line that names the whole table, as over a first one', () => {
     expect(headings([[], ['Management servers'], ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)])).toEqual({});
   });

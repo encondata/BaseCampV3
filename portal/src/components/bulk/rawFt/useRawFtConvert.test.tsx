@@ -1048,8 +1048,9 @@ describe('a second table', () => {
     });
 
     describe('with a row that has no name and no serial', () => {
-      const LISTS = [['S/N', 'SN'], ['Make', 'Dell']].map(([second, value]) => [['Hostname', second, 'Notes', 'Zone', 'Room'],
+      const listsWith = (fourth: string) => [['S/N', 'SN'], ['Make', 'Dell']].map(([second, value]) => [['Hostname', second, 'Notes', fourth, 'Room'],
         ...[1, 2].map((i) => [`web-0${i}`, `${value}${i}`, `n${i}`, `z${i}`, `r${i}`]), ['', '', '', '', '']]);
+      const LISTS = listsWith('Zone');
 
       it.each<[string, string, string[]]>([
         ['DATA, typed', 'DATA', []], ['DATA, merged', 'DATA', ['C5:E5']], ['MGMT, typed', 'MGMT', []], ['MGMT, merged', 'MGMT', ['C5:E5']],
@@ -1065,6 +1066,33 @@ describe('a second table', () => {
             expect(sent).not.toMatch(/gi1/);
           }
         }
+      });
+
+      it.each<[string, string[][], string[]]>([
+        ['Switch, typed', [['', '', 'DATA', '', ''], ['Switch', '', 'SW1', 'SW2', 'SW3']], []],
+        ['Switch, merged', [['', '', 'DATA', '', ''], ['Switch', '', 'SW1', 'SW2', 'SW3']], ['C5:E5', 'A6:B6']],
+        ['ASSET INFO, typed', [['', '', 'DATA', '', ''], ['ASSET INFO', '', 'SW1', 'SW2', 'SW3']], []],
+        ['ASSET INFO, merged', [['', '', 'DATA', '', ''], ['ASSET INFO', '', 'SW1', 'SW2', 'SW3']], ['C5:E5', 'A6:B6']],
+        ['two such rows', [['', '', 'DATA', '', ''], ['Switch', '', 'SW1', 'SW2', 'SW3'], ['Slot', '', 'S1', 'S2', 'S3']], []],
+        ['one such row under one with no label', [['', '', 'MGMT', '', ''], ['', '', 'SW1', 'SW2', 'SW3'], ['Slot', '', 'S1', 'S2', 'S3']], []],
+      ])('keeps it out too with a label in front of the switch names: %s', async (_, titles, merges) => {
+        for (const list of [...LISTS, ...listsWith('Switch Name')]) {
+          const { result } = await loaded({ Sheet1: [...list, ...titles,
+            ['Device Name', 'Serial', 'Port 1', 'Port 2', 'Port 3'], ['core-01', 'C1', 'gi1/0/1', 'gi1/0/2', 'gi1/0/3']] }, null, merges);
+          while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+          expect(result.current.stripped).toEqual(['Notes', list[0][3], 'Room']);
+          const sent = JSON.stringify(await uploaded(result.current));
+          expect(sent).toContain('core-01');
+          expect(sent).not.toMatch(/gi1/);
+        }
+      });
+
+      it('keeps it out in a list with a column of switch names, which reads like one of names', async () => {
+        const { result } = await loaded({ Sheet1: [...listsWith('Switch Name')[0], ['', '', 'DATA', '', ''], ['', '', 'SW1', 'SW2', 'SW3'],
+          ['Device Name', 'Serial', 'Port 1', 'Port 2', 'Port 3'], ['core-01', 'C1', 'gi1/0/1', 'gi1/0/2', 'gi1/0/3']] });
+        while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+        expect(result.current.stripped).toEqual(['Notes', 'Switch Name', 'Room']);
+        expect(JSON.stringify(await uploaded(result.current))).not.toMatch(/gi1/);
       });
 
       it.each([

@@ -307,12 +307,18 @@ function columnsUnderSensitive(
   return reached;
 }
 
+/** What a row above the header of a second table is. 'serial': an asset, by its
+ *  serial. 'asset': one by the rest of the row, which a row of switch names with
+ *  a label can look like. 'title': surely titles, with DATA, MGMT or IP where the
+ *  list has no column, or in a row with no name and no serial. 'other': the rest,
+ *  titles too, as far as anyone can tell. */
+type RowKind = 'serial' | 'asset' | 'title' | 'other';
+
 /** Tells an asset's row from a title row of a second table, which can have a
  *  number in it too (DC1). `header` is the list's own, and `second` that
  *  table's. Titles stand over groups of columns, so their row fills fewer
- *  cells than a header, and can have one where the list has no column. Switch
- *  names over the ports are in no column of names or serials. */
-function assetTest(header: string[], second: string[], template: MoveAssetTemplateColumn[]): (row: string[]) => boolean {
+ *  cells than a header. */
+function rowKind(header: string[], second: string[], template: MoveAssetTemplateColumn[]): (row: string[]) => RowKind {
   const filled = (row: string[]) => row.filter((v) => v !== '').length;
   const labels = Math.min(filled(header), filled(second));
   const like = (field: string) => header.map((h) => ourField(h, template) === field || keywordField(h) === field);
@@ -320,13 +326,32 @@ function assetTest(header: string[], second: string[], template: MoveAssetTempla
   const isName = like('asset_name');
   const named = isSerial.includes(true) || isName.includes(true);
   return (row) => {
-    if (row.some((v, c) => !header[c] && sensitiveKind(v))) return false;
-    if (named && !row.some((v, c) => v && (isSerial[c] || isName[c]))) return false;
-    if (filled(row) * 2 <= labels || !row.some(isValue)) return false;
-    // a word like MGMT can be an asset's role: its serial says so, or else a full row
-    if (isSerial.includes(true)) return row.some((v, c) => isSerial[c] && isValue(v)) || !row.some(sensitiveKind);
-    return !row.some(isBareSensitiveLabel) || filled(row) >= labels;
+    if (row.some((v, c) => !header[c] && sensitiveKind(v))) return 'title';
+    if (named && !row.some((v, c) => v && (isSerial[c] || isName[c]))) return row.some(sensitiveKind) ? 'title' : 'other';
+    if (filled(row) * 2 <= labels || !row.some(isValue)) return 'other';
+    if (row.some((v, c) => isSerial[c] && isValue(v))) return 'serial';
+    // a word like MGMT can be an asset's role, but with no serial to say so only in a full row
+    const plain = isSerial.includes(true) ? !row.some(sensitiveKind) : !row.some(isBareSensitiveLabel) || filled(row) >= labels;
+    return plain ? 'asset' : 'other';
   };
+}
+
+/** The first row of a second table's titles, given its header: all the rows
+ *  above that up to an asset's. With no serial, a row only looks like an
+ *  asset's: it is switch names when a row of sure titles stands above it, with
+ *  no asset with a serial between them. */
+function firstTitleRow(rows: string[][], headerIndex: number, secondHeader: number, template: MoveAssetTemplateColumn[]): number {
+  const kindOf = rowKind(rows[headerIndex], rows[secondHeader], template);
+  let top = secondHeader;
+  let ended = false;
+  for (let r = secondHeader - 1; r > headerIndex; r--) {
+    const kind = kindOf(rows[r]);
+    if (kind === 'serial') break;
+    if (kind === 'asset') ended = true;
+    else if (kind === 'title') ended = false;
+    if (!ended) top = r;
+  }
+  return top;
 }
 
 /** The columns with a DATA, MGMT or IP heading of a second table over them, by
@@ -341,9 +366,7 @@ function assetTest(header: string[], second: string[], template: MoveAssetTempla
 export function secondTableHeadings(
   sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
-  const isAsset = assetTest(sheet.rows[headerIndex], sheet.rows[header - 1], template);
-  let top = header - 1;
-  while (top - 1 > headerIndex && !isAsset(sheet.rows[top - 1])) top--;
+  const top = firstTitleRow(sheet.rows, headerIndex, header - 1, template);
   const rows = sheet.rows.slice(top);
   const merges = sheet.merges.map(({ s, e }) => (
     { s: { c: s.c, r: s.r - top }, e: { c: e.c, r: e.r - top } }));
