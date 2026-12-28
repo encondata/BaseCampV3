@@ -112,6 +112,9 @@ A column is **sensitive** when its header, after `normalize`, is one of:
 - **MGMT:** any word starting `mgmt`, or the word `management`, with or without a
   number.
 
+Run-together names count too: `HostIP`, `IPAddress`, `DataPort1`, `ManagementIP`
+**(call, added during the build)**.
+
 When in doubt the rule strips: a lost column can be matched or asked for again, a
 stored one cannot be taken back **(call)**.
 
@@ -135,7 +138,8 @@ that:
 
 - has no Serial Number header on row 1 (it would fail later in the worker
   anyway, but only after being stored);
-- has more than one sheet with data, our own Reference sheet aside;
+- has more than one sheet with data, our own Reference sheet aside (only while it
+  holds nothing but our own text);
 - has a sensitive column the importer does not recognize: 422
   `sensitive_columns`, naming the columns.
 
