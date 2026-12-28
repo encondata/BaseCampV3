@@ -232,7 +232,11 @@ def parse_upload(filename: str, content: bytes, *, header_row: int = 1,
         if not any(header):
             raise ImportFileError("invalid_xlsx")
         check_serial_header([h for h in header if h])
-        rows = [{h: v for h, v in zip(header, line) if h} for line in lines]
+        # A workbook with no <dimension> record gives rows that stop at their
+        # last filled cell; pad them so every row carries every column.
+        width = len(header)
+        rows = [{h: v for h, v in zip(header, tuple(line) + (None,) * (width - len(line)))
+                 if h} for line in lines]
         return _numbered(rows, first_row=header_row + 1)
     raise ImportFileError("unsupported_file")
 
