@@ -320,6 +320,11 @@ describe('suggestMapping', () => {
     expect(suggestMapping([col(0, 'Hostname'), col(1, 'Owner Name')], TEMPLATE))
       .toEqual({ 0: 'Asset Name', 1: 'Owner' });
   });
+  it('suggests nothing that is taken already, and reads Owner Name knowing that Asset Name is', () => {
+    const columns = [col(0, 'Hostname'), col(1, 'Owner Name'), col(2, 'Future Rack'), col(3, 'Rack')];
+    expect(suggestMapping(columns, TEMPLATE, ['Asset Name', 'Destination Rack']))
+      .toEqual({ 1: 'Owner', 3: 'Source Rack' });
+  });
   it('a plain Name column still matches Asset Name when no host column exists', () => {
     expect(suggestMapping([col(0, 'Name')], TEMPLATE)).toEqual({ 0: 'Asset Name' });
   });

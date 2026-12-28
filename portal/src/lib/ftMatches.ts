@@ -1,0 +1,159 @@
+/**
+ * ftMatches — reusing the column matches a move remembers, so that a client's
+ * next version of the same From-To (F-T) passes without asking, and building
+ * what to remember of this one. The server joins a version's matches to the
+ * saved ones: api/src/serversherpa/imports/ft_matches.py. Column names and
+ * choices only, never a cell's value.
+ * Spec: docs/superpowers/specs/2026-12-28-raw-ft-in-imports-design.md, section 5
+ */
+import type { FtMatches, MoveAssetTemplateColumn } from './api';
+import {
+  columnFate, detectHeaderRow, ourField, sheetHasData, sourceColumns, suggestMapping, targetsFor,
+  type ColumnMapping, type SheetData, type SourceColumn,
+} from './ftConvert';
+import { sensitiveKind } from './ftSensitive';
+
+export interface AppliedMatches {
+  mapping: ColumnMapping;
+  /** The columns a person has to look at: neither remembered nor matched to
+   *  the column of ours they are spelled like. By `SourceColumn.index`. */
+  fresh: number[];
+  /** The columns that got their saved match or Skip, by index too. */
+  remembered: number[];
+  /** What the last raw version filled and this one's known columns don't: our
+   *  header, and the client's column that was matched to it. */
+  missing: { header: string; target: string }[];
+  /** Nothing to ask: the match step can be passed. */
+  complete: boolean;
+}
+
+/** What a column is saved under. */
+const keyOf = (col: SourceColumn) => col.header.toLowerCase();
+
+/** The field of ours that a column is spelled like, and so matches without
+ *  being saved. Never for a DATA, MGMT or IP column: saving one is always a
+ *  person's choice. */
+const ownField = (col: SourceColumn, template: MoveAssetTemplateColumn[]): string | null =>
+  (sensitiveKind(col.header) ? null : ourField(col.header, template));
+
+/** Match a file's columns the way the move's last versions were: the saved
+ *  columns first, then those spelled like ours, then suggestions for the rest.
+ *  A target goes to the first that claims it. `cablesOnly` is for a file in our
+ *  own template, where only the Data and Mgmt columns are a question. */
+export function applyMatches(
+  columns: SourceColumn[], template: MoveAssetTemplateColumn[], saved: FtMatches | null, cablesOnly = false,
+): AppliedMatches {
+  const savedColumns = new Map(Object.entries(saved?.columns ?? {}));
+  const mapping: ColumnMapping = {};
+  const taken = new Set<string>();
+  const match = (col: SourceColumn, field: string): boolean => {
+    const target = targetsFor(col, template).find((t) => t.field === field)?.header;
+    if (!target || taken.has(target)) return false;
+    mapping[col.index] = target;
+    taken.add(target);
+    return true;
+  };
+
+  const remembered: number[] = [];
+  const unsaved: SourceColumn[] = [];
+  for (const c of columns) {
+    const choice = savedColumns.get(keyOf(c));
+    if (!choice) unsaved.push(c);
+    else if (choice.target === null || match(c, choice.target)) remembered.push(c.index);
+  }
+  const own: number[] = [];
+  const unknown: SourceColumn[] = [];
+  for (const c of unsaved) {
+    const field = ownField(c, template);
+    if (!field) unknown.push(c);
+    else if (match(c, field)) own.push(c.index);
+  }
+
+  // before the suggestions: a new column suggested for one of these is there because of it
+  const lastTargets = (!cablesOnly && saved?.last_targets) || [];
+  const missing = template
+    .filter((t) => lastTargets.includes(t.field) && !taken.has(t.header))
+    .map((t) => ({
+      header: [...savedColumns.values()].find((c) => c.target === t.field)?.header ?? t.header,
+      target: t.header,
+    }));
+  Object.assign(mapping, suggestMapping(unknown, template, taken));
+
+  const settled = new Set([...remembered, ...own]);
+  const fresh = columns.filter((c) => !settled.has(c.index)).map((c) => c.index);
+  return {
+    mapping,
+    fresh,
+    remembered,
+    missing,
+    complete: saved !== null
+      && (cablesOnly || saved.last_targets !== null)          // null: the move has had no raw F-T yet
+      && !fresh.length && !missing.length
+      // an unnamed column is known by its position only, which can shift
+      && !columns.some((c) => c.unnamed && mapping[c.index]),
+  };
+}
+
+/** What to remember of a version, for the server to join to what is saved.
+ *  `headerRow` counts from 1. A column has its target here exactly when
+ *  convertRows writes it under that header. Of a file in our own template
+ *  (`cablesOnly`) only the Data and Mgmt choices are remembered. */
+export function buildMatches(
+  columns: SourceColumn[], mapping: ColumnMapping, template: MoveAssetTemplateColumn[],
+  sheet: string, headerRow: number, cablesOnly: boolean,
+): FtMatches {
+  const filled = new Set<string>();
+  const listed: [string, FtMatches['columns'][string]][] = [];
+  for (const c of columns) {
+    const picked = template.find((t) => t.header === mapping[c.index]);
+    const target = picked && !filled.has(picked.field) && columnFate(c, picked.header) === 'matched'
+      ? picked.field : null;
+    if (target) filled.add(target);
+    const kind = sensitiveKind(c.header);
+    const isListed = cablesOnly
+      ? kind === 'data' || kind === 'mgmt'
+      : target === null || target !== ownField(c, template);
+    if (isListed) listed.push([keyOf(c), { header: c.header, target }]);
+  }
+  return {
+    columns: Object.fromEntries(listed),
+    last_targets: cablesOnly ? null : template.map((t) => t.field).filter((f) => filled.has(f)),
+    sheet: cablesOnly ? null : sheet,
+    header_row: cablesOnly ? null : headerRow,
+  };
+}
+
+/** Whether a sheet's header is at this row: at least half of the saved columns
+ *  are there. One spelled like ours isn't saved, but shows in `last_targets`.
+ *  A row past the end of the sheet has none of them. */
+function headerFits(
+  sheet: SheetData, headerIndex: number, template: MoveAssetTemplateColumn[], saved: FtMatches,
+): boolean {
+  const columns = sourceColumns(sheet, headerIndex, template);
+  const keys = new Set(columns.map(keyOf));
+  const fields = new Set(columns.map((c) => ownField(c, template)));
+  const savedTargets = new Set(Object.values(saved.columns).map((c) => c.target));
+  const there = [
+    ...Object.keys(saved.columns).map((key) => keys.has(key)),
+    ...(saved.last_targets ?? []).filter((f) => !savedTargets.has(f)).map((f) => fields.has(f)),
+  ];
+  return there.length > 0 && there.filter(Boolean).length * 2 >= there.length;
+}
+
+/** The index of the header row: the remembered one if it fits this sheet, else
+ *  the one we detect. */
+export function pickHeaderRow(
+  sheet: SheetData, template: MoveAssetTemplateColumn[], saved: FtMatches | null,
+): number {
+  if (saved?.header_row && headerFits(sheet, saved.header_row - 1, template, saved)) return saved.header_row - 1;
+  return detectHeaderRow(sheet.rows);
+}
+
+/** The sheet to read: the remembered one if its header row fits, else the first with data. */
+export function pickSheet(
+  sheets: SheetData[], template: MoveAssetTemplateColumn[], saved: FtMatches | null,
+): SheetData {
+  const last = saved && sheets.find((s) => s.name === saved.sheet);
+  if (last && headerFits(last, pickHeaderRow(last, template, saved), template, saved)) return last;
+  return sheets.find(sheetHasData) ?? sheets[0];
+}

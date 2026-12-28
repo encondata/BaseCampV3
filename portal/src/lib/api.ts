@@ -3915,7 +3915,7 @@ export type ImportJobStatus =
 export interface ImportRowDetail {
   row: number;
   serial_number: string;
-  status: 'created' | 'updated' | 'review' | 'error' | 'conflict' | 'skipped';
+  status: 'created' | 'updated' | 'unchanged' | 'review' | 'error' | 'conflict' | 'skipped';
   message: string;
   /** conflict (check) and skipped (commit) rows: the client the serial belongs to */
   current_client?: { id: string; name: string };
@@ -3977,17 +3977,58 @@ export interface ImportJobOut {
   finished_at: string | null;
 }
 
-export async function createMoveAssetImportJob(
-  initiativeId: string, file: File,
-  opts: { makeModelMode: string; generateSerials: boolean },
-): Promise<ImportJobOut> {
+/** The From-To column matches a move remembers, so that the client's next
+ *  version imports the same way (imports/ft_matches.py). */
+export interface FtMatches {
+  /** Keyed by the client's header in lower case; a null target is Skip. A
+   *  column spelled like ours is listed only when it was matched otherwise. */
+  columns: Record<string, { header: string; target: string | null }>;
+  /** The fields the latest raw version filled; null until there is one. */
+  last_targets: string[] | null;
+  sheet: string | null;
+  /** Counts from 1. */
+  header_row: number | null;
+  /** Set by the server. */
+  saved_at?: string;
+}
+
+/** What goes up with a From-To file that was cleaned in the browser. */
+export interface FtUpload {
+  /** The header's row number in the client's own file. */
+  header_row: number;
+  /** Each header in the uploaded file → the client's own; null for one we added. */
+  names: Record<string, string | null>;
+  matches: FtMatches | null;
+}
+
+export interface MoveAssetUploadOptions {
+  makeModelMode: string;
+  generateSerials: boolean;
+  ft?: FtUpload | null;
+}
+
+function moveAssetForm(file: File, opts: MoveAssetUploadOptions): FormData {
   const form = new FormData();
   form.append('file', file);
   form.append('make_model_mode', opts.makeModelMode);
   form.append('generate_serials', String(opts.generateSerials));
+  if (opts.ft) form.append('ft', JSON.stringify(opts.ft));
+  return form;
+}
+
+export async function createMoveAssetImportJob(
+  initiativeId: string, file: File, opts: MoveAssetUploadOptions,
+): Promise<ImportJobOut> {
   const resp = await apiFetch(
     `/initiatives/${initiativeId}/assets/import-jobs`,
-    { method: 'POST', body: form });
+    { method: 'POST', body: moveAssetForm(file, opts) });
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
+/** The column matches saved with the move's uploads; null when it has none. */
+export async function getFtMatches(initiativeId: string): Promise<FtMatches | null> {
+  const resp = await apiFetch(`/initiatives/${initiativeId}/assets/ft-matches`);
   if (!resp.ok) throw await errorFrom(resp);
   return resp.json();
 }
@@ -4070,6 +4111,8 @@ export interface MoveSetupTrucks { convention: string; count: number; start: num
 export interface MoveSetupPayload {
   move: Record<string, unknown>;
   assets: { check_job_id: string; filename: string } | null;
+  /** The From-To's column matches, for the move once it exists. */
+  ft_matches?: FtMatches | null;
   crates: MoveSetupCrates | null;
   trucks: MoveSetupTrucks | null;
 }
@@ -4107,13 +4150,9 @@ export const getMoveSetup = (id: string) => moveSetupCall<MoveSetupDraft>(`/${id
 export const patchMoveSetup = (id: string, body: MoveSetupPatch) =>
   moveSetupCall<MoveSetupDraft>(`/${id}`, jsonInit('PATCH', body));
 export async function uploadMoveSetupAssets(
-  id: string, file: File, opts: { makeModelMode: string; generateSerials: boolean },
+  id: string, file: File, opts: MoveAssetUploadOptions,
 ): Promise<ImportJobOut> {
-  const form = new FormData();
-  form.append('file', file);
-  form.append('make_model_mode', opts.makeModelMode);
-  form.append('generate_serials', String(opts.generateSerials));
-  return moveSetupCall<ImportJobOut>(`/${id}/assets`, { method: 'POST', body: form });
+  return moveSetupCall<ImportJobOut>(`/${id}/assets`, { method: 'POST', body: moveAssetForm(file, opts) });
 }
 export const recheckMoveSetupAssets = (id: string) =>
   moveSetupCall<ImportJobOut>(`/${id}/assets/recheck`, { method: 'POST' });

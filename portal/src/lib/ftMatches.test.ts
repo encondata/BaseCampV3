@@ -1,0 +1,460 @@
+import { describe, expect, it } from 'vitest';
+
+import type { FtMatches, MoveAssetTemplateColumn } from './api';
+import {
+  convertRows, sourceColumns, suggestMapping, type ColumnMapping, type SheetData, type SourceColumn,
+} from './ftConvert';
+import { applyMatches, buildMatches, pickHeaderRow, pickSheet } from './ftMatches';
+
+const HEADERS = ['Serial Number', 'Asset Name', 'Asset Make', 'Asset Model', 'RFID Tag',
+  'Priority', 'Disposition', 'Owner', 'Source Pod', 'Source Rack', 'Source RU',
+  'Source Position', 'Destination Pod', 'Destination Rack', 'Destination RU',
+  'Destination Position', 'Data 1', 'Data 2', 'Data 3', 'Data 4', 'Data 5', 'Data 6',
+  'Mgmt 1', 'Mgmt 2', 'Vendor Involvement'];
+const TEMPLATE: MoveAssetTemplateColumn[] = HEADERS.map((header, i) => ({
+  header, field: header.toLowerCase().replace(/ /g, '_'), aliases: [header.toLowerCase()],
+  required: i === 0, accepts: 'x', example: '',
+}));
+TEMPLATE[8].aliases.push('pod', 'pod #');
+/** The importer's own table of headers, imports/parsing.py. */
+const HEADER_MAP = new Map(TEMPLATE.flatMap((t) => t.aliases.map((a) => [a, t.field] as const)));
+
+const sheetOf = (rows: string[][], name = 'F-T'): SheetData => ({ name, rows, merges: [] });
+const valuesFor = (headers: string[]) => headers.map((_, i) => `v${i}`);
+const columnsOf = (...headers: string[]) =>
+  sourceColumns(sheetOf([headers, valuesFor(headers)]), 0, TEMPLATE);
+
+/** The mapping when a person picks these: their header → ours. */
+const picked = (columns: SourceColumn[], picks: Record<string, string>): ColumnMapping =>
+  Object.fromEntries(columns.filter((c) => Object.hasOwn(picks, c.header)).map((c) => [c.index, picks[c.header]]));
+/** The other way round, to read a mapping by. */
+const picksOf = (columns: SourceColumn[], mapping: ColumnMapping): Record<string, string> =>
+  Object.fromEntries(columns.filter((c) => mapping[c.index]).map((c) => [c.header, mapping[c.index]]));
+const headersAt = (columns: SourceColumn[], indexes: number[]) =>
+  columns.filter((c) => indexes.includes(c.index)).map((c) => c.header);
+
+const build = (columns: SourceColumn[], picks: Record<string, string>) =>
+  buildMatches(columns, picked(columns, picks), TEMPLATE, 'F-T', 1, false);
+
+/** The server's join of a version's matches to the saved ones: `merge` in
+ *  api/src/serversherpa/imports/ft_matches.py. */
+function merge(saved: FtMatches | null, sent: FtMatches): FtMatches {
+  const listed = new Set(Object.values(sent.columns).flatMap((c) => c.target ?? []));
+  const filled = new Set(sent.last_targets ?? []);
+  const kept = Object.entries(saved?.columns ?? {}).filter(([key, { target }]) => {
+    const own = HEADER_MAP.get(key);
+    return !Object.hasOwn(sent.columns, key)
+      && !(target && (listed.has(target) || filled.has(target)))
+      && !(own && filled.has(own) && !listed.has(own));
+  });
+  const latest = sent.last_targets === null ? saved : sent;
+  return {
+    columns: { ...Object.fromEntries(kept), ...sent.columns },
+    last_targets: latest?.last_targets ?? null,
+    sheet: latest?.sheet ?? null,
+    header_row: latest?.header_row ?? null,
+    saved_at: '2026-12-28T15:00:00+00:00',
+  };
+}
+
+/** What the move has saved after a person matched a version this way. */
+const saveVersion = (saved: FtMatches | null, columns: SourceColumn[], picks: Record<string, string>) =>
+  merge(saved, build(columns, picks));
+
+describe('applyMatches', () => {
+  it('only suggests when the move has nothing saved', () => {
+    const columns = columnsOf('Hostname', 'Serial Number', 'Future Rack', 'Notes');
+    const applied = applyMatches(columns, TEMPLATE, null);
+    expect(applied.mapping).toEqual(suggestMapping(columns, TEMPLATE));
+    expect(picksOf(columns, applied.mapping)).toEqual({
+      Hostname: 'Asset Name', 'Serial Number': 'Serial Number', 'Future Rack': 'Destination Rack',
+    });
+    expect(headersAt(columns, applied.fresh)).toEqual(['Hostname', 'Future Rack', 'Notes']);
+    expect(applied).toMatchObject({ remembered: [], missing: [], complete: false });
+  });
+
+  it('is never complete without saved matches, even when every column is spelled like ours', () => {
+    const applied = applyMatches(columnsOf('Serial Number', 'Owner'), TEMPLATE, null);
+    expect(applied).toMatchObject({ fresh: [], missing: [], complete: false });
+  });
+
+  it('passes when every column is remembered, with the same matches and Skips', () => {
+    const columns = columnsOf('Name', 'S/N', 'Rack', 'Notes', 'DATA 1', 'DATA 2', 'iDRAC IP');
+    // not what we would suggest: a rack to the destination, a chosen DATA column, a skipped name
+    const picks = { 'S/N': 'Serial Number', Rack: 'Destination Rack', 'DATA 2': 'Data 1' };
+    const applied = applyMatches(columns, TEMPLATE, saveVersion(null, columns, picks));
+    expect(picksOf(columns, applied.mapping)).toEqual(picks);
+    expect(applied.remembered).toEqual(columns.map((c) => c.index));
+    expect(applied).toMatchObject({ fresh: [], missing: [], complete: true });
+  });
+
+  it('finds a saved column in another case, and wherever it now stands', () => {
+    const saved = saveVersion(null, columnsOf('Serial', 'Future Rack'),
+      { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    const columns = columnsOf('FUTURE RACK', 'serial');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping))
+      .toEqual({ 'FUTURE RACK': 'Destination Rack', serial: 'Serial Number' });
+    expect(applied.complete).toBe(true);
+  });
+
+  it('asks about a new column, with a suggestion that takes no remembered target', () => {
+    const v1 = columnsOf('Serial', 'Rack');
+    const saved = saveVersion(null, v1, { Serial: 'Serial Number', Rack: 'Destination Rack' });
+    const columns = columnsOf('New Rack', 'Current Rack', 'Rack', 'Serial');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping)).toEqual({
+      Serial: 'Serial Number', Rack: 'Destination Rack', 'Current Rack': 'Source Rack',
+    });
+    expect(headersAt(columns, applied.fresh)).toEqual(['New Rack', 'Current Rack']);
+    expect(headersAt(columns, applied.remembered)).toEqual(['Rack', 'Serial']);
+    expect(applied.complete).toBe(false);
+  });
+
+  it('suggests Owner for a new Owner Name when Asset Name is remembered', () => {
+    const saved = saveVersion(null, columnsOf('Serial', 'Box'), { Serial: 'Serial Number', Box: 'Asset Name' });
+    const columns = columnsOf('Serial', 'Box', 'Owner Name');
+    expect(picksOf(columns, applyMatches(columns, TEMPLATE, saved).mapping))
+      .toEqual({ Serial: 'Serial Number', Box: 'Asset Name', 'Owner Name': 'Owner' });
+  });
+
+  it('names the old column of a target that nothing fills now', () => {
+    const saved = saveVersion(null, columnsOf('Serial', 'Future Rack', 'Future RU', 'Owner'), {
+      Serial: 'Serial Number', 'Future Rack': 'Destination Rack', 'Future RU': 'Destination RU', Owner: 'Owner',
+    });
+    const applied = applyMatches(columnsOf('Serial'), TEMPLATE, saved);
+    expect(applied.fresh).toEqual([]);
+    expect(applied.missing).toEqual([                           // in our order, ours by our own name
+      { header: 'Owner', target: 'Owner' },
+      { header: 'Future Rack', target: 'Destination Rack' },
+      { header: 'Future RU', target: 'Destination RU' },
+    ]);
+    expect(applied.complete).toBe(false);
+  });
+
+  it('names it too when a new column is suggested in its place', () => {
+    const saved = saveVersion(null, columnsOf('Serial', 'Future Rack'),
+      { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    const columns = columnsOf('Serial', 'New Rack');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping)).toEqual({ Serial: 'Serial Number', 'New Rack': 'Destination Rack' });
+    expect(applied.missing).toEqual([{ header: 'Future Rack', target: 'Destination Rack' }]);
+  });
+
+  it('misses nothing when a column spelled like ours fills the target instead', () => {
+    const saved = saveVersion(null, columnsOf('Serial', 'Future Rack'),
+      { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    const applied = applyMatches(columnsOf('Serial', 'Destination Rack'), TEMPLATE, saved);
+    expect(applied).toMatchObject({ missing: [], fresh: [], complete: true });
+  });
+
+  it('asks when a column spelled like ours claims a remembered target', () => {
+    const saved = saveVersion(null, columnsOf('Serial', 'Future Rack'),
+      { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    const columns = columnsOf('Destination Rack', 'Serial', 'Future Rack');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping)).toEqual({ Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    expect(headersAt(columns, applied.fresh)).toEqual(['Destination Rack']);
+    expect(applied).toMatchObject({ missing: [], complete: false });
+  });
+
+  it('asks when two columns are spelled like the same one of ours; the left one keeps it', () => {
+    const saved = saveVersion(null, columnsOf('Serial Number'), { 'Serial Number': 'Serial Number' });
+    const columns = columnsOf('Serial Number', 'Pod', 'Source Pod');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping)).toEqual({ 'Serial Number': 'Serial Number', Pod: 'Source Pod' });
+    expect(headersAt(columns, applied.fresh)).toEqual(['Source Pod']);
+    expect(applied.complete).toBe(false);
+  });
+
+  it('asks about a saved column whose target it can no longer have', () => {
+    const saved: FtMatches = {
+      columns: {
+        'data 1': { header: 'DATA 1', target: 'owner' },        // not offered for a DATA column
+        box: { header: 'Box', target: 'gone' },                 // no longer in the template
+        notes: { header: 'Notes', target: null },
+      },
+      last_targets: [], sheet: 'F-T', header_row: 1,
+    };
+    const columns = columnsOf('DATA 1', 'Box', 'Notes');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(applied.mapping).toEqual({});
+    expect(headersAt(columns, applied.fresh)).toEqual(['DATA 1', 'Box']);
+    expect(headersAt(columns, applied.remembered)).toEqual(['Notes']);
+    expect(applied.complete).toBe(false);
+  });
+
+  it('matches a column spelled like ours without it being saved, unless a person skipped it', () => {
+    const v1 = columnsOf('Serial Number', 'Owner', 'Notes');
+    const saved = saveVersion(null, v1, { 'Serial Number': 'Serial Number' });
+    const columns = columnsOf('Serial Number', 'Owner', 'Notes', 'source rack', 'Pod #');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping))
+      .toEqual({ 'Serial Number': 'Serial Number', 'source rack': 'Source Rack', 'Pod #': 'Source Pod' });
+    expect(headersAt(columns, applied.remembered)).toEqual(['Owner', 'Notes']);
+    expect(applied).toMatchObject({ fresh: [], complete: true });
+  });
+
+  it('asks about a header that is only close to one of ours', () => {
+    const saved = saveVersion(null, columnsOf('Serial Number'), { 'Serial Number': 'Serial Number' });
+    const columns = columnsOf('Serial Number', 'Source-Rack');
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(headersAt(columns, applied.fresh)).toEqual(['Source-Rack']);
+    expect(applied.mapping[1]).toBe('Source Rack');
+    expect(applied.complete).toBe(false);
+  });
+
+  it.each(['Data 1', 'Mgmt 2', 'iLO IP'])('asks about %s until it is saved', (header) => {
+    const v1 = columnsOf('Serial Number');
+    const saved = saveVersion(null, v1, { 'Serial Number': 'Serial Number' });
+    const columns = columnsOf('Serial Number', header);
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(applied.mapping).toEqual({ 0: 'Serial Number' });
+    expect(applied).toMatchObject({ fresh: [1], complete: false });
+    expect(applyMatches(columns, TEMPLATE, saveVersion(saved, columns, { 'Serial Number': 'Serial Number' })))
+      .toMatchObject({ fresh: [], remembered: [1], complete: true });
+  });
+
+  it('passes a remembered Skip of an unnamed column, and always asks about a remembered match', () => {
+    const columns = columnsOf('Serial Number', '');
+    expect(columns[1]).toMatchObject({ header: 'Column B', unnamed: true });
+    const picks: Record<string, string> = { 'Serial Number': 'Serial Number' };
+    expect(applyMatches(columns, TEMPLATE, saveVersion(null, columns, picks)))
+      .toMatchObject({ remembered: [1], fresh: [], complete: true });
+
+    picks['Column B'] = 'Owner';
+    const applied = applyMatches(columns, TEMPLATE, saveVersion(null, columns, picks));
+    expect(picksOf(columns, applied.mapping)).toEqual(picks);
+    expect(applied).toMatchObject({ remembered: [1], fresh: [], missing: [], complete: false });
+  });
+
+  it('keeps Rack and Rack #, and a header used twice, apart', () => {
+    const columns = columnsOf('Serial', 'Rack', 'Rack #', 'Rack');
+    const picks = { Serial: 'Serial Number', 'Rack #': 'Source Rack', 'Rack (2)': 'Destination Rack' };
+    const saved = saveVersion(null, columns, picks);
+    expect(Object.keys(saved.columns)).toEqual(['serial', 'rack', 'rack #', 'rack (2)']);
+    const applied = applyMatches(columns, TEMPLATE, saved);
+    expect(picksOf(columns, applied.mapping)).toEqual(picks);
+    expect(applied.complete).toBe(true);
+  });
+
+  it('is not fooled by a header that every object has', () => {
+    const saved = saveVersion(null, columnsOf('Serial Number'), { 'Serial Number': 'Serial Number' });
+    const columns = columnsOf('Serial Number', 'Constructor', '__proto__');
+    expect(applyMatches(columns, TEMPLATE, saved)).toMatchObject({ fresh: [1, 2], remembered: [], complete: false });
+    const next = saveVersion(saved, columns, { 'Serial Number': 'Serial Number' });
+    expect(applyMatches(columns, TEMPLATE, next)).toMatchObject({ fresh: [], remembered: [1, 2], complete: true });
+  });
+
+  it('gives a column under a DATA title no suggestion, and remembers what a person chose', () => {
+    const columns = sourceColumns(
+      sheetOf([['', 'DATA', ''], ['Serial Number', 'Switch', 'Port'], ['v0', 'v1', 'v2']]), 1, TEMPLATE);
+    expect(columns.map((c) => c.underSensitive)).toEqual([false, true, true]);
+    const saved = saveVersion(null, columnsOf('Serial Number'), { 'Serial Number': 'Serial Number' });
+    expect(applyMatches(columns, TEMPLATE, saved))
+      .toMatchObject({ mapping: { 0: 'Serial Number' }, fresh: [1, 2], complete: false });
+
+    const picks = { 'Serial Number': 'Serial Number', Port: 'Data 1' };
+    const applied = applyMatches(columns, TEMPLATE, saveVersion(saved, columns, picks));
+    expect(picksOf(columns, applied.mapping)).toEqual(picks);
+    expect(applied).toMatchObject({ remembered: [1, 2], complete: true });
+  });
+
+  describe('of a file in our own template', () => {
+    const columns = columnsOf('Serial Number', 'Owner', 'Data 1', 'Mgmt 1');
+    const cablesOnly = (picks: Record<string, string>) =>
+      buildMatches(columns, picked(columns, picks), TEMPLATE, 'Move Assets', 1, true);
+
+    it('needs only the Data and Mgmt choices', () => {
+      expect(applyMatches(columns, TEMPLATE, null, true)).toMatchObject({ fresh: [2, 3], complete: false });
+      const saved = merge(null, cablesOnly({ 'Serial Number': 'Serial Number', 'Data 1': 'Data 1' }));
+      const applied = applyMatches(columns, TEMPLATE, saved, true);
+      expect(picksOf(columns, applied.mapping))
+        .toEqual({ 'Serial Number': 'Serial Number', Owner: 'Owner', 'Data 1': 'Data 1' });
+      expect(applied).toMatchObject({ remembered: [2, 3], fresh: [], missing: [], complete: true });
+    });
+
+    it('misses nothing that a raw version had', () => {
+      const saved = merge(
+        saveVersion(null, columnsOf('Serial', 'Future Rack'), { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' }),
+        cablesOnly({}));
+      expect(applyMatches(columns, TEMPLATE, saved, true)).toMatchObject({ missing: [], complete: true });
+    });
+
+    it('does not let the first raw F-T pass', () => {
+      const saved = merge(null, cablesOnly({}));
+      expect(applyMatches(columns, TEMPLATE, saved))
+        .toMatchObject({ fresh: [], missing: [], complete: false });
+    });
+  });
+});
+
+describe('buildMatches', () => {
+  it('lists every column but those spelled like ours and matched to themselves', () => {
+    const columns = columnsOf('Future Rack', 'Serial Number', 'pod #', 'Owner', 'Notes', 'Data 1', 'Mgmt 1', 'iLO IP');
+    const mapping = picked(columns, {
+      'Future Rack': 'Destination Rack', 'Serial Number': 'Serial Number', 'pod #': 'Source Pod', 'Data 1': 'Data 1',
+    });
+    expect(buildMatches(columns, mapping, TEMPLATE, 'Sheet 2', 4, false)).toEqual({
+      columns: {
+        'future rack': { header: 'Future Rack', target: 'destination_rack' },
+        owner: { header: 'Owner', target: null },
+        notes: { header: 'Notes', target: null },
+        'data 1': { header: 'Data 1', target: 'data_1' },
+        'mgmt 1': { header: 'Mgmt 1', target: null },
+        'ilo ip': { header: 'iLO IP', target: null },
+      },
+      last_targets: ['serial_number', 'source_pod', 'destination_rack', 'data_1'],
+      sheet: 'Sheet 2',
+      header_row: 4,
+    });
+  });
+
+  it('lists a column spelled like ours that is matched to another of ours', () => {
+    expect(build(columnsOf('Source Rack'), { 'Source Rack': 'Destination Rack' })).toMatchObject({
+      columns: { 'source rack': { header: 'Source Rack', target: 'destination_rack' } },
+      last_targets: ['destination_rack'],
+    });
+  });
+
+  it('has only the Data and Mgmt columns of a file in our own template', () => {
+    const columns = columnsOf('Serial Number', 'Owner', 'Data 1', 'Mgmt 1');
+    const mapping = picked(columns, { 'Serial Number': 'Serial Number', 'Mgmt 1': 'Mgmt 1' });
+    expect(buildMatches(columns, mapping, TEMPLATE, 'Move Assets', 1, true)).toEqual({
+      columns: {
+        'data 1': { header: 'Data 1', target: null },
+        'mgmt 1': { header: 'Mgmt 1', target: 'mgmt_1' },
+      },
+      last_targets: null, sheet: null, header_row: null,
+    });
+  });
+
+  it('says what the cleaned file has: one column a target, and nothing that is stripped', () => {
+    const headers = ['Rack', 'New Rack', 'Pod', 'Source Pod', 'DATA 1', 'DATA 2', 'MGMT IP', 'S/N', 'Room'];
+    const sheet = sheetOf([headers, valuesFor(headers)]);
+    const columns = sourceColumns(sheet, 0, TEMPLATE);
+    const mapping = picked(columns, {
+      Rack: 'Destination Rack', 'New Rack': 'Destination Rack',         // the second one gets nothing
+      Pod: 'Source Pod', 'Source Pod': 'Source Pod',
+      'DATA 1': 'Owner', 'DATA 2': 'Data 1', 'MGMT IP': 'Mgmt 1',       // only DATA 2 may have its target
+      'S/N': 'Serial Number', Room: 'Not one of ours',
+    });
+    const built = buildMatches(columns, mapping, TEMPLATE, 'F-T', 1, false);
+    expect(Object.fromEntries(Object.values(built.columns).map((c) => [c.header, c.target]))).toEqual({
+      Rack: 'destination_rack', 'New Rack': null, 'Source Pod': null,
+      'DATA 1': null, 'DATA 2': 'data_1', 'MGMT IP': null, 'S/N': 'serial_number', Room: null,
+    });
+
+    const { names } = convertRows(sheet, 0, columns, mapping, TEMPLATE);
+    const inFile = TEMPLATE.filter((t) => names[t.header]).map((t) => [t.field, names[t.header]]);
+    expect(built.last_targets).toEqual(inFile.map(([field]) => field));
+    expect(inFile).toEqual([
+      ['serial_number', 'S/N'], ['source_pod', 'Pod'], ['destination_rack', 'Rack'], ['data_1', 'DATA 2'],
+    ]);
+  });
+});
+
+describe('from one version to the next', () => {
+  it('asks once about a renamed column', () => {
+    const v1 = columnsOf('Serial', 'Future Rack');
+    const saved1 = saveVersion(null, v1, { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    expect(applyMatches(v1, TEMPLATE, saved1).complete).toBe(true);
+
+    const v2 = columnsOf('Serial', 'New Rack');
+    const asked = applyMatches(v2, TEMPLATE, saved1);
+    expect(asked).toMatchObject({
+      fresh: [1], missing: [{ header: 'Future Rack', target: 'Destination Rack' }], complete: false,
+    });
+    // continuing with the suggestion
+    const saved2 = merge(saved1, buildMatches(v2, asked.mapping, TEMPLATE, 'F-T', 1, false));
+
+    const v3 = applyMatches(v2, TEMPLATE, saved2);
+    expect(picksOf(v2, v3.mapping)).toEqual({ Serial: 'Serial Number', 'New Rack': 'Destination Rack' });
+    expect(v3).toMatchObject({ fresh: [], missing: [], complete: true });
+  });
+
+  it('asks once about a matched column that is gone', () => {
+    const saved1 = saveVersion(null, columnsOf('Serial', 'Future Rack'),
+      { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    const v2 = columnsOf('Serial');
+    const asked = applyMatches(v2, TEMPLATE, saved1);
+    expect(asked.complete).toBe(false);
+    const saved2 = merge(saved1, buildMatches(v2, asked.mapping, TEMPLATE, 'F-T', 1, false));
+    expect(applyMatches(v2, TEMPLATE, saved2)).toMatchObject({ missing: [], complete: true });
+  });
+
+  it('follows a person who moves Owner from one column to the other', () => {
+    const columns = columnsOf('Serial Number', 'Owner', 'DCIM/Ownership');
+    const saved1 = saveVersion(null, columns, { 'Serial Number': 'Serial Number', 'DCIM/Ownership': 'Owner' });
+    expect(picksOf(columns, applyMatches(columns, TEMPLATE, saved1).mapping))
+      .toEqual({ 'Serial Number': 'Serial Number', 'DCIM/Ownership': 'Owner' });
+
+    const picks = { 'Serial Number': 'Serial Number', Owner: 'Owner' };
+    const saved2 = saveVersion(saved1, columns, picks);
+    expect(saved2.columns).toEqual({ 'dcim/ownership': { header: 'DCIM/Ownership', target: null } });
+    const v3 = applyMatches(columns, TEMPLATE, saved2);
+    expect(picksOf(columns, v3.mapping)).toEqual(picks);
+    expect(v3.complete).toBe(true);
+  });
+
+  it('is not disturbed by a file in our own template in between', () => {
+    const raw = columnsOf('Serial', 'Future Rack', 'DATA 1');
+    const saved1 = saveVersion(null, raw, { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+    const ours = columnsOf('Serial Number', 'Destination Rack', 'Data 2');
+    const saved2 = merge(saved1, buildMatches(ours, {}, TEMPLATE, 'Move Assets', 1, true));
+    expect(applyMatches(raw, TEMPLATE, saved2).complete).toBe(true);
+  });
+});
+
+describe('pickHeaderRow and pickSheet', () => {
+  const HEADER = ['Serial', 'Future Rack', 'Notes', 'Owner'];
+  const PICKS = { Serial: 'Serial Number', 'Future Rack': 'Destination Rack', Owner: 'Owner' };
+  /** Two filled rows of project details above the header: the first is what we would detect. */
+  const DETAILS = [['Move', 'Initiative A', 'Rev', '1'], ['Site', 'Site B', 'Room', '2']];
+  const listOf = (header: string[]) => [...DETAILS, header, valuesFor(header), valuesFor(header)];
+  const columns = sourceColumns(sheetOf(listOf(HEADER)), 2, TEMPLATE);
+  const saved = merge(null, buildMatches(columns, picked(columns, PICKS), TEMPLATE, 'Servers', 3, false));
+
+  it('uses the remembered header row, which is counted from 1', () => {
+    expect(saved.header_row).toBe(3);
+    expect(pickHeaderRow(sheetOf(listOf(HEADER)), TEMPLATE, saved)).toBe(2);
+    expect(pickHeaderRow(sheetOf(listOf(HEADER)), TEMPLATE, null)).toBe(0);
+  });
+
+  it('needs half of the saved columns there, those spelled like ours included', () => {
+    // three are saved, and Owner is known from last_targets: two of four will do
+    expect(Object.keys(saved.columns)).toEqual(['serial', 'future rack', 'notes']);
+    expect(pickHeaderRow(sheetOf(listOf(['Serial', 'Owner', 'X', 'Y'])), TEMPLATE, saved)).toBe(2);
+    expect(pickHeaderRow(sheetOf(listOf(['Serial', 'X', 'Y', 'Z'])), TEMPLATE, saved)).toBe(0);
+    const zone = { header: 'Zone', target: null };                       // and two of five won't
+    expect(pickHeaderRow(sheetOf(listOf(['Serial', 'Owner', 'X', 'Y'])), TEMPLATE,
+      { ...saved, columns: { ...saved.columns, zone } })).toBe(0);
+  });
+
+  it('detects the row when the remembered one is past the end or was never saved', () => {
+    expect(pickHeaderRow(sheetOf([HEADER, valuesFor(HEADER)]), TEMPLATE, saved)).toBe(0);
+    expect(pickHeaderRow(sheetOf(listOf(HEADER)), TEMPLATE, { ...saved, header_row: null })).toBe(0);
+    expect(pickHeaderRow(sheetOf(listOf(HEADER)), TEMPLATE,
+      { ...saved, columns: {}, last_targets: [] })).toBe(0);
+  });
+
+  const cover = sheetOf([['Prepared by', 'Initiative A']], 'Cover');
+  const servers = sheetOf(listOf(HEADER), 'Servers');
+
+  it('uses the remembered sheet', () => {
+    expect(pickSheet([cover, servers], TEMPLATE, saved)).toBe(servers);
+    expect(pickSheet([cover, servers], TEMPLATE, null)).toBe(cover);
+  });
+
+  it('uses it when its header row has moved to where we detect it', () => {
+    const moved = sheetOf([HEADER, valuesFor(HEADER), valuesFor(HEADER)], 'Servers');
+    expect(pickSheet([cover, moved], TEMPLATE, saved)).toBe(moved);
+  });
+
+  it('uses the first sheet with data when the remembered one is gone or holds something else', () => {
+    const empty = sheetOf([], 'Empty');
+    const other = sheetOf([['Name', 'Phone'], ['v0', 'v1']], 'Servers');
+    expect(pickSheet([empty, cover, sheetOf(listOf(HEADER), 'Servers v2')], TEMPLATE, saved)).toBe(cover);
+    expect(pickSheet([empty, cover, other], TEMPLATE, saved)).toBe(cover);
+  });
+});

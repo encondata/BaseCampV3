@@ -433,8 +433,11 @@ function specificField(header: string): string | null {
  *  choice. Nor does a column of addresses, unless its header is ours or
  *  suggests a rack: rack names can look like addresses (14.2.3.10), and a rack
  *  that is skipped without a word is worse. A column under a sensitive title
- *  gets none either. */
-export function suggestMapping(columns: SourceColumn[], template: MoveAssetTemplateColumn[]): ColumnMapping {
+ *  gets none either. `alreadyTaken` is the targets (our headers) that other
+ *  columns have. */
+export function suggestMapping(
+  columns: SourceColumn[], template: MoveAssetTemplateColumn[], alreadyTaken: Iterable<string> = [],
+): ColumnMapping {
   const byName = new Map<string, string>();
   for (const t of template) {
     for (const a of [t.header, ...t.aliases]) {
@@ -445,7 +448,7 @@ export function suggestMapping(columns: SourceColumn[], template: MoveAssetTempl
   const byField = new Map(template.map((t) => [t.field, t.header]));
   const racks = [byField.get('source_rack'), byField.get('destination_rack')];
   const mapping: ColumnMapping = {};
-  const taken = new Set<string>();
+  const taken = new Set(alreadyTaken);
   const assign = (col: SourceColumn, header: string | undefined) => {
     if (!header || taken.has(header) || mapping[col.index]) return;
     if (col.ipValues && !racks.includes(header) && !ourField(col.header, template)) return;

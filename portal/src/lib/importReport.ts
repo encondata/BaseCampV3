@@ -30,7 +30,7 @@ export const REPORT_HEADERS: Cell[] = [
 ];
 
 export const RESULT_LABELS: Record<ImportRowDetail['status'], string> = {
-  created: 'Created', updated: 'Updated', review: 'Needs review', error: 'Error',
+  created: 'Created', updated: 'Updated', unchanged: 'Unchanged', review: 'Needs review', error: 'Error',
   conflict: 'Conflict', skipped: 'Skipped',
 };
 

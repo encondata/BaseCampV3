@@ -9,6 +9,7 @@ import {
 export interface ImportCounts {
   created: number;
   updated: number;
+  unchanged: number;
   review: number;
   error: number;
   conflict: number;
@@ -17,7 +18,7 @@ export interface ImportCounts {
 
 export function countDetails(details: ImportRowDetail[]): ImportCounts {
   const counts: ImportCounts = {
-    created: 0, updated: 0, review: 0, error: 0, conflict: 0, skipped: 0,
+    created: 0, updated: 0, unchanged: 0, review: 0, error: 0, conflict: 0, skipped: 0,
   };
   for (const d of details) counts[d.status] += 1;
   return counts;
