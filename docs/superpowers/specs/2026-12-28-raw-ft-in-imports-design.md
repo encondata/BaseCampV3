@@ -273,7 +273,12 @@ extras and drops the sensitive columns.
 **Reuse.** When a raw F-T is dropped on a move with saved matches:
 
 - The remembered sheet and header row are used when they fit; otherwise both are
-  detected as today.
+  detected as today. They fit when the row has a column for every target in
+  `last_targets`, or at least half of the saved columns **(call, added during the
+  build)**.
+- When two or more sheets fit, such as an old tab kept beside the new one, the
+  match step opens and says so, even when nothing else is new: only a person can
+  say which one to import **(call, added during the build)**.
 - The match step is passed automatically, and the file goes to the check, when all
   of these hold: every column is remembered or spelled like ours, no two claim
   the same target, and every target in `last_targets` is still filled.

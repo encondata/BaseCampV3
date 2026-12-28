@@ -147,19 +147,28 @@ export function buildMatches(
   };
 }
 
-/** Whether a sheet's header is at this row: at least half of the saved columns
- *  are there. One spelled like ours isn't saved, but shows in `last_targets`.
- *  A row past the end of the sheet has none of them. */
+/** Whether a sheet's header is at this row: it has a column for every target
+ *  the last version filled, or at least half of the saved columns. Half alone
+ *  won't do, since columns that are long gone stay saved. One spelled like ours
+ *  isn't saved, but shows in `last_targets`. A row past the end of the sheet has
+ *  none of them. */
 function headerFits(
   sheet: SheetData, headerIndex: number, template: MoveAssetTemplateColumn[], saved: FtMatches,
 ): boolean {
   const columns = sourceColumns(sheet, headerIndex, template);
+  const savedColumns = new Map(Object.entries(saved.columns));
+  const filled = new Set(columns.map((c) => {
+    const choice = savedColumns.get(keyOf(c));
+    return choice ? choice.target : ownField(c, template);
+  }));
+  const lastTargets = saved.last_targets ?? [];
+  if (lastTargets.length && lastTargets.every((f) => filled.has(f))) return true;
+
   const keys = new Set(columns.map(keyOf));
-  const fields = new Set(columns.map((c) => ownField(c, template)));
   const savedTargets = new Set(Object.values(saved.columns).map((c) => c.target));
   const there = [
-    ...Object.keys(saved.columns).map((key) => keys.has(key)),
-    ...(saved.last_targets ?? []).filter((f) => !savedTargets.has(f)).map((f) => fields.has(f)),
+    ...[...savedColumns.keys()].map((key) => keys.has(key)),
+    ...lastTargets.filter((f) => !savedTargets.has(f)).map((f) => filled.has(f)),
   ];
   return there.length > 0 && there.filter(Boolean).length * 2 >= there.length;
 }
@@ -173,11 +182,24 @@ export function pickHeaderRow(
   return detectHeaderRow(sheet.rows);
 }
 
+/** Whether a sheet reads as the move's F-T. One without data never does. */
+const sheetFits = (sheet: SheetData, template: MoveAssetTemplateColumn[], saved: FtMatches): boolean =>
+  headerFits(sheet, pickHeaderRow(sheet, template, saved), template, saved);
+
+/** The sheets that read as the move's F-T, by name in the file's order. With
+ *  two or more, such as an old tab kept beside the new one, only a person can
+ *  say which to import. */
+export function matchingSheets(
+  sheets: SheetData[], template: MoveAssetTemplateColumn[], saved: FtMatches | null,
+): string[] {
+  return saved ? sheets.filter((s) => sheetFits(s, template, saved)).map((s) => s.name) : [];
+}
+
 /** The sheet to read: the remembered one if its header row fits, else the first with data. */
 export function pickSheet(
   sheets: SheetData[], template: MoveAssetTemplateColumn[], saved: FtMatches | null,
 ): SheetData {
   const last = saved && sheets.find((s) => s.name === saved.sheet);
-  if (last && headerFits(last, pickHeaderRow(last, template, saved), template, saved)) return last;
+  if (last && sheetFits(last, template, saved)) return last;
   return sheets.find(sheetHasData) ?? sheets[0];
 }

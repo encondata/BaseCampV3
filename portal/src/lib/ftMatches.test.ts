@@ -6,7 +6,7 @@ import {
   convertRows, convertedWorkbook, sourceColumns, suggestMapping,
   type ColumnMapping, type SheetData, type SourceColumn,
 } from './ftConvert';
-import { applyMatches, buildMatches, pickHeaderRow, pickSheet } from './ftMatches';
+import { applyMatches, buildMatches, matchingSheets, pickHeaderRow, pickSheet } from './ftMatches';
 
 const HEADERS = ['Serial Number', 'Asset Name', 'Asset Make', 'Asset Model', 'RFID Tag',
   'Priority', 'Disposition', 'Owner', 'Source Pod', 'Source Rack', 'Source RU',
@@ -569,7 +569,7 @@ describe('a column that was not saved last time', () => {
   });
 });
 
-describe('pickHeaderRow and pickSheet', () => {
+describe('pickHeaderRow, pickSheet and matchingSheets', () => {
   const HEADER = ['Serial', 'Future Rack', 'Notes', 'Owner'];
   const PICKS = { Serial: 'Serial Number', 'Future Rack': 'Destination Rack', Owner: 'Owner' };
   /** Two filled rows of project details above the header: the first is what we would detect. */
@@ -619,5 +619,72 @@ describe('pickHeaderRow and pickSheet', () => {
     const other = sheetOf([['Name', 'Phone'], ['v0', 'v1']], 'Servers');
     expect(pickSheet([empty, cover, sheetOf(listOf(HEADER), 'Servers v2')], TEMPLATE, saved)).toBe(cover);
     expect(pickSheet([empty, cover, other], TEMPLATE, saved)).toBe(cover);
+  });
+
+  describe('when old columns pile up in what is saved', () => {
+    const TARGETS = { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' };
+    /** What is saved after a sheet is matched like this at a header row, counted from 1. */
+    const saveSheet = (before: FtMatches | null, sheet: SheetData, headerRow: number) => {
+      const theirs = sourceColumns(sheet, headerRow - 1, TEMPLATE);
+      return merge(before, buildMatches(theirs, picked(theirs, TARGETS), TEMPLATE, sheet.name, headerRow, false));
+    };
+
+    it('still finds the sheet in every version, by the targets it filled last time', () => {
+      let before: FtMatches | null = null;
+      for (let week = 1; week <= 5; week++) {
+        const headers = ['Serial', 'Future Rack', `Status wk${week}`, `Notes wk${week}`];
+        const sheet = sheetOf([headers, valuesFor(headers)], 'Servers');
+        if (before) expect(pickSheet([cover, sheet], TEMPLATE, before), `week ${week}`).toBe(sheet);
+        before = saveSheet(before, sheet, 1);
+        expect(pickSheet([cover, sheet], TEMPLATE, before), `week ${week} again`).toBe(sheet);
+      }
+      expect(Object.keys(before!.columns)).toHaveLength(12);
+    });
+
+    it('still uses the header row a person set, in every version', () => {
+      const many = ['Serial', 'Future Rack', ...Array.from({ length: 14 }, (_, i) => `Extra ${i}`)];
+      const v1 = saveSheet(null, sheetOf([many, valuesFor(many)], 'Servers'), 1);
+      const sheet = sheetOf(listOf(['Serial', 'Future Rack', 'Zone', 'Room', 'Crew']), 'Servers');
+      expect(pickHeaderRow(sheet, TEMPLATE, v1)).toBe(0);          // a person sets it to 3
+      let before = saveSheet(v1, sheet, 3);
+      for (const version of [3, 4]) {
+        expect(pickHeaderRow(sheet, TEMPLATE, before), `version ${version}`).toBe(2);
+        expect(applyMatches(sourceColumns(sheet, 2, TEMPLATE), TEMPLATE, before).complete).toBe(true);
+        before = saveSheet(before, sheet, 3);
+      }
+    });
+
+    it('needs all of those targets, when fewer than half of the columns are there', () => {
+      const extras = Object.fromEntries(['a', 'b', 'c', 'd', 'e'].map((key) => [key, { header: key, target: null }]));
+      const crowded = { ...saved, columns: { ...saved.columns, ...extras } };
+      expect(crowded.last_targets).toEqual(['serial_number', 'owner', 'destination_rack']);
+      expect(pickHeaderRow(sheetOf(listOf(['Future Rack', 'Owner', 'Serial', 'X'])), TEMPLATE, crowded)).toBe(2);
+      expect(pickHeaderRow(sheetOf(listOf(['Future Rack', 'Owner', 'Y', 'X'])), TEMPLATE, crowded)).toBe(0);
+      // an Owner that is skipped doesn't fill Owner for the column that did
+      const skipped = { ...crowded, columns: {
+        ...crowded.columns,
+        owner: { header: 'Owner', target: null }, 'dcim/ownership': { header: 'DCIM/Ownership', target: 'owner' },
+      } };
+      expect(pickHeaderRow(sheetOf(listOf(['Future Rack', 'Owner', 'Serial', 'X'])), TEMPLATE, skipped)).toBe(0);
+    });
+  });
+
+  describe('matchingSheets', () => {
+    const empty = sheetOf([], 'Empty');
+
+    it('names every sheet that reads as the F-T, in the order of the file', () => {
+      const v2 = sheetOf(listOf(HEADER), 'F-T v2');
+      const v1 = sheetOf([HEADER, valuesFor(HEADER)], 'F-T v1');          // its header is where we detect it
+      const lastTime = { ...saved, sheet: 'F-T v1' };
+      expect(matchingSheets([cover, v2, empty, v1], TEMPLATE, lastTime)).toEqual(['F-T v2', 'F-T v1']);
+      expect(pickSheet([cover, v2, empty, v1], TEMPLATE, lastTime)).toBe(v1);
+    });
+
+    it('names the only one there is, and none when nothing is saved or nothing fits', () => {
+      expect(matchingSheets([cover, servers], TEMPLATE, saved)).toEqual(['Servers']);
+      expect(matchingSheets([servers], TEMPLATE, saved)).toEqual(['Servers']);
+      expect(matchingSheets([cover, empty], TEMPLATE, saved)).toEqual([]);
+      expect(matchingSheets([cover, servers], TEMPLATE, null)).toEqual([]);
+    });
   });
 });
