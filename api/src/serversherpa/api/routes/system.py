@@ -1,6 +1,7 @@
 """System surface: process registry (super_admin+) and per-process logs
 (developer-only): paged reads, a 1 s-tailing WebSocket stream, and an
-audited clear. Also: logging/env config, the admin controls (read-only
+audited clear. Also: logging/env config, the test inbox switch for
+outgoing email, the admin controls (read-only
 maintenance mode, worker pause, broadcast banner) — a public status
 endpoint plus a settings:change-gated get/put — Branding (the company
 name and logo staff ID badges show), and the policy sections other
@@ -17,6 +18,7 @@ from typing import Annotated
 from fastapi import (
     APIRouter, Body, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect,
 )
+from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import update, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -29,6 +31,7 @@ from serversherpa.api.schemas import (
     RevokeAllSessionsOut, SecurityConfigIn, SecurityConfigOut,
     AiLookupConfigIn, AiLookupConfigOut,
     LabelSettingsIn, LabelSettingsOut,
+    EmailConfigIn, EmailConfigOut,
     AdminConfigIn, AdminConfigOut, AppsStatusOut, BackgroundStatusOut, LogEntryOut, LogPageOut, SystemProcessOut,
     SystemStatusOut,
 )
@@ -39,6 +42,7 @@ from serversherpa.config import get_settings
 from serversherpa.learning.access import require_manager
 from serversherpa.learning.settings import SECTION as LEARNING_SECTION
 from serversherpa.mail import email_enabled
+from serversherpa.mail.test_inbox import SECTION as EMAIL_SECTION
 from serversherpa.notifications.push import push_enabled
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -803,6 +807,60 @@ async def test_logging_config(
         except Exception as exc:
             error = str(exc)
     return {"logged": True, "forwarded": forwarded, "error": error}
+
+
+# ── test inbox switch (System Config Email tab) ────────────────────
+# Developers only: the test inbox receives everyone's password reset links.
+
+_email_address = TypeAdapter(EmailStr)
+
+
+@router.get("/config/email", response_model=EmailConfigOut)
+async def get_email_config(
+    db: DbSession,
+    actor: AuthContext = require_permission("devtools", "change"),
+) -> EmailConfigOut:
+    return EmailConfigOut(**await read_section(db, EMAIL_SECTION))
+
+
+@router.put("/config/email", response_model=EmailConfigOut)
+async def put_email_config(
+    body: EmailConfigIn,
+    db: DbSession,
+    actor: AuthContext = require_permission("devtools", "change"),
+) -> EmailConfigOut:
+    """422 `invalid_email_config` with `fields` for an address that is not
+    one, or a blank one while the switch is on. It may be blank while off."""
+    address = body.test_inbox_address.strip()
+    error = None
+    if address:
+        try:
+            address = _email_address.validate_python(address)
+        except ValidationError:
+            error = "Enter a valid email address."
+    elif body.test_inbox_enabled:
+        error = "Enter an address first."
+    if error:
+        raise _err(422, "invalid_email_config", fields={"test_inbox_address": error})
+
+    stored = await read_section(db, EMAIL_SECTION)
+    data = {**stored, "test_inbox_enabled": body.test_inbox_enabled,
+            "test_inbox_address": address}
+    changes = {key: {"from": stored.get(key), "to": data[key]}
+               for key in data if stored.get(key) != data[key]}
+    if changes:
+        row = await db.get(SystemConfig, EMAIL_SECTION)
+        if row is None:
+            row = SystemConfig(section=EMAIL_SECTION)
+            db.add(row)
+        row.data = data
+        row.updated_at = datetime.now(UTC)
+        row.updated_by = actor.person.id
+        audit(db, actor_id=actor.person.id, entity_type="system",
+              entity_id=EMAIL_SECTION, action="email_config_update",
+              changes=changes)
+        await db.commit()
+    return EmailConfigOut(**data)
 
 
 # ── environment file (System Config ENV tab) ───────────────────────

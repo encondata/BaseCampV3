@@ -19,6 +19,7 @@ from serversherpa.db.models import (
     Notification,
     NotificationLog,
     Person,
+    SystemConfig,
     UserAccount,
 )
 from serversherpa.mail import enqueue
@@ -588,3 +589,86 @@ async def test_queued_learning_mail_is_dropped_never_sent_never_retried(db, emai
     # nothing is left to claim: it is not retried
     assert await deliver_once(get_sessionmaker(), send=send) == 0
     assert send.calls == []
+
+
+# ── test inbox switch ───────────────────────────────────────────────
+
+async def _test_inbox(enabled, address):
+    """Set the test inbox switch in its own session, as the portal would
+    while mail is already queued."""
+    async with get_sessionmaker()() as s:
+        row = await s.get(SystemConfig, "email")
+        if row is None:
+            row = SystemConfig(section="email")
+            s.add(row)
+        row.data = {"test_inbox_enabled": enabled, "test_inbox_address": address}
+        await s.commit()
+
+
+async def test_test_inbox_gets_mail_that_was_already_queued(db, email_on, caplog):
+    caplog.set_level(logging.DEBUG, logger="serversherpa")
+    row_id = await _queue(db)
+    await _test_inbox(True, "tester@test.example.com")
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 1
+    assert len(send.calls) == 1
+    assert send.calls[0]["to"] == "tester@test.example.com"
+    assert send.calls[0]["subject"] == (
+        "[To: alice@test.example.com] Your ServerSherpa password was changed")
+    row = await _get(row_id)
+    assert row.status == "sent"
+    # the outbox keeps the real recipient and subject
+    assert row.to_address == "alice@test.example.com"
+    assert row.subject == "Your ServerSherpa password was changed"
+    [sent] = await _logs(row_id, "email_sent")
+    assert sent.detail == {"attempt": 1, "test_inbox": True}
+    assert "sent email" in caplog.text
+    assert "alice@test.example.com" not in caplog.text
+    assert "tester@test.example.com" not in caplog.text
+
+
+async def test_test_inbox_off_sends_to_the_real_person(db, email_on):
+    row_id = await _queue(db)
+    await _test_inbox(False, "tester@test.example.com")
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 1
+    assert [(c["to"], c["subject"]) for c in send.calls] == [
+        ("alice@test.example.com", "Your ServerSherpa password was changed")]
+    [sent] = await _logs(row_id, "email_sent")
+    assert sent.detail == {"attempt": 1}
+
+
+async def test_test_inbox_on_without_an_address_sends_nothing(db, email_on):
+    row_id = await _queue(db)
+    await _test_inbox(True, "  ")
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 1
+    assert send.calls == []
+    await _assert_dropped(row_id, "test_inbox_no_address")
+
+
+async def test_test_inbox_is_read_again_on_a_retry(db, email_on):
+    row_id = await _queue(db)
+    await _test_inbox(True, "tester@test.example.com")
+    await deliver_once(get_sessionmaker(), send=FakeSend(OSError("connection refused")))
+    await _run(update(EmailOutbox).where(EmailOutbox.id == row_id)
+               .values(next_attempt_at=datetime.now(UTC)))
+    await _test_inbox(True, "second@test.example.com")
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 1
+    [call] = send.calls
+    assert call["to"] == "second@test.example.com"
+    assert call["subject"].count("[To: ") == 1
+
+
+async def test_test_inbox_that_cannot_be_read_sends_nothing(db, email_on, monkeypatch):
+    async def broken(session):
+        raise RuntimeError("cannot read")
+
+    monkeypatch.setattr("serversherpa.mail.delivery.read_test_inbox", broken)
+    row_id = await _queue(db)
+    send = FakeSend()
+    assert await deliver_once(get_sessionmaker(), send=send) == 1
+    assert send.calls == []
+    row = await _get(row_id)
+    assert row.status != "sent" and row.sent_at is None
