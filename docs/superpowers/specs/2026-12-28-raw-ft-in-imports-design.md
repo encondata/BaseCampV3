@@ -129,6 +129,14 @@ Skip. Because this is a guess from the values, it keeps its picker and is saved 
 a person matches it. Browser only. Placeholders such as `N/A`, `TBD`, `DHCP` and
 `-` don't count as filled **(call, added during the build)**.
 
+**Columns under a sensitive title (call, added during the build).** A column whose
+own header says nothing (`Switch`, `Port`, or blank) is treated the same way when a
+DATA, MGMT or IP title covers it: one merged over it in the header row or above,
+one typed in a row above over the first column of its group, or the header to the
+left of a blank one, which is what a CSV leaves of a merged header. A column of
+ours keeps its match. A row above the header whose only cell is in the first used
+column is the sheet's title and says nothing about its columns.
+
 What happens to them:
 
 - **DATA and MGMT:** stripped unless a person matches the column to one of our
@@ -160,7 +168,9 @@ drift.
 The browser reads every dropped file. It is **already in our template** when the
 header is on row 1, every filled header is one the importer accepts, Serial
 Number is among them, and only one sheet has data (our own Reference sheet does
-not count). Such a file uploads as it is today, with no match step.
+not count). Such a file has no match step. What is uploaded is still a rebuilt
+workbook with only its cell values, so comments, links and hidden parts never
+leave the browser **(call, added during the build)**.
 
 **Exception:** when any Data or Mgmt column has values, the match step appears
 with those columns set to Skip, so they are saved only if someone chooses to.

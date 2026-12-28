@@ -32,14 +32,14 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
   const sheet = sheets.find((s) => s.name === sheetName) ?? null;
   const rows = sheet?.rows ?? [];
   const headerIndex = headerRow - 1;
-  const columns = useMemo(() => (sheet ? sourceColumns(rows, headerIndex) : []),
-    [sheet, rows, headerIndex]);
+  const columns = useMemo(() => (sheet ? sourceColumns(sheet, headerIndex, template) : []),
+    [sheet, headerIndex, template]);
   const conversion = useMemo(() => (sheet ? convertRows(rows, headerIndex, columns, mapping, template) : null),
     [sheet, rows, headerIndex, columns, mapping, template]);
 
   /** (Re)read the columns of a sheet at a header row and reset the matches to the suggestions. */
   const loadSheet = (s: SheetData, row: number) => {
-    const suggestions = suggestMapping(sourceColumns(s.rows, row - 1), template);
+    const suggestions = suggestMapping(sourceColumns(s, row - 1, template), template);
     setSheetName(s.name);
     setHeaderRow(row);
     setHeaderText(String(row));

@@ -13,7 +13,12 @@ import * as XLSX from 'xlsx';
 import type { MoveAssetTemplateColumn } from './api';
 import { mostlyIps, sensitiveKind } from './ftSensitive';
 
-export interface SheetData { name: string; rows: string[][] }
+export interface SheetData {
+  name: string;
+  /** A merged cell's text is in its top left cell; the others it covers are blank. */
+  rows: string[][];
+  merges: XLSX.Range[];
+}
 export interface SourceColumn {
   index: number;
   /** Their header, or `Column F` for a blank one; no two columns share it, ignoring case. */
@@ -23,6 +28,8 @@ export interface SourceColumn {
   unnamed: boolean;
   /** Most of its filled cells are IP addresses. */
   ipValues: boolean;
+  /** Not named as sensitive itself, but a DATA, MGMT or IP title stands over it or beside it. */
+  underSensitive: boolean;
 }
 /** Customer column index → template header; a missing or '' entry means Skip. */
 export type ColumnMapping = Record<number, string>;
@@ -112,7 +119,9 @@ export function readWorkbook(data: ArrayBuffer): SheetData[] {
     ? XLSX.read(decodeText(bytes), { ...opts, type: 'string' })
     : XLSX.read(data, { ...opts, type: 'array' });
   const date1904 = !!wb.Workbook?.WBProps?.date1904;
-  return wb.SheetNames.map((name) => ({ name, rows: sheetRows(wb.Sheets[name], date1904) }));
+  return wb.SheetNames.map((name) => ({
+    name, rows: sheetRows(wb.Sheets[name], date1904), merges: wb.Sheets[name]?.['!merges'] ?? [],
+  }));
 }
 
 export function sheetHasData(s: SheetData): boolean {
@@ -139,23 +148,58 @@ function freeName(name: string, taken: Set<string>): string {
   return free;
 }
 
-export function sourceColumns(rows: string[][], headerIndex: number): SourceColumn[] {
+/** The columns that a sensitive title reaches, in the header row or a group row
+ *  above it: all that its merged cell covers, or, typed over the first of its
+ *  columns only, each one up to the next title. In the header row that means
+ *  the headerless ones, as a CSV leaves of a merged header. */
+function columnsUnderSensitive({ rows, merges }: SheetData, headerIndex: number, width: number): Set<number> {
+  const firstUsed = rows.reduce((least, r) => {
+    const at = r.findIndex((v) => v !== '');
+    return at === -1 ? least : Math.min(least, at);
+  }, Infinity);
+  const mergeAt = new Map(merges.map((m) => [XLSX.utils.encode_cell(m.s), m]));
+  const reached = new Set<number>();
+  rows.slice(0, headerIndex + 1).forEach((row, r) => {
+    const isHeader = r === headerIndex;
+    // the sheet's own title ("IP Migration 2026") is not a group's
+    if (!isHeader && row[firstUsed] && row.filter((v) => v !== '').length === 1) return;
+    let open = false;                                         // a sensitive title reaches this far
+    for (let c = 0; c < width; c++) {
+      if (row[c]) {
+        const merge = mergeAt.get(XLSX.utils.encode_cell({ r, c }));
+        const sensitive = sensitiveKind(row[c]) !== null;
+        if (merge && sensitive) for (let i = c; i <= merge.e.c; i++) reached.add(i);
+        open = sensitive && (isHeader || !merge);
+      }
+      if (open) reached.add(c);
+    }
+  });
+  return reached;
+}
+
+export function sourceColumns(
+  sheet: SheetData, headerIndex: number, template: MoveAssetTemplateColumn[],
+): SourceColumn[] {
+  const { rows } = sheet;
   const header = rows[headerIndex] ?? [];
   const body = rows.slice(headerIndex + 1);
   let width = header.length;
   for (const r of body) if (r.length > width) width = r.length;
+  const reached = columnsUnderSensitive(sheet, headerIndex, width);
   const taken = new Set<string>();
   const out: SourceColumn[] = [];
   for (let c = 0; c < width; c++) {
     const values = body.map((r) => r[c] ?? '').filter((v) => v !== '');
-    const name = header[c] ?? '';
-    if (!name && !values.length) continue;
+    const typed = header[c] ?? '';
+    if (!typed && !values.length) continue;
+    const name = freeName(typed || `Column ${XLSX.utils.encode_col(c)}`, taken);
     out.push({
       index: c,
-      header: freeName(name || `Column ${XLSX.utils.encode_col(c)}`, taken),
+      header: name,
       samples: [...new Set(values)].slice(0, 3),
-      unnamed: !name,
+      unnamed: !typed,
       ipValues: mostlyIps(values),
+      underSensitive: reached.has(c) && !sensitiveKind(name) && !ourField(name, template),
     });
   }
   return out;
@@ -182,7 +226,7 @@ export function columnFate(col: SourceColumn, target: string | undefined): Colum
   if (kind === 'ip') return 'stripped';
   if (kind) return target && isCableHeader(target) ? 'matched' : 'stripped';
   if (target) return 'matched';
-  return col.ipValues ? 'stripped' : 'kept';
+  return col.ipValues || col.underSensitive ? 'stripped' : 'kept';
 }
 
 /** The columns of ours that a column can be matched to. */
@@ -203,7 +247,7 @@ export function readyForImport(
 ): 'as-is' | 'cables' | null {
   const [first, ...others] = sheets;
   if (!first || others.some((s) => sheetHasData(s) && !isOurReference(s))) return null;
-  const columns = sourceColumns(first.rows, 0);
+  const columns = sourceColumns(first, 0, template);
   const fields = columns.map((c) => ourField(c.header, template));
   if (fields.includes(null) || !fields.includes('serial_number')) return null;
   if (new Set(fields).size < fields.length) return null;     // the importer would keep only the last
@@ -258,7 +302,8 @@ function specificField(header: string): string | null {
  *  column never gets one, even spelled like ours: saving it is a person's
  *  choice. Nor does a column of addresses, unless its header is ours or
  *  suggests a rack: rack names can look like addresses (14.2.3.10), and a rack
- *  that is skipped without a word is worse. */
+ *  that is skipped without a word is worse. A column under a sensitive title
+ *  gets none either. */
 export function suggestMapping(columns: SourceColumn[], template: MoveAssetTemplateColumn[]): ColumnMapping {
   const byName = new Map<string, string>();
   for (const t of template) {
@@ -278,7 +323,7 @@ export function suggestMapping(columns: SourceColumn[], template: MoveAssetTempl
     taken.add(header);
   };
   // "Column U" is a position, not a rack unit
-  const open = columns.filter((c) => !c.unnamed && !sensitiveKind(c.header));
+  const open = columns.filter((c) => !c.unnamed && !c.underSensitive && !sensitiveKind(c.header));
   for (const c of open) assign(c, byName.get(normalize(c.header)));
   for (const c of open) {
     const f = specificField(c.header);

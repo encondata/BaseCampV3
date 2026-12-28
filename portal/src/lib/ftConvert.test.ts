@@ -20,6 +20,9 @@ const TEMPLATE: MoveAssetTemplateColumn[] = HEADERS.map((header, i) => ({
 }));
 TEMPLATE[8].aliases.push('pod', 'pod #');           // the import's lone-pod aliases
 
+const columnsOf = (rows: string[][], headerIndex: number) =>
+  sourceColumns({ name: 'S', rows, merges: [] }, headerIndex, TEMPLATE);
+
 function xlsxBuffer(sheets: Record<string, unknown[][]>): ArrayBuffer {
   const wb = XLSX.utils.book_new();
   for (const [name, aoa] of Object.entries(sheets)) {
@@ -40,7 +43,7 @@ describe('readWorkbook', () => {
     expect(sheets[1].rows).toEqual([]);
     expect(sheetHasData(sheets[0])).toBe(true);
     expect(sheetHasData(sheets[1])).toBe(false);
-    expect(sheetHasData({ name: 'blank', rows: [['', ''], ['']] })).toBe(false);
+    expect(sheetHasData({ name: 'blank', rows: [['', ''], ['']], merges: [] })).toBe(false);
   });
 
   it('reads cells as text', () => {
@@ -139,7 +142,7 @@ describe('readWorkbook', () => {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Serial', 'Name'], ['00123', 'web-01']]), 'Old');
     const buf = XLSX.write(wb, { type: 'array', bookType: 'biff8' }) as ArrayBuffer;
     expect(readWorkbook(buf)).toEqual([
-      { name: 'Old', rows: [['Serial', 'Name'], ['00123', 'web-01']] }]);
+      { name: 'Old', rows: [['Serial', 'Name'], ['00123', 'web-01']], merges: [] }]);
   });
 
   it('returns time-only numbers as their value, not a date', () => {
@@ -208,7 +211,7 @@ describe('sourceColumns', () => {
       ['s4', 'z', '', 's4', 's'],
       ['s5', '', '', 's5', 't'],
     ];
-    const cols = sourceColumns(rows, 0);
+    const cols = columnsOf(rows, 0);
     expect(cols.map((c) => c.header)).toEqual(
       ['Serial', 'Column B', 'serial (2)', 'Serial (3)']);
     expect(cols.map((c) => c.index)).toEqual([0, 1, 3, 4]);
@@ -220,30 +223,30 @@ describe('sourceColumns', () => {
   it('handles hundreds of thousands of rows', () => {
     const rows: string[][] = [['Serial', 'Name']];
     for (let i = 0; i < 300000; i++) rows.push([`s${i}`, 'x']);
-    const cols = sourceColumns(rows, 0);
+    const cols = columnsOf(rows, 0);
     expect(cols.map((c) => c.header)).toEqual(['Serial', 'Name']);
     expect(cols[0].samples).toEqual(['s0', 's1', 's2']);
   });
 
   it('numbers a duplicate exactly', () => {
-    const cols = sourceColumns([['Serial', 'Serial'], ['a', 'b']], 0);
+    const cols = columnsOf([['Serial', 'Serial'], ['a', 'b']], 0);
     expect(cols.map((c) => c.header)).toEqual(['Serial', 'Serial (2)']);
   });
 
   it('names a blank header with data Column C when it is the third column', () => {
-    const cols = sourceColumns([['a', 'b', ''], ['1', '2', '3']], 0);
+    const cols = columnsOf([['a', 'b', ''], ['1', '2', '3']], 0);
     expect(cols.map((c) => c.header)).toEqual(['a', 'b', 'Column C']);
     expect(cols.map((c) => c.unnamed)).toEqual([false, false, true]);
   });
 
   it('never gives two columns one name, even when the client numbered one themselves', () => {
-    const cols = sourceColumns([['Rack', 'rack (2)', 'Rack', 'Column E', ''],
+    const cols = columnsOf([['Rack', 'rack (2)', 'Rack', 'Column E', ''],
       ['a', 'b', 'c', 'd', 'e']], 0);
     expect(cols.map((c) => c.header)).toEqual(['Rack', 'rack (2)', 'Rack (3)', 'Column E', 'Column E (2)']);
   });
 
   it('judges addresses by every filled cell, not by the samples', () => {
-    const cols = sourceColumns([
+    const cols = columnsOf([
       ['OOB', 'Host', 'Link'],
       ['a', '10.0.0.1', '10.0.0.1'],
       ['b', '10.0.0.2', ''],
@@ -300,7 +303,7 @@ describe('keywordField', () => {
 });
 
 const col = (index: number, header: string, more: Partial<SourceColumn> = {}): SourceColumn =>
-  ({ index, header, samples: [], unnamed: false, ipValues: false, ...more });
+  ({ index, header, samples: [], unnamed: false, ipValues: false, underSensitive: false, ...more });
 
 describe('suggestMapping', () => {
   it('exact beats keyword', () => {
@@ -344,7 +347,7 @@ describe('suggestMapping', () => {
   it('suggests nothing for a column of addresses, and strips it', () => {
     const headers = ['Serial Console', 'Vendor Access', 'Model URL', 'Hostname', 'Asset-Name'];
     const rows = [headers, headers.map((_, i) => `https://10.20.30.${i}/ui`)];
-    const cols = sourceColumns(rows, 0);
+    const cols = columnsOf(rows, 0);
     expect(suggestMapping(cols, TEMPLATE)).toEqual({});
     const conv = convertRows(rows, 0, cols, suggestMapping(cols, TEMPLATE), TEMPLATE);
     expect(conv.stripped).toEqual(headers);
@@ -357,13 +360,13 @@ describe('suggestMapping', () => {
     expect(suggestMapping([col(0, 'asset name', { ipValues: true })], TEMPLATE)).toEqual({ 0: 'Asset Name' });
   });
   it('still suggests a rack whose names look like addresses', () => {
-    const cols = sourceColumns([['Current Rack', 'Future Rack'], ['14.2.3.10', '14.2.3.11'], ['14.2.4.1', '9.1.1.2']], 0);
+    const cols = columnsOf([['Current Rack', 'Future Rack'], ['14.2.3.10', '14.2.3.11'], ['14.2.4.1', '9.1.1.2']], 0);
     expect(cols.map((c) => c.ipValues)).toEqual([true, true]);
     expect(suggestMapping(cols, TEMPLATE)).toEqual({ 0: 'Source Rack', 1: 'Destination Rack' });
   });
   it('suggests nothing for a column with no header, whatever its position is called', () => {
     const header = Array.from({ length: 21 }, (_, i) => (i === 20 ? '' : `Extra ${i}`));
-    const cols = sourceColumns([header, header.map(() => 'x')], 0);
+    const cols = columnsOf([header, header.map(() => 'x')], 0);
     expect(cols[20]).toMatchObject({ header: 'Column U', unnamed: true });
     expect(suggestMapping(cols, TEMPLATE)).toEqual({});
     // a header the client typed that way is still read
@@ -406,6 +409,13 @@ describe('columnFate and targetsFor', () => {
     expect(columnFate(col(0, 'OOB', { ipValues: true }), 'Asset Name')).toBe('matched');
     expect(targetsFor(col(0, 'OOB', { ipValues: true }), TEMPLATE)).toEqual(TEMPLATE);
   });
+  it('treats a column under a sensitive title the same way', () => {
+    const port = col(0, 'Port', { underSensitive: true });
+    expect(columnFate(port, undefined)).toBe('stripped');
+    expect(columnFate(port, 'Asset Name')).toBe('matched');
+    expect(targetsFor(port, TEMPLATE)).toEqual(TEMPLATE);
+    expect(suggestMapping([col(0, 'Rack Port', { underSensitive: true })], TEMPLATE)).toEqual({});
+  });
   it('keeps any other skipped column', () => {
     expect(columnFate(col(0, 'Notes'), undefined)).toBe('kept');
     expect(columnFate(col(0, 'Notes'), '')).toBe('kept');
@@ -415,7 +425,7 @@ describe('columnFate and targetsFor', () => {
 });
 
 describe('readyForImport', () => {
-  const sheet = (rows: string[][], name = 'Sheet1') => ({ name, rows });
+  const sheet = (rows: string[][], name = 'Sheet1') => ({ name, rows, merges: [] });
   const OURS = [['Serial Number', 'Asset Name', 'Data 1', 'Mgmt 2'], ['SN1', 'web-01', '', '']];
   const REFERENCE = sheet([['Required column'], ['Serial Number']], 'Reference');
   const ready = (rows: string[][], ...others: ReturnType<typeof sheet>[]) =>
@@ -461,7 +471,7 @@ describe('readyForImport', () => {
 
 /** A raw F-T's conversion, with the suggestions and then `over` applied ('' is Skip). */
 function convert(rows: string[][], over: Record<string, string> = {}, headerIndex = 0) {
-  const columns = sourceColumns(rows, headerIndex);
+  const columns = columnsOf(rows, headerIndex);
   const mapping: ColumnMapping = suggestMapping(columns, TEMPLATE);
   for (const c of columns) if (c.header in over) mapping[c.index] = over[c.header];
   return convertRows(rows, headerIndex, columns, mapping, TEMPLATE);
@@ -563,6 +573,117 @@ describe('convertRows', () => {
     const conv = convert([['S/N', 'IP'], ['', ''], ['SN1', ''], ['', ''], ['', '10.0.0.1'], ['SN2', '']]);
     expect(conv.rows).toEqual([[], ['SN1'], [], [''], ['SN2']]);
     expect(conv.blankRows).toBe(2);
+  });
+});
+
+/** A client's sheet written with its merged cells, then read and converted
+ *  with the suggestions: from a workbook, and from the CSV Excel would save. */
+function fromFile(rows: string[][], merges: string[], as: 'xlsx' | 'csv') {
+  const ws = XLSX.utils.aoa_to_sheet(rows.map((r) => r.map((v) => (v === '' ? null : v))));
+  ws['!merges'] = merges.map((m) => XLSX.utils.decode_range(m));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'S');
+  const data = as === 'xlsx'
+    ? XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer
+    : new TextEncoder().encode(XLSX.utils.sheet_to_csv(ws)).buffer as ArrayBuffer;
+  const [sheet] = readWorkbook(data);
+  const headerIndex = detectHeaderRow(sheet.rows);
+  const columns = sourceColumns(sheet, headerIndex, TEMPLATE);
+  const mapping = suggestMapping(columns, TEMPLATE);
+  const conv = convertRows(sheet.rows, headerIndex, columns, mapping, TEMPLATE);
+  return { sheet, columns, mapping, conv, flagged: columns.filter((c) => c.underSensitive).map((c) => c.header) };
+}
+
+describe('columns under a DATA, MGMT or IP title', () => {
+  const PORTS = /eth7|gi0\/3|sw1|sw2/;
+
+  it('reads the merged ranges of a workbook, and leaves the covered cells blank', () => {
+    const { sheet } = fromFile([['S/N', 'DATA 1', '', 'Notes'], ['SN1', 'sw1', 'eth7', 'n']], ['B1:C1'], 'xlsx');
+    expect(sheet.merges.map((m) => XLSX.utils.encode_range(m))).toEqual(['B1:C1']);
+    expect(sheet.rows[0]).toEqual(['S/N', 'DATA 1', '', 'Notes']);
+  });
+
+  it.each(['xlsx', 'csv'] as const)('strips every column a DATA header is merged over (%s)', (as) => {
+    const { conv, flagged } = fromFile([
+      ['S/N', 'Notes', 'DATA 1', '', 'DATA 2', ''],
+      ['SN1', 'n', 'sw1', 'eth7', 'sw2', 'gi0/3'],
+    ], ['C1:D1', 'E1:F1'], as);
+    expect(flagged).toEqual(['Column D', 'Column F']);
+    expect(conv.stripped).toEqual(['DATA 1', 'Column D', 'DATA 2', 'Column F']);
+    expect(conv.header).toEqual(['Serial Number', 'Notes']);
+    expect(JSON.stringify([conv, written(conv)])).not.toMatch(PORTS);
+  });
+
+  const GROUPS = [
+    ['', '', 'DATA', '', 'MGMT', ''],
+    ['S/N', 'Host', 'Switch', 'Port', 'Switch', 'Port'],
+    ['SN1', 'web-01', 'sw1', 'eth7', 'sw2', 'gi0/3'],
+  ];
+  it.each(['xlsx', 'csv'] as const)('strips every column in a DATA or MGMT group (%s)', (as) => {
+    const { conv, flagged } = fromFile(GROUPS, ['C1:D1', 'E1:F1'], as);
+    expect(flagged).toEqual(['Switch', 'Port', 'Switch (2)', 'Port (2)']);
+    expect(conv.stripped).toEqual(flagged);
+    expect(conv.rows).toEqual([['SN1', 'web-01']]);
+    expect(JSON.stringify([conv, written(conv)])).not.toMatch(PORTS);
+  });
+
+  it('saves one that a person matched', () => {
+    const { sheet, columns } = fromFile(GROUPS, ['C1:D1', 'E1:F1'], 'xlsx');
+    const conv = convertRows(sheet.rows, 1, columns, { 0: 'Serial Number', 3: 'Data 1' }, TEMPLATE);
+    expect(conv.header).toEqual(['Serial Number', 'Data 1', 'Host']);
+    expect(conv.rows).toEqual([['SN1', 'eth7', 'web-01']]);
+  });
+
+  it('ends a merged group where its cell ends', () => {
+    const rows = GROUPS.map((r, i) => [...r, ['', 'Notes', 'fragile'][i]]);
+    expect(fromFile(rows, ['C1:D1', 'E1:F1'], 'xlsx').conv.kept).toEqual(['Notes']);
+    // typed over its first column only, or read from a CSV, nothing says where it ends
+    expect(fromFile(rows, [], 'xlsx').conv.stripped).toContain('Notes');
+  });
+
+  it('counts a header merged down from the row above', () => {
+    const { conv } = fromFile([
+      ['', '', 'MGMT', 'Current', ''],
+      ['S/N', 'Host', '', 'Rack', 'RU'],
+      ['SN1', 'web-01', 'sw1', 'R1', '4'],
+    ], ['C1:C2', 'D1:E1'], 'xlsx');
+    expect(conv.stripped).toEqual(['Column C']);
+    expect(conv.header).toEqual(['Serial Number', 'Asset Name', 'Source Rack', 'Source RU']);
+  });
+
+  it.each([['merged', ['A1:D1']], ['not merged', []]])('ignores a title row (%s)', (_, merges) => {
+    const { conv, flagged } = fromFile([
+      ['IP Migration 2026', '', '', ''],
+      ['Hostname', 'S/N', 'To Rack', 'Notes'],
+      ['web-01', 'SN1', 'R1', 'n'],
+    ], merges, 'xlsx');
+    expect(flagged).toEqual([]);
+    expect(conv.header).toEqual(['Serial Number', 'Asset Name', 'Destination Rack', 'Notes']);
+  });
+
+  it('finds the title in the first used column, wherever the table starts', () => {
+    expect(fromFile([
+      ['', 'IP Migration 2026', '', ''],
+      ['', 'Hostname', 'S/N', 'Notes'],
+      ['', 'web-01', 'SN1', 'n'],
+    ], ['B1:D1'], 'xlsx').flagged).toEqual([]);
+  });
+
+  it.each([['merged', ['A1:C1']], ['not merged', []]])('keeps a column of ours under one matched (%s)', (_, merges) => {
+    const { conv, mapping } = fromFile([
+      ['MGMT', '', '', 'Current', ''],
+      ['Serial Number', 'Switch', 'Port', 'Rack', 'RU'],
+      ['SN1', 'sw1', 'gi0/3', 'R1', '4'],
+    ], merges, 'xlsx');
+    expect(mapping).toEqual({ 0: 'Serial Number', 3: 'Source Rack', 4: 'Source RU' });
+    expect(conv.stripped).toEqual(['Switch', 'Port']);
+  });
+
+  it('lets any other group row change nothing', () => {
+    const table = [['S/N', 'Rack', 'RU', 'Rack', 'RU'], ['SN1', 'R1', '4', 'R2', '8']];
+    const { conv, flagged } = fromFile([['', 'Current', '', 'Future', ''], ...table], ['B1:C1', 'D1:E1'], 'xlsx');
+    expect(flagged).toEqual([]);
+    expect(conv).toEqual(fromFile(table, [], 'xlsx').conv);
   });
 });
 
