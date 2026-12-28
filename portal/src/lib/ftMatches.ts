@@ -36,14 +36,22 @@ const keyOf = (col: SourceColumn) => col.header.toLowerCase();
 const ownField = (col: SourceColumn, template: MoveAssetTemplateColumn[]): string | null =>
   (sensitiveKind(col.header) ? null : ourField(col.header, template));
 
+/** A DATA or MGMT column: all that is remembered of a file in our own template. */
+const isCable = (header: string): boolean => {
+  const kind = sensitiveKind(header);
+  return kind === 'data' || kind === 'mgmt';
+};
+
 /** Match a file's columns the way the move's last versions were: the saved
  *  columns first, then those spelled like ours, then suggestions for the rest.
  *  A target goes to the first that claims it. `cablesOnly` is for a file in our
- *  own template, where only the Data and Mgmt columns are a question. */
+ *  own template: only the saved Data and Mgmt choices apply to it, since what a
+ *  person chose for a raw F-T's Owner says nothing about ours. */
 export function applyMatches(
   columns: SourceColumn[], template: MoveAssetTemplateColumn[], saved: FtMatches | null, cablesOnly = false,
 ): AppliedMatches {
-  const savedColumns = new Map(Object.entries(saved?.columns ?? {}));
+  const savedColumns = new Map(Object.entries(saved?.columns ?? {})
+    .filter(([, c]) => !cablesOnly || isCable(c.header)));
   const mapping: ColumnMapping = {};
   const taken = new Set<string>();
   const match = (col: SourceColumn, field: string): boolean => {
@@ -109,10 +117,7 @@ export function buildMatches(
     const target = picked && !filled.has(picked.field) && columnFate(c, picked.header) === 'matched'
       ? picked.field : null;
     if (target) filled.add(target);
-    const kind = sensitiveKind(c.header);
-    const isListed = cablesOnly
-      ? kind === 'data' || kind === 'mgmt'
-      : target === null || target !== ownField(c, template);
+    const isListed = cablesOnly ? isCable(c.header) : target === null || target !== ownField(c, template);
     if (isListed) listed.push([keyOf(c), { header: c.header, target }]);
   }
   return {

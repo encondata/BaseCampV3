@@ -281,6 +281,27 @@ describe('applyMatches', () => {
       expect(applyMatches(columns, TEMPLATE, saved, true)).toMatchObject({ missing: [], complete: true });
     });
 
+    it('takes only the Data and Mgmt choices of a raw version: every other column matches itself', () => {
+      const raw = columnsOf('Serial Number', 'Owner', 'DCIM/Ownership', 'Source Rack', 'DATA 1', 'MGMT 1');
+      const saved = saveVersion(null, raw, {
+        'Serial Number': 'Serial Number', 'DCIM/Ownership': 'Owner', 'Source Rack': 'Destination Rack', 'DATA 1': 'Data 1',
+      });
+      expect(saved.columns).toMatchObject({ owner: { target: null }, 'source rack': { target: 'destination_rack' } });
+
+      const ours = columnsOf('Serial Number', 'Owner', 'Source Rack', 'Destination Rack', 'Data 1', 'Mgmt 1');
+      const applied = applyMatches(ours, TEMPLATE, saved, true);
+      expect(picksOf(ours, applied.mapping)).toEqual({
+        'Serial Number': 'Serial Number', Owner: 'Owner', 'Source Rack': 'Source Rack',
+        'Destination Rack': 'Destination Rack', 'Data 1': 'Data 1',
+      });
+      expect(headersAt(ours, applied.remembered)).toEqual(['Data 1', 'Mgmt 1']);
+      expect(applied).toMatchObject({ fresh: [], missing: [], complete: true });
+
+      // the raw version itself still has its own
+      expect(picksOf(raw, applyMatches(raw, TEMPLATE, saved).mapping))
+        .toMatchObject({ 'DCIM/Ownership': 'Owner', 'Source Rack': 'Destination Rack' });
+    });
+
     it('does not let the first raw F-T pass', () => {
       const saved = merge(null, cablesOnly({}));
       expect(applyMatches(columns, TEMPLATE, saved))
