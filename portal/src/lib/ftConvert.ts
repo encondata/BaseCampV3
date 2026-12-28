@@ -264,35 +264,39 @@ const isGroupRow = (row: string[]) => !isBlankRow(row) && row.every((v) => v ===
  *  it counts only in the rows that touch the header, or a line of project
  *  details further up would reach the whole table. In the header row a title
  *  reaches the headerless columns after it, as a CSV leaves of a merged header.
- *  `body` is the rows of the table below the header. By column, the index of
+ *  `body` is the rows of the table below the header. For a second table,
+ *  `titleRows` are the rows above its header to look in: the others are the
+ *  list's, and it is as wide as its header and body. By column, the index of
  *  the row that title is in, the lowest when there are more. */
 function columnsUnderSensitive(
-  { rows, merges }: SheetData, headerIndex: number, body: string[][],
+  { rows, merges }: SheetData, headerIndex: number, body: string[][], titleRows?: ReadonlySet<number>,
 ): Map<number, number> {
   const above = rows.slice(0, headerIndex);
   const lastBlank = above.map(isBlankRow).lastIndexOf(true);
   const top = [...above, rows[headerIndex] ?? []];
   let firstUsed = Infinity;
   let lastUsed = -1;
-  for (const row of [...top, ...body]) {
+  for (const row of [...(titleRows ? top.slice(headerIndex) : top), ...body]) {
     row.forEach((v, c) => {
       if (v !== '') { firstUsed = Math.min(firstUsed, c); lastUsed = Math.max(lastUsed, c); }
     });
   }
   const mergeAt = new Map(merges.map((m) => [XLSX.utils.encode_cell(m.s), m]));
   const mergeOf = (r: number, c: number) => mergeAt.get(XLSX.utils.encode_cell({ r, c }));
-  /** The sheet's own title, not a group's: alone in its row, over the first
-   *  column, and merged over the whole table or saying more than a group's would. */
+  /** The sheet's own title, not a group's: alone in its row, from the first
+   *  column or left of it, and merged over the whole table or saying more than a
+   *  group's would. */
   const isSheetTitle = (row: string[], r: number) => {
-    if (!row[firstUsed] || row.filter((v) => v !== '').length > 1) return false;
-    const merge = mergeOf(r, firstUsed);
-    return merge ? merge.e.c >= lastUsed : !isBareSensitiveLabel(row[firstUsed]);
+    const at = row.findIndex((v) => v !== '');
+    if (at === -1 || at > firstUsed || row.filter((v) => v !== '').length > 1) return false;
+    const merge = mergeOf(r, at);
+    return merge ? merge.e.c >= lastUsed : !isBareSensitiveLabel(row[at]);
   };
 
   const reached = new Map<number, number>();
   top.forEach((row, r) => {
     const isHeader = r === headerIndex;
-    if (!isHeader && isSheetTitle(row, r)) return;
+    if (!isHeader && (isSheetTitle(row, r) || titleRows?.has(r) === false)) return;
     let open = false;                                         // a sensitive title reaches this far
     for (let c = 0; c <= lastUsed; c++) {
       if (row[c]) {
@@ -311,25 +315,26 @@ function columnsUnderSensitive(
  *  index, and the client's number of the row it is in. `headerIndex` is the
  *  list's own header; `row` and `header` are the `secondTableRow` and
  *  `secondTableHeader` of a Conversion. Titles are looked for from `row` on and
- *  in the three filled rows above it, up to an asset: a row with a serial number
- *  and no cell that says just DATA, MGMT or IP. They count as a first table's
- *  do, but only for columns in which this table has something. From `row` on, a
- *  cell with such a title always counts for its own column. */
+ *  in the three filled rows above it: in each that says just DATA, MGMT or IP,
+ *  and in the others up to an asset, a row with a serial number. They count as a
+ *  first table's do, but only for columns in which this table has something.
+ *  From `row` on, a cell with such a title always counts for its own column. */
 export function secondTableHeadings(
   sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
-  const isSerial = sheet.rows[headerIndex].map((h) => [ourField(h, template), keywordField(h)].includes('serial_number'));
-  const isAsset = (cells: string[]) => cells.some((v, c) => isSerial[c] && isValue(v))
-    && !cells.some((v) => /^(data|mgmt|ip)$/i.test(v));
-  let top = row - 1;
-  for (let r = top - 1, left = 3; r > headerIndex && left > 0 && !isAsset(sheet.rows[r]); r--) {
-    if (!isBlankRow(sheet.rows[r])) { top = r; left--; }
+  const { rows } = sheet;
+  const isSerial = rows[headerIndex].map((h) => [ourField(h, template), keywordField(h)].includes('serial_number'));
+  const titleRows = new Set([row - 1]);
+  for (let r = row - 2, left = 3, isPastAsset = false; r > headerIndex && left > 0; r--) {
+    if (isBlankRow(rows[r])) continue;
+    left--;
+    isPastAsset ||= rows[r].some((v, c) => isSerial[c] && isValue(v));
+    if (!isPastAsset || rows[r].some((v) => /^(data|mgmt|ip)$/i.test(v))) titleRows.add(r);
   }
-  const rows = sheet.rows.map((cells, r) => (r < top ? [] : cells));
   const headings = new Map<number, number>();
   const body = tableBody(rows, header - 1, template).rows;
   const isUsed = (c: number) => [rows[header - 1], ...body].some((cells) => cells[c]);
-  for (const [c, r] of columnsUnderSensitive({ ...sheet, rows }, header - 1, body)) {
+  for (const [c, r] of columnsUnderSensitive(sheet, header - 1, body, titleRows)) {
     if (isUsed(c) && !ourField(rows[header - 1][c] ?? '', template)) headings.set(c, r + 1);
   }
   for (let r = row; r <= header; r++) {

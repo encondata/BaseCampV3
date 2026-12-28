@@ -1154,6 +1154,7 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     ['a typed title, up to the next one', [['', '', 'MGMT', '', 'DATA'], ['Device Name', 'Serial', 'Switch', 'Port', 'Port'], asset], [], { C: 4, D: 4, E: 4, F: 4 }],
     ['the header rather than the title over it', [['', '', 'MGMT', ''], ['Device Name', 'Serial', 'iLO IP', 'Port'], asset.slice(0, 4)], [], { C: 5, D: 4 }],
     ['no column that is ours by its own header', [['', '', 'MGMT', '', ''], ['Device Name', 'Serial', 'Switch', 'Port', 'Owner'], asset.slice(0, 5)], [], { C: 4, D: 4 }],
+    ['a typed title up to the last heading, also one with no value below it', [['SOURCE', '', 'MGMT', ''], ['Device Name', 'Serial', 'Switch', 'Port'], ['core-01', 'SN3', 'sw-1', '']], [], { C: 4, D: 4 }],
     ['the column of a title that joined with the header, also when it is ours', [['', '', 'MGMT', ''], ['Device Name', 'Serial', 'Owner', 'Port'], asset.slice(0, 4)], [], { C: 4, D: 4 }],
   ])('are found: %s', (_, table, merges, expected) => {
     expect(headings(table, merges)).toEqual(expected);
@@ -1169,12 +1170,14 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
   it('are looked for above its header up to an asset, but not in the header of the list', () => {
     const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
     expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
-    expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
+    expect(headings([['', '', 'MGMT ports', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
+    // just MGMT counts above an asset too: a row of switch names can read like one
+    expect(headings([['', '', 'MGMT', ''], ['', 'SW1', 'SW2', 'SW3'], ...table])).toEqual({ C: 4, D: 4 });
     expect(headings([['web-03', 'SN9', 'Management switch', ''], ...table])).toEqual({});
     expect(headings([['DC1', '', 'MGMT', 'SITE2'], ...table])).toEqual({ C: 4 });
-    // a row that says just MGMT is no asset's, also with a number right over the serials
+    // and with a number right over the serials beside it
     expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
-    // nor is one with a word over them, and not a number
+    // a word over the serials is no serial number
     expect(headings([['', 'SOURCE', 'Data connections to switch', ''], ...table])).toEqual({ C: 4, D: 4 });
     // the list has DATA 1 over the third column, and no asset with a number
     const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');

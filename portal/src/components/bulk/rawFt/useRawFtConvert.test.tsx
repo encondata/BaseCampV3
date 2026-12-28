@@ -982,7 +982,7 @@ describe('a second table', () => {
         while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
         expect(result.current.stripped).toEqual([]);
         expect(result.current.joinedHeadings.size).toBe(0);
-        expect((await uploaded(result.current)).rows.flat()).toEqual(expect.arrayContaining(['MGMT', 'core-01']));
+        expect((await uploaded(result.current)).rows.flat()).toEqual(expect.arrayContaining(rows.slice(1).flat().filter(Boolean)));
       }
 
       it.each(['', 'TBD', 'N/A', 'ABCDEF', 'FOC 1003', 'FOC1003 / FOC1004', 'SN: 1003'])('keeps all of its columns: "%s"', async (serial) => {
@@ -1016,23 +1016,24 @@ describe('a second table', () => {
       });
 
       it('looks no further up than an asset with a serial and no name', async () => {
-        await expectNoneOut([LIST, ['web-01', '', 'MGMT', 'z1'], ['', 'SN2', 'App', 'z2'], ...TABLE]);
+        await expectNoneOut([LIST, ['web-01', '', 'Management switch', 'z1'], ['', 'SN2', 'App', 'z2'], ...TABLE]);
       });
 
       it.each([
         ['Chassis Serial', 'S/N', ''], ['Chassis Service Tag', 'Service Tag', ''], ['Old S/N', 'New S/N', ''], ['Serial Port', 'S/N', 'No'],
       ])('looks at each of two columns like a serial: %s and %s', async (first, second, value) => {
-        await expectNoneOut([['Hostname', first, second, 'Role', 'Zone'], ['web-01', value, 'SN1', 'MGMT', 'z1'], ['web-02', value, 'SN2', 'Management switch', 'z2'], ...TABLE]);
+        await expectNoneOut([['Hostname', first, second, 'Role', 'Zone'], ['web-01', value, 'SN1', 'App', 'z1'], ['web-02', value, 'SN2', 'Management switch', 'z2'], ...TABLE]);
       });
     });
 
-    it.each<[string, string[]]>([
-      ['NAP11 | NAP7 | DATA', ['NAP11', '', 'NAP7', 'DATA', '']],
-      ['DC1 | MGMT | DATA', ['DC1', '', '', 'MGMT', 'DATA']],
-      ['DC1 | Data connections to switch', ['', '', 'DC1', 'Data connections to switch', '']],
-      ['NAP11 | NAP7 | Data connections to switch', ['NAP11', 'NAP7', '', 'Data connections to switch', '']],
-    ])('keeps out what is under a title where the list has no columns: %s', async (_, titles) => {
-      const { result } = await loaded({ Sheet1: [['Hostname', 'Make', 'Notes'], ['web-01', 'A1', 'n1'], ['web-02', 'A2', 'n2'], titles,
+    it.each<[string, string, string[]]>([
+      ['NAP11 | NAP7 | DATA', 'Make', ['NAP11', '', 'NAP7', 'DATA', '']],
+      ['DC1 | MGMT | DATA', 'Make', ['DC1', '', '', 'MGMT', 'DATA']],
+      ['DC1 | Data connections to switch', 'Make', ['', '', 'DC1', 'Data connections to switch', '']],
+      ['NAP11 | NAP7 | Data connections to switch', 'Make', ['NAP11', 'NAP7', '', 'Data connections to switch', '']],
+      ['NAP11 | NAP7 | DATA, one of them over the serials', 'S/N', ['NAP11', 'NAP7', '', 'DATA', '']],
+    ])('keeps out what is under a title where the list has no columns: %s', async (_, second, titles) => {
+      const { result } = await loaded({ Sheet1: [['Hostname', second, 'Notes'], ['web-01', 'A1', 'n1'], ['web-02', 'A2', 'n2'], titles,
         ['Device Name', 'Serial', 'Rack', 'Switch', 'Port'], ['core-01', 'C1', 'R9', 'sw-1', 'gi1/0/1']] });
       while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
       expect(result.current.stripped).toEqual(['Column D', 'Column E']);
@@ -1172,6 +1173,74 @@ describe('a second table', () => {
         }
       });
 
+      const SECTION = [['Device Name', 'Serial', 'Rack', 'Hall', 'Floor'], ['core-01', 'C1', 'R9', 'h9', 'f9']];
+      const wide = (serial: string, second = 'S/N') => [['Hostname', second, 'Notes', 'Zone', 'Room', 'Team'],
+        ['web-01', 'SN1', 'n1', 'z1', 'r1', 't1'], ['web-02', serial, 'n2', 'z2', 'r2', 't2']];
+      const FIVE = [...LISTS[0].slice(0, 2), ['web-02', '', 'n2', 'z2', 'r2', 'see below']];
+      it.each<[string, string[][], string[][], string[][]]>([
+        ['the last asset has no serial', wide(''), [], []],
+        ['its serial is TBD', wide('TBD'), [], []],
+        ['the list has no serials', wide('Dell', 'Make'), [], []],
+        ['a blank row is above the title', wide(''), [BLANK], []],
+        ['a blank row is under the title', wide(''), [], [BLANK]],
+        ['blank rows are around the title', wide(''), [BLANK], [BLANK]],
+        ['the last asset has a remark after the last column', FIVE, [], []],
+        ['the list ends in a total', [...wide('SN2'), ['Total', '', '', '', '', '', '', '42']], [], []],
+      ])('keeps every column under a section title over the whole of a narrower table: %s', async (_, list, before, after) => {
+        for (const title of ['Management servers', 'Data Hall 2', 'IP phones', 'MGMT switches']) {
+          const at = list.length + before.length + 1;
+          const { stripped, sent } = await joined([...list, ...before, [title], ...after, ...SECTION], [`A${at}:E${at}`]);
+          expect(stripped).toEqual([]);
+          expect(sent).toEqual(expect.arrayContaining(['n1', 'z1', 'r1', 'core-01', 'R9', 'h9', 'f9']));
+        }
+      });
+
+      it.each(['Management servers', 'Data Hall 2', 'IP phones'])('keeps every column under a section title over a table that starts in column B: %s', async (title) => {
+        for (const merges of [[], ['B4:F4']]) {
+          const { stripped, sent } = await joined([...wide(''), ['', title], ...SECTION.map((r) => ['', ...r])], merges);
+          expect(stripped).toEqual([]);
+          expect(sent).toEqual(expect.arrayContaining(['z1', 't1', 'R9', 'h9', 'f9']));
+        }
+      });
+
+      it.each<[string, string, number, string, string[]]>([
+        ['MGMT over the last two of its columns', 'MGMT', 3, 'D4:E4', ['Hall', 'Floor']],
+        ['MGMT over the first three', 'MGMT', 0, 'A4:C4', ['Device Name', 'Serial', 'Rack']],
+        ['DATA from column A, over two columns of a table that starts in B', 'DATA', 0, 'A4:C4', ['Device Name', 'Serial']],
+        ['DATA from column A, over the whole of a table that starts in B', 'DATA', 0, 'A4:F4', []],
+      ])('holds back what a merged title does over the same table by itself: %s', async (name, title, at, merge, expected) => {
+        const table = [[...Array<string>(at).fill(''), title], ...SECTION.map((r) => (name.endsWith('in B') ? ['', ...r] : r))];
+        const alone = await loaded({ Sheet1: table }, null, [merge.replace(/4/g, '1')]);
+        expect(alone.result.current.stripped).toEqual(expected);
+        for (const list of [wide(''), wide('SN2'), wide('Dell', 'Make')]) {
+          const { headed } = await joined([...list, ...table], [merge]);
+          expect([...headed].map((c) => table[1][XLSX.utils.decode_col(c)]).filter(Boolean)).toEqual(expected);
+        }
+      });
+
+      const lists = {
+        D: [['Hostname', 'Make', 'Model', 'S/N', 'Notes'], ['web-01', 'Dell', 'R640', 'SN1', 'n1'], ['web-02', 'Dell', 'R640', 'SN2', 'n2']],
+        C: [['Hostname', 'Make', 'S/N', 'Zone', 'Room'], ['web-01', 'Dell', 'SN1', 'z1', 'r1'], ['web-02', 'Dell', 'SN2', 'z2', 'r2']],
+        B: LISTS[0],
+        A: [['Serial Number', 'Asset Name', 'Notes', 'Zone', 'Room'], ['SN1', 'web-01', 'n1', 'z1', 'r1'], ['SN2', 'web-02', 'n2', 'z2', 'r2']],
+      };
+      it.each<[string, keyof typeof lists, string[], string]>([
+        ['switch names, serials in column D', 'D', ['', '', '', 'SW1', 'SW2'], 'DE'],
+        ['names like leaf-101, serials in column D', 'D', ['', '', '', 'leaf-101', 'leaf-102'], 'DE'],
+        ['switch names from column C on, serials there', 'C', ['', '', 'SW1', 'SW2', 'SW3'], 'CDE'],
+        ['Slot | S1 | … | SW1 | SW2, serials in column B', 'B', ['Slot', 'S1', '', 'SW1', 'SW2'], 'DE'],
+        ['Row1 | … | SW1 | SW2, serials in column A', 'A', ['Row1', '', '', 'SW1', 'SW2'], 'DE'],
+        ['just DC1, serials in column B', 'B', ['', 'DC1', '', '', ''], 'DE'],
+      ])('keeps out what is under a title over a row with a number right over the serials: %s', async (_, list, under, columns) => {
+        const title = ['', '', '', '', ''].map((v, c) => (c === XLSX.utils.decode_col(columns[0]) ? 'DATA' : v));
+        for (const merges of [[], [`${columns[0]}4:E4`]]) {
+          const { headed, sent } = await joined([...lists[list], title, under, ...PORTS], merges);
+          expect(headed).toBe(columns);                        // the column of the serials is matched, and gets a line
+          expect(sent).toContain('core-01');
+          expect(sent).not.toContain('gi1/0/3');
+        }
+      });
+
       const UNTITLED = [['Device Name', 'Serial', 'Rack', 'Zone', 'Hall'], ['core-01', 'C1', 'R9', 'z9', 'h9']];
 
       it.each([['MGMT', 'mgmt0'], ['DATA', 'data0']])("keeps the columns next to the list's own merged %s heading", async (title, port) => {
@@ -1207,8 +1276,8 @@ describe('a second table', () => {
         const rows = (at: number) => [['Hostname', 'S/N', 'Role', '', '', ''],
           ...[0, 1, 2, 3].map((i) => [`web-${i}`, `SN${i}`, i === at ? word : 'App', '', '', '']),
           ['Device Name', 'Serial', 'Rack', 'Zone', 'Hall', ''], ['core-01', 'C1', 'R9', 'z9', 'h9', '']];
-        expect((await joined(rows(3))).stripped).toEqual(['Role', 'Column D', 'Column E']);
-        expect((await joined(rows(2))).stripped).toEqual([]);  // the last asset ends the look
+        for (const at of [1, 2, 3]) expect((await joined(rows(at))).stripped).toEqual(['Role', 'Column D', 'Column E']);
+        expect((await joined(rows(0))).stripped).toEqual([]);
       });
     });
 
