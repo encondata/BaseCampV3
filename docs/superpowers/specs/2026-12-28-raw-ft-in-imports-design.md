@@ -196,13 +196,21 @@ one of these:
   count here (`Host`, `Rack`, `RU`, `Serial`, `Server`, `Switch`, `Device`, `Port`,
   `Address`);
 - two such cells, right below a blank row or a row of DATA, MGMT or IP titles;
+- `Serial` or `RU`, and a DATA, MGMT or IP title (`Serial #`, `Asset`, `DATA 1`);
 - an IP name with an address below it, when it says only IP (`IDRAC IP`) or a label
-  is in the row too (`Host`, `Host IP`). Text that has an address in it is a value.
+  is in the row too (`Host`, `Host IP`). In a column that is IP by name in the first
+  table, only the former counts: the rest are notes (`No iLO`). Text that has an
+  address in it is a value.
 
 A row of DATA, MGMT or IP titles right above the header row goes with the second
 table. The table's own header repeated is read as a blank row, and so is the row of
 titles above it when that is repeated with it.
 A file with either is a raw F-T, even in our template.
+
+No rule gets every sheet right, so a person can say that the row we named belongs to
+the list. It is then read as an ordinary row, and so is the header row under it when
+it is a row of titles. The reading goes on from there, and stops again at the next
+row that looks like a header.
 
 ### 4. The cleaned file
 

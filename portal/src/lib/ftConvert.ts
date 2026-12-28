@@ -170,8 +170,13 @@ interface TableBody {
 /** The rows of the table under a header: up to the header of a second table on
  *  the sheet, or the group titles over it, whose values would land under the
  *  wrong columns. The same header repeated counts as a blank row, and so do its
- *  group titles right above it. */
-function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTemplateColumn[]): TableBody {
+ *  group titles right above it. A row that would be reported as the second
+ *  table's is read as any other when it is in `listRows`: a person says it is
+ *  in the list. So is the header under it, if it holds group titles. */
+function tableBody(
+  rows: string[][], headerIndex: number, template: MoveAssetTemplateColumn[], listRows?: ReadonlySet<number>,
+): TableBody {
+  const header = rows[headerIndex] ?? [];
   const ours = template.filter((t) => !isCableHeader(t.header)).flatMap((t) => [t.header, ...t.aliases]);
   const strong = new Set([...IDENTITY_LABELS, ...STRONG_LABELS, ...ours.map(normalize)]);
   const labels = new Set([...strong, ...WEAK_LABELS]);
@@ -188,14 +193,18 @@ function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTem
     const isTitle = (v: string, c: number) => isLabel(v, c) || isBareTitle(v);
     // a row of values has some other text in it
     if (row.every((v, c) => v === '' || isTitle(v, c))) return true;
-    // an IP name with an address below it: Host IP beside a label, IDRAC IP by itself
+    // a console can be Serial and a country RU, but not beside a title such as DATA 1
+    if (names.some((n) => n === 'serial' || n === 'ru') && row.some(isBareTitle)) return true;
+    // an IP name with an address below it: IDRAC IP by itself, Host IP beside a label.
+    // In an IP column of this table the second is a note, such as No iLO
     const labelled = row.some(isLabel);
-    if (row.some((v, c) => headingKind(v) === 'ip' && (labelled || isBareTitle(v)) && hasAddressBelow(r, c))) return true;
+    const isIpHeading = (v: string, c: number) => headingKind(v) === 'ip'
+      && (isBareTitle(v) || (labelled && sensitiveKind(header[c] ?? '') !== 'ip'));
+    if (row.some((v, c) => isIpHeading(v, c) && hasAddressBelow(r, c))) return true;
     // what can be a value too labels a column only where a table can start
     return (isBlankRow(rows[r - 1]) || isGroupRow(rows[r - 1])) && row.filter(isTitle).length >= 2;
   };
 
-  const header = rows[headerIndex] ?? [];
   const titles = rows[headerIndex - 1];
   const repeats = (row: string[], other: string[]) =>
     row.every((v, c) => v === '' || v.toLowerCase() === (other[c] ?? '').toLowerCase());
@@ -210,12 +219,16 @@ function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTem
     if (isHeaderAgain(row) || isTitlesAgain(row, r)) {
       repeatsHeader = true;
       body.push([]);
-    } else if (row.filter((v) => v !== '').length < 2) body.push(row);
-    else if (isHeader(row, r)) {
+    } else if (row.filter((v) => v !== '').length < 2 || !isHeader(row, r)) body.push(row);
+    else {
       const titled = body.length > 0 && isGroupRow(rows[r - 1]);
-      if (titled) body.pop();
-      return { rows: body, secondTableRow: titled ? r : r + 1, repeatsHeader };
-    } else body.push(row);
+      const secondTableRow = titled ? r : r + 1;
+      if (listRows?.has(secondTableRow)) body.push(row);
+      else {
+        if (titled) body.pop();
+        return { rows: body, secondTableRow, repeatsHeader };
+      }
+    }
   }
   return { rows: body, secondTableRow: null, repeatsHeader };
 }
@@ -281,12 +294,15 @@ function columnsUnderSensitive(
   return reached;
 }
 
+/** The client's columns. `listRows` are the rows, by the client's own number
+ *  (`secondTableRow`), that a person says are in the list: give convertRows the
+ *  same ones. */
 export function sourceColumns(
-  sheet: SheetData, headerIndex: number, template: MoveAssetTemplateColumn[],
+  sheet: SheetData, headerIndex: number, template: MoveAssetTemplateColumn[], listRows?: ReadonlySet<number>,
 ): SourceColumn[] {
   const { rows } = sheet;
   const header = rows[headerIndex] ?? [];
-  const body = tableBody(rows, headerIndex, template).rows;
+  const body = tableBody(rows, headerIndex, template, listRows).rows;
   let width = header.length;
   for (const r of body) if (r.length > width) width = r.length;
   const reached = columnsUnderSensitive(sheet, headerIndex, body);
@@ -447,7 +463,7 @@ export function suggestMapping(columns: SourceColumn[], template: MoveAssetTempl
  *  second column with the same target counts as skipped. */
 export function convertRows(
   sheet: SheetData, headerIndex: number, columns: SourceColumn[],
-  mapping: ColumnMapping, template: MoveAssetTemplateColumn[],
+  mapping: ColumnMapping, template: MoveAssetTemplateColumn[], listRows?: ReadonlySet<number>,
 ): Conversion {
   const ours = new Set(template.map((t) => t.header));
   const matched = new Map<string, SourceColumn>();
@@ -474,7 +490,7 @@ export function convertRows(
     });
   }
 
-  const table = tableBody(sheet.rows, headerIndex, template);
+  const table = tableBody(sheet.rows, headerIndex, template, listRows);
   let blankRows = 0;
   const out = table.rows.map((r) => {
     if (columns.every((c) => (r[c.index] ?? '') === '')) { blankRows++; return []; }
