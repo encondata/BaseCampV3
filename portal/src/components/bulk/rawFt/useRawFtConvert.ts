@@ -12,8 +12,8 @@ import * as XLSX from 'xlsx';
 
 import type { FtMatches, FtUpload, MoveAssetTemplateColumn } from '../../../lib/api';
 import {
-  convertRows, convertedFilename, convertedWorkbook, readWorkbook, readyForImport, sheetHasData,
-  sourceColumns, type ColumnMapping, type Conversion, type SheetData,
+  columnFate, convertRows, convertedFilename, convertedWorkbook, readWorkbook, readyForImport, sheetHasData,
+  sourceColumns, type ColumnMapping, type Conversion, type SheetData, type SourceColumn,
 } from '../../../lib/ftConvert';
 import {
   applyMatches, buildMatches, matchingSheets, pickHeaderRow, pickSheet as sheetToRead, type AppliedMatches,
@@ -64,20 +64,13 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
   const [headerText, setHeaderText] = useState('1');          // what the input shows while typing
   const [mapping, setMapping] = useState<ColumnMapping>({});
   const [listRows, setListRows] = useState(NO_ROWS);          // rows a person says don't start another table
+  const [columns, setColumns] = useState<SourceColumn[]>([]);  // as they read with those rows in the list
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);                     // a file is being read and parsed
   const inputRef = useRef<HTMLInputElement | null>(null);
   const readToken = useRef(0);
 
   const applied = list?.applied ?? NOTHING_APPLIED;
-  const columns = useMemo(() => {
-    if (!list || !listRows.size) return list?.applied.columns ?? [];
-    // more rows can change what a column looks like, and show one that was
-    // blank. Only the marks of what was left out last time are taken from the
-    // saved matches here: the person's own matches stay.
-    const read = sourceColumns(list.sheet, list.headerRow - 1, template, listRows);
-    return applyMatches(read, template, list.saved).columns;
-  }, [list, listRows, template]);
   const conversion = useMemo(
     () => (list ? convertRows(list.sheet, list.headerRow - 1, columns, mapping, template, listRows) : null),
     [list, columns, mapping, template, listRows]);
@@ -97,6 +90,7 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     setHeaderText(String(headerRow));
     setMapping(matches.mapping);
     setListRows(NO_ROWS);
+    setColumns(matches.columns);
   };
 
   const loadSheet = (from: Workbook, sheet: SheetData) =>
@@ -110,6 +104,7 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     setList(null);
     setMapping({});
     setListRows(NO_ROWS);
+    setColumns([]);
     setBusy(!!f);
     if (!f) return;
     let sheets: SheetData[];
@@ -149,10 +144,18 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
 
   const blurHeaderRow = () => setHeaderText(String(list?.headerRow ?? 1));
 
-  /** The row reported as another table's is one of this list: read on from it. */
+  /** The row reported as another table's is one of this list: read on from it.
+   *  The person's matches stay. So does what is held back: more rows can make a
+   *  column of addresses look harmless, and nobody was asked about that. */
   const addSecondTable = () => {
     const row = conversion?.secondTableRow;
-    if (row) setListRows((prev) => new Set(prev).add(row));
+    if (!list || !row) return;
+    const joined = new Set(listRows).add(row);
+    const heldBack = new Set(columns.filter((c) => columnFate(c, '') === 'stripped').map((c) => c.index));
+    // a column that was blank until now can be one that was left out last time
+    const read = applyMatches(sourceColumns(list.sheet, list.headerRow - 1, template, joined), template, list.saved);
+    setListRows(joined);
+    setColumns(read.columns.map((c) => (heldBack.has(c.index) ? { ...c, wasStripped: true } : c)));
   };
 
   const setTarget = (index: number, header: string) =>

@@ -541,4 +541,93 @@ describe('a second table', () => {
     expect(rows.flat()).toContain('web-02');
     expect(rows.flat().join()).not.toContain('secret');
   });
+
+  describe('with a column that looked like addresses until its rows joined the list', () => {
+    const ADDRESSES = ['10.9.0.1', '10.9.0.2'];
+    /** `Console` is held back at first. Rows 4 and 8 start other tables, which have ordinary text in it. */
+    const DILUTED = [
+      ['Hostname', 'S/N', 'Console'],
+      ['web-01', 'SN1', ADDRESSES[0]],
+      ['web-02', 'SN2', ADDRESSES[1]],
+      ['Device Name', 'Serial', 'Rack'],
+      ['core-01', 'SN3', 'x1'],
+      ['core-02', 'SN4', 'x2'],
+      ['core-03', 'SN5', 'x3'],
+      ['Host name', 'Serial', 'Rack'],
+      ['core-04', 'SN6', 'x4'],
+      ['core-05', 'SN7', 'x5'],
+    ];
+    /** The assets that are in the file, and nothing of Console, in it or in what goes up with it. */
+    async function expectHeldBack(convert: Convert, ...assets: string[]) {
+      expect(convert.stripped).toEqual(['Console']);
+      const { ft, rows } = await uploaded(convert);
+      expect(rows[0]).toEqual(['Serial Number', 'Asset Name']);
+      expect(rows.flat()).toEqual(expect.arrayContaining(assets));
+      for (const value of [...ADDRESSES, 'x1', 'x4']) expect(rows.flat()).not.toContain(value);
+      expect(JSON.stringify(ft)).not.toContain('10.9.0');
+      expect(ft.matches!.columns.console).toEqual({ header: 'Console', target: null, stripped: true });
+    }
+
+    it('keeps it out, after one table and after the next', async () => {
+      const { result } = await loaded({ Sheet1: DILUTED });
+      await expectHeldBack(result.current, 'web-02');
+      act(() => result.current.addSecondTable());
+      expect(result.current.columns[2].ipValues).toBe(false);
+      await expectHeldBack(result.current, 'web-02', 'core-03');
+      act(() => result.current.addSecondTable());
+      expect(result.current.conversion?.secondTableRow).toBeNull();
+      await expectHeldBack(result.current, 'web-02', 'core-03', 'core-05');
+    });
+
+    it('keeps it out when it looked like addresses only between two tables', async () => {
+      const rows = DILUTED.map((r, i) => [r[0], r[1], ['Console', '', '', 'Rack', ...ADDRESSES, '', 'Rack', 'x4', 'x5'][i]]);
+      const { result } = await loaded({ Sheet1: rows });
+      expect(result.current.stripped).toEqual([]);
+      act(() => result.current.addSecondTable());
+      await expectHeldBack(result.current, 'core-03');
+      act(() => result.current.addSecondTable());
+      expect(result.current.columns[2].ipValues).toBe(false);
+      await expectHeldBack(result.current, 'core-03', 'core-05');
+    });
+
+    it('keeps it out of the next version too', async () => {
+      const first = await loaded({ Sheet1: DILUTED });
+      act(() => first.result.current.addSecondTable());
+      const saved = first.result.current.upload()!.ft!.matches!;
+      const { result } = await loaded({ Sheet1: [DILUTED[0], ['web-01', 'SN1', 'x1'], ['web-02', 'SN2', 'x4']] }, saved);
+      expect(result.current.autoMatched).toBe(true);
+      await expectHeldBack(result.current, 'web-02');
+    });
+
+    it('saves it once a person matches it, before or after', async () => {
+      const { result } = await loaded({ Sheet1: DILUTED });
+      act(() => result.current.addSecondTable());
+      act(() => result.current.setTarget(2, 'Owner'));
+      expect(result.current.stripped).toEqual([]);
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[2]).slice(0, 5)).toEqual(['Owner', ...ADDRESSES, 'Rack', 'x1']);
+      expect(ft.matches!.columns.console).toEqual({ header: 'Console', target: 'owner' });
+
+      act(() => result.current.addSecondTable());
+      expect((await uploaded(result.current)).rows.flat()).toContain('x5');
+      act(() => result.current.setTarget(2, ''));
+      await expectHeldBack(result.current, 'core-05');
+    });
+
+    /** The same columns with nothing in them that looks like an address. */
+    const PLAIN = DILUTED.map((r, i) => (i === 1 || i === 2 ? [r[0], r[1], `plain-${i}`] : r));
+
+    it.each<[string, (convert: Convert) => unknown]>([
+      ['file', (c) => c.onFile(workbookFile({ Sheet1: PLAIN }))],
+      ['sheet', (c) => c.pickSheet('Plain')],
+      ['header row', (c) => c.changeHeaderRow('4')],
+    ])('starts over with another %s', async (_, change) => {
+      const { result } = await loaded({ Sheet1: DILUTED, Plain: PLAIN });
+      act(() => result.current.addSecondTable());
+      expect(result.current.stripped).toEqual(['Console']);
+      await act(async () => { await change(result.current); });
+      expect(result.current.stripped).toEqual([]);
+      expect(result.current.columns.some((c) => c.wasStripped)).toBe(false);
+    });
+  });
 });
