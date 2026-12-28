@@ -1197,6 +1197,21 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     expect(secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size).toBe(0);
   });
 
+  it('are looked for up to an asset in a list with no names or serials too', () => {
+    const { sheet } = fromFile([['Make', 'Model', 'Role', 'Zone'], ['Dell', 'R740', 'MGMT', ''], ['Dell', 'R740', 'App', 'z2'],
+      ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
+    expect(secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size).toBe(0);
+  });
+
+  it('are looked for past a row with nothing in the columns of names and serials, ours or like ours', () => {
+    const alias = TEMPLATE.map((t) => (t.field === 'asset_name' ? { ...t, aliases: ['gear'] } : t));
+    for (const [name, template] of [['Asset Name', TEMPLATE], ['Host', TEMPLATE], ['S/N', TEMPLATE], ['Gear', alias]] as const) {
+      const { sheet } = fromFile([[name, 'Make', 'Role', 'Zone'], ['web-01', 'Dell', 'App', 'z1'], ['', '', 'DATA', ''],
+        ['', 'SW1', 'SW2', 'SW3'], ['Device Name', 'Serial', 'Port 1', 'Port 2'], asset.slice(0, 4)], [], 'xlsx');
+      expect([...secondTableHeadings(sheet, 0, 5, 5, template).keys()]).toEqual([2, 3]);
+    }
+  });
+
   it('are not a line that names the whole table, as over a first one', () => {
     expect(headings([[], ['Management servers'], ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)])).toEqual({});
   });

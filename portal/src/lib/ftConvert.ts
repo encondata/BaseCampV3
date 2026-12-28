@@ -310,13 +310,18 @@ function columnsUnderSensitive(
 /** Tells an asset's row from a title row of a second table, which can have a
  *  number in it too (DC1). `header` is the list's own, and `second` that
  *  table's. Titles stand over groups of columns, so their row fills fewer
- *  cells than a header, and can have one where the list has no column. */
+ *  cells than a header, and can have one where the list has no column. Switch
+ *  names over the ports are in no column of names or serials. */
 function assetTest(header: string[], second: string[], template: MoveAssetTemplateColumn[]): (row: string[]) => boolean {
   const filled = (row: string[]) => row.filter((v) => v !== '').length;
   const labels = Math.min(filled(header), filled(second));
-  const isSerial = header.map((h) => ourField(h, template) === 'serial_number' || keywordField(h) === 'serial_number');
+  const like = (field: string) => header.map((h) => ourField(h, template) === field || keywordField(h) === field);
+  const isSerial = like('serial_number');
+  const isName = like('asset_name');
+  const named = isSerial.includes(true) || isName.includes(true);
   return (row) => {
     if (row.some((v, c) => !header[c] && sensitiveKind(v))) return false;
+    if (named && !row.some((v, c) => v && (isSerial[c] || isName[c]))) return false;
     if (filled(row) * 2 <= labels || !row.some(isValue)) return false;
     // a word like MGMT can be an asset's role: its serial says so, or else a full row
     if (isSerial.includes(true)) return row.some((v, c) => isSerial[c] && isValue(v)) || !row.some(sensitiveKind);

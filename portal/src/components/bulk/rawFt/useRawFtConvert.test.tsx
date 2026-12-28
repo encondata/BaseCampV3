@@ -1047,6 +1047,38 @@ describe('a second table', () => {
       expect(sent).not.toMatch(/sw-1|gi1/);
     });
 
+    describe('with a row that has no name and no serial', () => {
+      const LISTS = [['S/N', 'SN'], ['Make', 'Dell']].map(([second, value]) => [['Hostname', second, 'Notes', 'Zone', 'Room'],
+        ...[1, 2].map((i) => [`web-0${i}`, `${value}${i}`, `n${i}`, `z${i}`, `r${i}`]), ['', '', '', '', '']]);
+
+      it.each<[string, string, string[]]>([
+        ['DATA, typed', 'DATA', []], ['DATA, merged', 'DATA', ['C5:E5']], ['MGMT, typed', 'MGMT', []], ['MGMT, merged', 'MGMT', ['C5:E5']],
+      ])('keeps out what is under a title over a row of switch names: %s', async (_, title, merges) => {
+        for (const list of LISTS) {
+          for (const switches of [['SW1', 'SW2', 'SW3'], ['leaf-101', 'leaf-102', 'leaf-103'], ['DC1-SW1', 'DC1-SW2', 'DC1-SW3']]) {
+            const { result } = await loaded({ Sheet1: [...list, ['', '', title, '', ''], ['', '', ...switches],
+              ['Device Name', 'Serial', 'Port 1', 'Port 2', 'Port 3'], ['core-01', 'C1', 'gi1/0/1', 'gi1/0/2', 'gi1/0/3']] }, null, merges);
+            while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+            expect(result.current.stripped).toEqual(['Notes', 'Zone', 'Room']);
+            const sent = JSON.stringify(await uploaded(result.current));
+            expect(sent).toContain('core-01');
+            expect(sent).not.toMatch(/gi1/);
+          }
+        }
+      });
+
+      it.each([
+        ['a name and no serial', ['web-02', '', 'App', 'z2']], ['a serial and no name', ['', 'SN2', 'App', 'z2']],
+        ['a name with no number in it and no serial', ['backup', '', 'App', 'z2']],
+      ])('looks no further up than an asset with %s', async (_, last) => {
+        const { result } = await loaded({ Sheet1: [['Hostname', 'S/N', 'Role', 'Zone'], ['web-01', '', 'MGMT', 'z1'], last,
+          ['Device Name', 'Serial', 'Rack', 'Zone'], ['core-01', 'C1', 'R9', 'z9']] });
+        while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+        expect(result.current.stripped).toEqual([]);
+        expect((await uploaded(result.current)).rows.flat()).toEqual(expect.arrayContaining(['MGMT', 'App', 'core-01']));
+      });
+    });
+
     /** The heading stands over a column that has a name and values of its own in the first table. */
     const OVER_NOTES = withTable(['Device Name', 'Serial', 'DATA 1'], ['core-01', 'SN3', 'gi1/0/1']);
 
