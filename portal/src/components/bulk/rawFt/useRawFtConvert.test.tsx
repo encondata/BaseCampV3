@@ -920,17 +920,17 @@ describe('a second table', () => {
         expect(hook.result.current.stripped).toEqual([]);
       });
 
-      describe('takes no asset with a serial for a title', () => {
-        const MORE = ['Device Name', 'Serial', 'Rack', 'RU', 'Zone', 'Team', 'Phase', 'Status', 'Risk', 'Window'];
-        async function expectAllIn(rows: string[][]) {
-          const hook = await loaded({ Sheet1: rows });
-          expect(addAll(hook)).toHaveLength(1);
-          expect(hook.result.current.joinedHeadings.size).toBe(0);
-          expect(hook.result.current.stripped).toEqual([]);
-          const { rows: sent } = await uploaded(hook.result.current);
-          for (const v of rows.slice(1).flat().filter(Boolean)) expect(sent.flat()).toContain(v);
-        }
+      const MORE = ['Device Name', 'Serial', 'Rack', 'RU', 'Zone', 'Team', 'Phase', 'Status', 'Risk', 'Window'];
+      async function expectAllIn(rows: string[][]) {
+        const hook = await loaded({ Sheet1: rows });
+        expect(addAll(hook)).toHaveLength(1);
+        expect(hook.result.current.joinedHeadings.size).toBe(0);
+        expect(hook.result.current.stripped).toEqual([]);
+        const { rows: sent } = await uploaded(hook.result.current);
+        for (const v of rows.slice(1).flat().filter(Boolean)) expect(sent.flat()).toContain(v);
+      }
 
+      describe('takes no asset with a serial for a title', () => {
         it.each([[3, 6], [3, 7], [3, 8], [3, 10], [4, 6], [4, 8], [4, 10], [5, 6], [5, 8], [5, 10], [3, 4]])(
           'in a list of %i columns over a table of %i', async (own, second) => {
             const asset = (i: number, role: string) => [`web-${i}`, `SN${i}`, role, `z${i}`, `r${i}`].slice(0, own);
@@ -980,6 +980,71 @@ describe('a second table', () => {
         expect(addAll(titled)).toEqual([4]);
         expect(titled.result.current.joinedHeadings.size).toBe(0);
       });
+    });
+
+    describe('with a list whose assets have odd serials or none', () => {
+      const LIST = ['Hostname', 'S/N', 'Role', 'Zone'];
+      const TABLE = [['Device Name', 'Serial', 'Rack', 'Zone', 'Hall'], ['core-01', 'C1', 'R9', 'z9', 'h9']];
+      /** Every row reported joins the list, and no column is held back. */
+      async function expectNoneOut(rows: string[][]) {
+        const { result } = await loaded({ Sheet1: rows });
+        while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+        expect(result.current.stripped).toEqual([]);
+        expect(result.current.joinedHeadings.size).toBe(0);
+        expect((await uploaded(result.current)).rows.flat()).toEqual(expect.arrayContaining(['MGMT', 'core-01']));
+      }
+
+      it.each(['', 'TBD', 'N/A', 'ABCDEF', 'FOC 1003', 'FOC1003 / FOC1004', 'SN: 1003'])('keeps all of its columns: "%s"', async (serial) => {
+        for (const width of [4, 5]) {
+          await expectNoneOut([LIST, ...Array.from({ length: 40 }, (_, i) => [`web-${i}`, serial, i === 3 ? 'MGMT' : 'App', `z${i}`]),
+            ...TABLE.map((r) => r.slice(0, width))]);
+        }
+      });
+
+      it.each([3, 10])('keeps them when only the last %i have none, wherever a word like MGMT is above the last', async (blank) => {
+        for (const word of ['MGMT', 'Management switch', 'Data Domain 9800']) {
+          for (let at = 20 - blank; at < 19; at++) {
+            await expectNoneOut([LIST, ['web-x', 'SNX1', 'MGMT', 'zx'],
+              ...Array.from({ length: 20 }, (_, i) => [`web-${i}`, i < 20 - blank ? `SN${i}` : '', i === at ? word : 'App', `z${i}`]), ...TABLE]);
+          }
+        }
+      });
+
+      it.each<[string, string[][]]>([
+        ['a title', [['', '', 'SOURCE', 'DATA', ''], ['Device Name', 'Serial', 'Rack', 'Switch', 'Port']]],
+        ['a header with a blank cell after it', [['Device Name', 'Serial', 'Rack', 'DATA', '']]],
+      ])('leaves out no more than what is under %s', async (_, headings) => {
+        const { result } = await loaded({ Sheet1: [['Hostname', 'S/N', 'Notes', 'Zone', 'Room', 'Team', 'Phase', 'Status'],
+          ...['SN1', 'SN2', ''].map((serial, i) => [`web-${i}`, serial, `n${i}`, `z${i}`, `r${i}`, `t${i}`, `p${i}`, `s${i}`]),
+          ...headings, ['core-01', 'C1', 'R9', 'sw-1', 'gi1/0/1']] });
+        while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+        expect(result.current.stripped).toEqual(['Zone', 'Room']);
+        const { rows } = await uploaded(result.current);
+        expect(rows.flat()).toEqual(expect.arrayContaining(['t2', 'p2', 's2', 'core-01']));
+        expect(rows.flat()).not.toContain('gi1/0/1');
+      });
+
+      it.each([
+        ['Chassis Serial', 'S/N', ''], ['Chassis Service Tag', 'Service Tag', ''], ['Old S/N', 'New S/N', ''], ['Serial Port', 'S/N', 'No'],
+      ])('looks at each of two columns like a serial: %s and %s', async (first, second, value) => {
+        await expectNoneOut([['Hostname', first, second, 'Role', 'Zone'], ['web-01', value, 'SN1', 'App', 'z1'], ['web-02', value, 'SN2', 'MGMT', 'z2'], ...TABLE]);
+      });
+    });
+
+    it.each<[string, string, string[]]>([
+      ['NAP11 | NAP7 | DATA', 'Make', ['NAP11', '', 'NAP7', 'DATA', '']],
+      ['DC1 | MGMT | DATA', 'Make', ['DC1', '', '', 'MGMT', 'DATA']],
+      ['DC1 | Data connections to switch', 'Make', ['', '', 'DC1', 'Data connections to switch', '']],
+      ['NAP11 | NAP7 | Data connections to switch', 'Make', ['NAP11', 'NAP7', '', 'Data connections to switch', '']],
+      ['NAP11 | NAP7 | DATA, one of them over the serials', 'S/N', ['NAP11', 'NAP7', '', 'DATA', '']],
+    ])('keeps out what is under a title where the list has no columns: %s', async (_, second, titles) => {
+      const { result } = await loaded({ Sheet1: [['Hostname', second, 'Notes'], ['web-01', 'A1', 'n1'], ['web-02', 'A2', 'n2'], titles,
+        ['Device Name', 'Serial', 'Rack', 'Switch', 'Port'], ['core-01', 'C1', 'R9', 'sw-1', 'gi1/0/1']] });
+      while (result.current.conversion!.secondTableRow) act(() => result.current.addSecondTable());
+      expect(result.current.stripped).toEqual(['Column D', 'Column E']);
+      const sent = JSON.stringify(await uploaded(result.current));
+      expect(sent).toContain('core-01');
+      expect(sent).not.toMatch(/sw-1|gi1/);
     });
 
     /** The heading stands over a column that has a name and values of its own in the first table. */

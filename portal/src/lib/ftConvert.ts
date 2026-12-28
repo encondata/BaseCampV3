@@ -308,20 +308,20 @@ function columnsUnderSensitive(
 }
 
 /** Tells an asset's row from a title row of a second table, which can have a
- *  number in it too (DC1). A title stands over a group of columns, so its row
- *  fills fewer cells than a header does; `header` is the list's own, and
- *  `second` that table's. An asset has a value under Serial Number and fills
- *  more than half as many as the shorter of them. In a list with no such column
- *  the value can be anywhere, and with a cell that could be a title the row has
- *  to fill as many. */
+ *  number in it too (DC1). `header` is the list's own, and `second` that
+ *  table's. Titles stand over groups of columns, so their row fills fewer
+ *  cells than a header, and can have one where the list has no column. */
 function assetTest(header: string[], second: string[], template: MoveAssetTemplateColumn[]): (row: string[]) => boolean {
   const filled = (row: string[]) => row.filter((v) => v !== '').length;
   const labels = Math.min(filled(header), filled(second));
-  const ours = header.findIndex((h) => ourField(h, template) === 'serial_number');
-  const serial = ours === -1 ? header.findIndex((h) => keywordField(h) === 'serial_number') : ours;
-  if (serial !== -1) return (row) => isValue(row[serial] ?? '') && filled(row) * 2 > labels;
-  return (row) => row.some(isValue)
-    && (row.some(isBareSensitiveLabel) ? filled(row) >= labels : filled(row) * 2 > labels);
+  const isSerial = header.map((h) => ourField(h, template) === 'serial_number' || keywordField(h) === 'serial_number');
+  return (row) => {
+    if (row.some((v, c) => !header[c] && sensitiveKind(v))) return false;
+    if (filled(row) * 2 <= labels || !row.some(isValue)) return false;
+    // a word like MGMT can be an asset's role: its serial says so, or else a full row
+    if (isSerial.includes(true)) return row.some((v, c) => isSerial[c] && isValue(v)) || !row.some(sensitiveKind);
+    return !row.some(isBareSensitiveLabel) || filled(row) >= labels;
+  };
 }
 
 /** The columns with a DATA, MGMT or IP heading of a second table over them, by

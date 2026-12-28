@@ -1179,14 +1179,22 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     expect(secondTableHeadings(sheet, 0, 3, 3, TEMPLATE).size).toBe(0);
   });
 
-  it('are told from an asset by the column of serials that is ours, else by the first one that reads like it', () => {
-    const under = (header: string[], row: string[]) => {
+  it('are told from an asset by any column that reads like serials', () => {
+    const under = (header: string[], row: string[], template = TEMPLATE) => {
       const { sheet } = fromFile([header, ['web-01', 'P1', 'SN1', 'n1'], row,
         ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
-      return secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size;
+      return secondTableHeadings(sheet, 0, 4, 4, template).size;
     };
     expect(under(['Hostname', 'Parent S/N', 'Serial Number', 'Role'], ['web-02', '', 'SN2', 'MGMT'])).toBe(0);
     expect(under(['Hostname', 'Service Tag', 'Parent S/N', 'Role'], ['web-02', 'SN2', '', 'MGMT'])).toBe(0);
+    const alias = TEMPLATE.map((t) => (t.field === 'serial_number' ? { ...t, aliases: ['asset code'] } : t));
+    expect(under(['Hostname', 'Parent S/N', 'Asset Code', 'Role'], ['web-02', '', 'SN2', 'MGMT'], alias)).toBe(0);
+  });
+
+  it('are looked for no further up than an asset with a remark where the list has no heading', () => {
+    const { sheet } = fromFile([['Hostname', 'S/N', 'Role'], ['web-01', '', 'MGMT'], ['web-02', 'SN2', 'App', 'spare'],
+      ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
+    expect(secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size).toBe(0);
   });
 
   it('are not a line that names the whole table, as over a first one', () => {
