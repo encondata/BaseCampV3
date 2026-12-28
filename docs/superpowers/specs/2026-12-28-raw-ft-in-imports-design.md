@@ -187,12 +187,17 @@ Anything else is a raw F-T and goes through the match step.
 
 **A second table further down the sheet (call, added during the build)** ends the
 first: nothing from its header row on is read, and the row's number is kept so the
-page can say so. A header row is told by its labels (`Host`, `S/N`, our own
-headers): two of them, or one beside a DATA, MGMT or IP name. An IP name with an
-address below it is enough. Values can read the same way, so `Host` and `Rack` by
-themselves are not enough, and a sensitive name doesn't count in a column that has
-such values anyway (`mgmt-sw1:1` under MGMT). The table's own header repeated is
-read as a blank row.
+page can say so. A row with at least two filled cells is a header row when it has
+one of these:
+- a label that is never a value (`Hostname`, `S/N`, `Model`, our own headers), and
+  another label or a DATA, MGMT or IP name;
+- right below a blank row or a row of DATA, MGMT or IP titles, two cells that are
+  each a label or such a title. Here labels that can be values too count as well
+  (`Host`, `Rack`, `Server`, `Switch`, `Device`, `Port`, `Address`);
+- a cell that says only IP (`IDRAC IP`, `OOB IP`), with an address below it.
+
+A row of DATA, MGMT or IP titles right above the header row goes with the second
+table. The table's own header repeated is read as a blank row.
 A file with either is a raw F-T, even in our template.
 
 ### 4. The cleaned file

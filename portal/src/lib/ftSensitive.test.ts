@@ -12,10 +12,10 @@ describe('sensitiveKind', () => {
 
 describe('isBareSensitiveLabel', () => {
   it.each(['MGMT', 'DATA 1', 'Data Ports', 'MGMT / DATA', 'Network Data Cabling', 'iDRAC IP Addresses',
-    'Management Switch Info', 'DataSwitch', 'mgmt_nic', 'MGMT side A', 'DATA B'])('%s names only the kind of column', (text) => {
+    'Management Switch Info', 'DataSwitch', 'mgmt_nic', 'MGMT side A', 'DATA B', 'OOB IP', 'OOB MGMT'])('%s names only the kind of column', (text) => {
     expect(isBareSensitiveLabel(text)).toBe(true);
   });
-  it.each(['IP Migration 2026', 'Acme DATA', 'Data Move Details', 'Network', 'Switch 2', ''])('%s does not', (text) => {
+  it.each(['IP Migration 2026', 'Acme DATA', 'Data Move Details', 'Network', 'Switch 2', 'OOB', ''])('%s does not', (text) => {
     expect(isBareSensitiveLabel(text)).toBe(false);
   });
 });

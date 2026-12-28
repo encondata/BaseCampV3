@@ -459,6 +459,7 @@ describe('readyForImport', () => {
   });
   it('is not ready with a second table, or its header repeated, further down', () => {
     expect(ready([...OURS, ['', '', '', ''], ['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']])).toBeNull();
+    expect(ready([...OURS, ['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']])).toBeNull();
     expect(ready([...OURS, OURS[0], ['SN2', 'web-02', '', '']])).toBeNull();
   });
   it('is not ready with a second sheet of data', () => {
@@ -779,8 +780,44 @@ describe('a second table below the first', () => {
     ['no label, but addresses', [['Box', 'OOB IP', '', ''], ['web-01', 'N/A', '', ''], ['web-02', '10.0.0.2', '', '']]],
     ['our own headers', [['Serial Number', 'Owner', '', ''], ['SN1', 'ann', '', '']]],
     ['a host and two port columns', [['Host', 'DATA 1', 'MGMT 1', ''], ['web-01', 'sw1:1', 'sw2:1', '']]],
+    ['a host and one port column', [['Host', 'Zone', 'DATA 1', ''], ['web-01', 'z', 'sw1:1', '']]],
+    ['labels that can be values', [['Server', 'OOB', 'Port', ''], ['web-01', '10.0.0.1', '7', '']]],
   ])('knows one with %s', (_, second) => {
     expect(convert([...FIRST, ...second]).secondTableRow).toBe(4);
+  });
+
+  it.each<[string, string[][]]>([
+    ['Hostname, iDRAC', [['Hostname', 'iDRAC', '', ''], ['web-01', '10.0.0.1', '', '']]],
+    ['Hostname, Switch, Port', [['Hostname', 'Switch', 'Port', ''], ['web-01', 'sw1', 'gi0/3', '']]],
+    ['Hostname, Address', [['Hostname', 'Address', '', ''], ['web-01', '10.0.0.1', '', '']]],
+    ['Host, S/N, DATA 1', [['Host', 'S/N', 'DATA 1', ''], ['web-01', 'SN1', 'sw1:1', '']]],
+    ['Host, IDRAC IP', [['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']]],
+  ])('knows one with no blank row above it: %s', (_, second) => {
+    expect(convert([...FIRST.slice(0, 2), ...second]).secondTableRow).toBe(3);
+  });
+
+  it.each<[string, string[][], string[][]]>([
+    ['DATA and MGMT over switches and ports', FIRST, [['', 'DATA', '', 'MGMT', ''],
+      ['Hostname', 'Switch', 'Port', 'Switch', 'Port'], ['web-01', 'sw1', 'gi0/3', 'sw2', 'gi0/4']]],
+    ['DATA over labels that can be values', FIRST, [['', '', 'DATA', ''],
+      ['Host', 'Rack', 'Switch', 'Port'], ['web-01', 'R1', 'sw1', 'gi0/3']]],
+    ['ports under a column of addresses', [['S/N', 'OOB'], ['SN1', '10.0.0.1'], ['', '']],
+      [['Hostname', 'DATA 1'], ['web-01', 'sw1'], ['web-02', 'sw2']]],
+    ['addresses under racks that look like them', [['S/N', 'Zone', 'Future Rack'], ['SN1', 'z', '14.2.3.10'], ['', '', '']],
+      [['Hostname', 'Zone', 'iDRAC'], ['web-01', 'z', '10.0.0.1']]],
+  ])('leaves out one with %s, its group titles too', (_, first, second) => {
+    for (const main of [first, first.slice(0, 2)]) {
+      const { conv } = fromFile([...main, ...second], [], 'xlsx');
+      expect(conv.secondTableRow).toBe(main.length + 1);
+      expect(conv.rows).toHaveLength(main.length - 1);
+      expect(JSON.stringify([conv.rows, written(conv)])).not.toMatch(/10\.0|sw\d|gi0|DATA|MGMT/);
+    }
+  });
+
+  it('ends at the row below group titles that were taken for the header', () => {
+    const conv = convert([['DATA', 'MGMT', ''], ['Switch', 'Port', 'Switch'], ['sw1', 'gi0/3', 'sw2']]);
+    expect(conv.secondTableRow).toBe(2);
+    expect(conv.rows).toEqual([]);
   });
 
   it.each<[string, string[][]]>([
@@ -806,6 +843,14 @@ describe('a second table below the first', () => {
       ['web-01', 'SN1', 'web-01-ilo'], ['web-02', 'SN2', '10.0.0.2']]],
     ['a column of addresses with a name in it', [['Hostname', 'S/N', 'Console'],
       ['web-01', 'SN1', '10.0.0.1'], ['web-02', 'SN2', 'web-02-ilo'], ['web-03', 'SN3', '10.0.0.3']]],
+    ['a column of addresses that starts with a name', [['Hostname', 'S/N', 'Console'],
+      ['web-01', 'SN1', 'web-01-ilo'], ['web-02', 'SN2', '10.0.0.2'], ['web-03', 'SN3', '10.0.0.3']]],
+    ['Rack as the form factor of a management host', [['Hostname', 'S/N', 'Form Factor'], ['mgmt-01', 'SN1', 'Rack']]],
+    ['Rack beside a data team', [['Name', 'Form Factor', 'Owner'], ['web-01', 'Rack', 'Data Platform']]],
+    ['Rack beside a note about an IP', [['Name', 'Form Factor', 'Notes'], ['web-01', 'Rack', 'needs new IP']]],
+    ['Host beside Management', [['Name', 'Type', 'Role'], ['esx-01', 'Host', 'Management']]],
+    ['a note about an IP over an address', [['Name', 'S/N', 'Notes'],
+      ['web-01', 'SN1', 'Change IP after move'], ['web-02', 'SN2', 'was 10.1.2.3']]],
     ['switches in a headerless column beside DATA', [['Hostname', 'Type', 'DATA 1', ''], ['web-01', 'Rack', 'eth1', 'data-sw1']]],
   ])('does not take a row of values for one: %s', (_, rows) => {
     const conv = convert(rows);
@@ -823,9 +868,23 @@ describe('a second table below the first', () => {
     expect(conv.rows).toEqual([['SN1', 'web-01', 'Rack']]);
   });
 
-  it('knows one by a sensitive name in a column of the same kind, when the main header has it too', () => {
-    const conv = convert([['Hostname', 'DATA 1', 'DATA 2'], ['web-01', 'sw1:1', 'sw1:2'], ['Host', 'Zone', 'DATA 1'], ['web-02', 'z', 'sw1:3']]);
-    expect(conv.secondTableRow).toBe(3);
+  it('does not take the first row after a blank one for one', () => {
+    const conv = convert([
+      ['Hostname', 'S/N', 'Rack', 'DATA 1', 'MGMT', 'iLO'],
+      ['web-01', 'SN1', 'R1', 'data-sw1:1', 'mgmt-sw1:1', 'web-01-ilo'], ['', '', '', '', '', ''],
+      ['web-02', 'SN2', 'R2', 'data-sw1:2', 'mgmt-sw1:2', 'web-02-ilo'], ['', '', '', '', '', ''],
+      ['web-03', 'SN3', 'R3', 'data-sw1:3', 'mgmt-sw1:3', '10.0.0.3'],
+    ]);
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.rows).toHaveLength(5);
+    expect(conv.blankRows).toBe(2);
+  });
+
+  it('does not take the header repeated for a blank row above values', () => {
+    const header = ['Name', 'S/N', 'Type', 'Form Factor'];
+    const conv = convert([header, ['esx-01', 'SN1', 'Host', 'Rack'], header, ['esx-02', 'SN2', 'Host', 'Rack']]);
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.rows).toHaveLength(3);
   });
 
   it('reads on past the same header repeated, with every row at its own number', () => {
