@@ -150,6 +150,13 @@ function MoveSetupWizard() {
     next();
   };
 
+  /** The last step found another check in the draft than the page's, or none: an answer was lost. */
+  const onDraftCheck = (check: ImportJobOut | null) => {
+    setAssetJob(check);
+    if (check) assetsFile.onOtherCheck(check);
+    else assetsFile.drop();                       // as after the skip that it is
+  };
+
   const meta = MOVE_SETUP_STEPS[step]!;
   return (
     <div className="portal-page">
@@ -186,7 +193,7 @@ function MoveSetupWizard() {
         )}
         {step === 4 && draft && (
           <ReviewStep draft={draft} onDraft={setDraft} form={form} lookups={lookups}
-                      assetJob={assetJob} onBack={back} onFinished={finish} />
+                      assetJob={assetJob} onCheck={onDraftCheck} onBack={back} onFinished={finish} />
         )}
       </div>
       {leaveTo !== null && (

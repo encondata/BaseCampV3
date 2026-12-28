@@ -10,8 +10,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 
 import { useAuth } from '../../auth/AuthContext';
 import {
-  ApiError, getMoveSetupCheck, putMoveSetupChoices, recheckMoveSetupAssets,
-  type ClientChoice, type ImportJobOut, type MoveSetupDraft,
+  putMoveSetupChoices, recheckMoveSetupAssets, type ClientChoice, type ImportJobOut, type MoveSetupDraft,
 } from '../../lib/api';
 import {
   CHOICES_HINT, checkClientId, choiceMap, choicesKey, conflictSerials, countDetails,
@@ -27,9 +26,9 @@ import ImportReport, { type FixTarget } from '../imports/ImportReport';
 import ImportUploadFields, { ImportTemplateLinks } from '../imports/ImportUploadFields';
 import FixMakeModelDialog from '../initiatives/FixMakeModelDialog';
 import type { useAssetsFile } from './useAssetsFile';
+import { useCheckPoll } from './useCheckPoll';
 import { useSkip } from './useSkip';
 
-const POLL_MS = 1500;
 const UNKNOWN = "We couldn't tell whether the file was uploaded.";
 
 /** An answer about a check, which can come late: for the check the page has now, or for none. */
@@ -84,32 +83,8 @@ export default function AssetsStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storedKey]);
 
-  // poll the draft's check while it is running: one request at a time,
-  // stopped on unmount; a network blip keeps polling, an API error stops.
-  // Polled by draft id, not the check job's own id — GET
-  // /bulk/move-setup/{id}/assets serves whichever check the draft
-  // currently holds, so this never touches the initiatives:change-gated
-  // /initiatives/assets/import-jobs route.
   const active = job !== null && jobIsActive(job);
-  useEffect(() => {
-    if (!active) return undefined;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = async () => {
-      try {
-        const next = await getMoveSetupCheck(draft.id);
-        if (stopped) return;
-        setJob(ifCurrent(next));
-        if (!jobIsActive(next)) return;
-      } catch (err) {
-        if (stopped) return;
-        if (err instanceof ApiError) { setError(moveSetupError(err)); return; }
-      }
-      timer = setTimeout(() => void tick(), POLL_MS);
-    };
-    timer = setTimeout(() => void tick(), POLL_MS);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [active, draft.id, setJob]);
+  useCheckPoll(draft.id, active, (next) => setJob(ifCurrent(next)), (err) => setError(moveSetupError(err)));
 
   /** Get a check and show it. `fn` gives null when there is none to get. */
   const run = async (fn: () => Promise<ImportJobOut | null>) => {

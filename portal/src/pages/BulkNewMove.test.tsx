@@ -361,14 +361,16 @@ function pick(header: string, target: string) {
 const LOST = new TypeError('Failed to fetch');
 
 /** The draft and its check as the server has them: every call works on them.
- *  `loses` is what goes missing of an upload, and `offline` fails what is read. */
+ *  `loses` is what goes missing (an upload itself, or else the answer to something),
+ *  `fault` how that looks to the page, and `offline` fails what is read. */
 function serveDraft(ft_matches: FtMatches | null = null) {
   let stored = draft();
   stored = { ...stored, payload: { ...stored.payload!, ft_matches } };
   let n = 0;
   const server = {
     stored: () => stored, check: null as ImportJobOut | null, details: [] as ImportRowDetail[],
-    loses: null as 'upload' | 'answer' | null, offline: false,
+    loses: null as 'upload' | 'answer' | 'recheck' | 'skip' | null, fault: LOST as Error, offline: false,
+    start: (filename: string, options: Record<string, unknown>) => start(filename, options),
   };
   const put = (payload: Partial<MoveSetupDraft['payload']>) => {
     stored = { ...stored, payload: { ...stored.payload!, ...payload } };
@@ -393,19 +395,25 @@ function serveDraft(ft_matches: FtMatches | null = null) {
   }));
   api.patchMoveSetup.mockImplementation(async (_id: string, { skip = [], ...body }: MoveSetupPatch) => {
     if (skip.includes('assets')) server.check = null;
-    return put({ ...body, ...Object.fromEntries(skip.map((section) => [section, null])) } as Partial<MoveSetupDraft['payload']>);
+    const saved = put({ ...body, ...Object.fromEntries(skip.map((section) => [section, null])) } as Partial<MoveSetupDraft['payload']>);
+    if (server.loses === 'skip' && skip.includes('assets')) throw server.fault;
+    return saved;
   });
   api.uploadMoveSetupAssets.mockImplementation(async (_id: string, file: File, opts: MoveAssetUploadOptions) => {
-    if (server.loses === 'upload') throw LOST;
+    if (server.loses === 'upload') throw server.fault;
     // jsonb keeps an object's keys in an order of its own
     const ft_names = Object.fromEntries(Object.entries(opts.ft!.names).reverse());
     const job = start(file.name, {
       make_model_mode: opts.makeModelMode, generate_serials: opts.generateSerials, header_row: opts.ft!.header_row, ft_names });
     if (opts.ft!.matches) put({ ft_matches: { ...opts.ft!.matches, saved_at: NOW } });
-    if (server.loses === 'answer') throw LOST;
+    if (server.loses === 'answer') throw server.fault;
     return job;
   });
-  api.recheckMoveSetupAssets.mockImplementation(async () => start(server.check!.filename, server.check!.options));
+  api.recheckMoveSetupAssets.mockImplementation(async () => {
+    const job = start(server.check!.filename, server.check!.options);
+    if (server.loses === 'recheck') throw server.fault;
+    return job;
+  });
   api.putMoveSetupChoices.mockImplementation(async (_id: string, choices: Record<string, ClientChoice>) => {
     const client_choices = Object.fromEntries(Object.entries(choices).map(([k, choice]) => [k, { choice, from_client_id: 'c9' }]));
     server.check = { ...server.check!, options: { ...server.check!.options, client_choices } };
@@ -960,5 +968,232 @@ describe('choices that could not be saved', () => {
     await press(user, 'Check again');
     await waitFor(() => expect(button('Check again').disabled).toBe(false));
     expect(screen.queryByText(FAILED)).toBeNull();
+  });
+});
+
+describe('an answer from the gateway instead of the server', () => {
+  it.each([502, 503, 504])('is no answer to an upload (%i)', async (status) => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    server.fault = new ApiError(status, 'unknown_error');
+    await toAssets(user);
+    await drop(user, sheetFile(RAW_FT));
+    server.loses = 'upload';
+    await press(user, 'Check file');
+    await screen.findByText('Something went wrong. Try again.');            // asked, and not taken
+    expect(api.getMoveSetupCheck).toHaveBeenCalledTimes(1);
+    server.loses = 'answer';
+    await press(user, 'Check file');
+    await inReview();
+    expect(screen.queryByText('Something went wrong. Try again.')).toBeNull();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+  });
+});
+
+it('a lost Check again and then a lost upload never give the check the wrong lines', async () => {
+  const user = userEvent.setup();
+  const server = serveDraft(RAW_FT_SAVED);
+  await toReviewOfFile(user);
+  server.loses = 'recheck';
+  await press(user, 'Check again');
+  await screen.findByText(NETWORK_ERROR);
+  server.loses = 'upload';
+  await press(user, 'Change matches');
+  pick('DATA 1', 'Data 1');
+  await press(user, 'Check file');                          // never arrives: the draft has the other one
+  await inReview();
+  expect(server.check!.id).toBe('check-2');
+  expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+});
+
+describe('the last step', () => {
+  const LOADING = 'Loading the review…';
+  const LOAD_FAILED = "Couldn't load the review.";
+  const LAST = 'Step 5 of 5 · Review and create';
+  const added = (serial_number: string) => [{ row: 3, serial_number, status: 'created', message: 'x' }] as unknown as ImportRowDetail[];
+  const assets = () => screen.getByText('From-To assets', { selector: '.eyebrow-sm' }).closest('section') as HTMLElement;
+  const create = () => button('Create move');
+  /** A file is checked, and has one asset: FIRST. */
+  async function start(user: User) {
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = added('FIRST');
+    await toReviewOfFile(user);
+    return server;
+  }
+  /** From the assets step, past crates and trucks. */
+  async function toLast(user: User) {
+    await next(user, 'Step 3 of 5 · Crates');
+    await press(user, 'Skip this step');
+    await heading('Step 4 of 5 · Trucks');
+    await press(user, 'Skip this step');
+    await heading(LAST);
+  }
+  async function backToAssets(user: User) {
+    await back(user, 'Step 4 of 5 · Trucks');
+    await back(user, 'Step 3 of 5 · Crates');
+    await back(user, 'Step 2 of 5 · From-To assets');
+  }
+
+  it('asks for no check when the page has the one that will be imported', async () => {
+    const user = userEvent.setup();
+    await start(user);
+    api.getMoveSetup.mockClear();
+    await toLast(user);
+    await waitFor(() => expect(create().disabled).toBe(false));
+    expect(within(assets()).getByText('FIRST')).toBeTruthy();
+    expect(api.getMoveSetup).toHaveBeenCalledTimes(1);
+    expect(api.getMoveSetupCheck).not.toHaveBeenCalled();
+    await user.click(create());
+    await waitFor(() => expect(api.createMoveFromSetup).toHaveBeenCalledWith('d1'));
+  });
+
+  it('shows the check of an upload that was taken after the page had asked', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    server.loses = 'upload';
+    await press(user, 'Change matches');
+    pick('DATA 1', 'Data 1');
+    await press(user, 'Check file');
+    await screen.findByText(NETWORK_ERROR);                 // the draft still had the old one
+    server.details = added('SECOND');
+    server.start('Acme FT.xlsx', { ft_names: { Hostname: 'Hostname' } });
+    await press(user, 'Back');
+    await toLast(user);
+    expect(await within(assets()).findByText('SECOND')).toBeTruthy();
+    expect(within(assets()).queryByText('FIRST')).toBeNull();
+    expect(create().disabled).toBe(false);
+    // the assets step has it too, without the lines that were about the other one
+    await backToAssets(user);
+    expect(screen.getByText('SECOND')).toBeTruthy();
+    expect(screen.queryByText(/^Not saved/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('shows the check of a Check again without an answer, and its file keeps its lines', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    server.loses = 'recheck';
+    server.details = added('SECOND');
+    await press(user, 'Check again');
+    await screen.findByText(NETWORK_ERROR);
+    await toLast(user);
+    expect(await within(assets()).findByText('SECOND')).toBeTruthy();
+    expect(create().disabled).toBe(false);
+    await backToAssets(user);
+    expect(screen.getByText('SECOND')).toBeTruthy();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Change matches').disabled).toBe(false);
+  });
+
+  it('says Skipped after a skip without an answer, and the check is gone from the page', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    server.loses = 'skip';
+    await press(user, 'Skip this step');
+    await screen.findByText(NETWORK_ERROR);
+    await toLast(user);
+    await waitFor(() => expect(create().disabled).toBe(false));
+    expect(within(assets()).getByText('Skipped')).toBeTruthy();
+    expect(screen.queryByText('FIRST')).toBeNull();
+    expect(api.getMoveSetupCheck).not.toHaveBeenCalled();
+    await backToAssets(user);
+    expect(screen.queryByText('Upload a different file')).toBeNull();
+    expect(screen.queryByText('Acme FT.xlsx')).toBeNull();
+    expect(button('Next').disabled).toBe(true);
+  });
+
+  it.each(['draft', 'check'])('has no Create while the %s is read or after that fails, and Try again reads it again', async (what) => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    server.loses = 'recheck';
+    server.details = added('SECOND');
+    await press(user, 'Check again');
+    await screen.findByText(NETWORK_ERROR);
+    const [answer, again] = [later<never>(), later<never>()];
+    const read = what === 'draft' ? api.getMoveSetup : api.getMoveSetupCheck;
+    read.mockReturnValueOnce(answer.promise);
+    await toLast(user);
+    expect(screen.getByText(LOADING)).toBeTruthy();
+    expect(within(assets()).queryByText('FIRST')).toBeNull();
+    expect(create().disabled).toBe(true);
+    expect(button('Back').disabled).toBe(false);
+    await act(async () => { answer.reject(LOST); });
+    expect(screen.getByText(LOAD_FAILED)).toBeTruthy();
+    expect(screen.queryByText(LOADING)).toBeNull();
+    expect(create().disabled).toBe(true);
+    read.mockReturnValueOnce(again.promise);
+    await press(user, 'Try again');
+    expect(button('Try again').disabled).toBe(true);
+    await act(async () => { again.reject(LOST); });         // and that fails too
+    expect(button('Try again').disabled).toBe(false);
+    expect(create().disabled).toBe(true);
+    await press(user, 'Try again');
+    expect(await within(assets()).findByText('SECOND')).toBeTruthy();
+    expect(screen.queryByText(LOAD_FAILED)).toBeNull();
+    expect(create().disabled).toBe(false);
+  });
+
+  it('can be left while it reads, and what it read then changes nothing', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    const answer = later<MoveSetupDraft>();
+    api.getMoveSetup.mockReturnValueOnce(answer.promise);
+    await toLast(user);
+    await backToAssets(user);
+    // an older draft: of another client, and without the file
+    await act(async () => { answer.resolve({ ...server.stored(), payload: { ...server.stored().payload!, move: { client_id: 'c0' }, assets: null } }); });
+    expect(screen.getByText('FIRST')).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('waits for a check that is not finished', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    server.loses = 'recheck';
+    server.details = added('SECOND');
+    await press(user, 'Check again');
+    await screen.findByText(NETWORK_ERROR);
+    const finished = server.check!;
+    server.check = { ...finished, status: 'running', results: null };
+    await toLast(user);
+    expect(await screen.findByText('Checking the file…')).toBeTruthy();
+    expect(create().disabled).toBe(true);
+    server.check = finished;
+    expect(await within(assets()).findByText('SECOND', undefined, { timeout: 3000 })).toBeTruthy();
+    expect(create().disabled).toBe(false);
+    expect(screen.queryByText('Checking the file…')).toBeNull();
+  });
+
+  it('has Try again when that wait fails, or when the draft got yet another check', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    server.loses = 'recheck';
+    await press(user, 'Check again');
+    await screen.findByText(NETWORK_ERROR);
+    const finished = server.check!;
+    server.check = { ...finished, status: 'running', results: null };
+    await toLast(user);
+    await screen.findByText('Checking the file…');
+    api.getMoveSetupCheck.mockRejectedValueOnce(new ApiError(500, 'x'));
+    await screen.findByText(LOAD_FAILED, undefined, { timeout: 3000 });
+    expect(create().disabled).toBe(true);
+    api.getMoveSetupCheck.mockResolvedValueOnce({ ...finished, id: 'check-9' });
+    await press(user, 'Try again');                         // waits again, and gets that one
+    await screen.findByText(LOAD_FAILED, undefined, { timeout: 3000 });
+    expect(create().disabled).toBe(true);
+    server.check = finished;
+    await press(user, 'Try again');
+    await waitFor(() => expect(create().disabled).toBe(false));
+  });
+
+  it('says so when the setup is gone', async () => {
+    const user = userEvent.setup();
+    await start(user);
+    api.getMoveSetup.mockRejectedValue(new ApiError(404, 'draft_not_found'));
+    await toLast(user);
+    expect(await screen.findByText(
+      'This move setup is gone. It may have expired after a day without changes. Start again.')).toBeTruthy();
+    expect(create().disabled).toBe(true);
   });
 });

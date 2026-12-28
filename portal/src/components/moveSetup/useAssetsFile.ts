@@ -6,7 +6,9 @@
  *
  * An upload can get no answer and still be taken, and the draft has its check
  * then. So the server is asked which check the draft has, and while that gets
- * no answer either, `isLost` says that the page's own may be an old one.
+ * no answer either, `isLost` says that the page's own may be an old one. An
+ * answer can be lost elsewhere too, or an upload be taken after that question,
+ * so the last step looks at the draft's check once more (`onOtherCheck`).
  */
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
 
@@ -24,13 +26,18 @@ interface SentFile {
   lines: MatchLines | null;
   mode: string;
   generateSerials: boolean;
-  names: FtUpload['names'];
+  key: string;
 }
 
 /** What a file was sent with, to tell which one a check is for. The server keeps the names in
  *  an order of its own. */
-const optionsKey = (mode?: string, generateSerials?: boolean, names: FtUpload['names'] = {}) =>
-  JSON.stringify([mode, generateSerials, Object.entries(names).sort(([a], [b]) => compareOrdinal(a, b))]);
+const sentKey = (name: string, mode?: string, generateSerials?: boolean, names: FtUpload['names'] = {}) =>
+  JSON.stringify([name, mode, generateSerials, Object.entries(names).sort(([a], [b]) => compareOrdinal(a, b))]);
+const checkKey = ({ filename, options }: ImportJobOut) =>
+  sentKey(filename, options.make_model_mode, options.generate_serials, options.ft_names);
+
+/** Statuses the proxy in front of the server gives when it got no answer itself. */
+const GATEWAY = [502, 503, 504];
 
 /** `isOpen` is whether the assets step is the one on the page. */
 export function useAssetsFile(
@@ -65,6 +72,11 @@ export function useAssetsFile(
     setup.readSaved();
   };
 
+  /** The draft has another check than the page's. If it is the same file, checked again, what was
+   *  said of that still holds; if it is another one, it doesn't. */
+  const onOtherCheck = useCallback(
+    (check: ImportJobOut) => setChecked((c) => (c?.key === checkKey(check) ? c : null)), []);
+
   /** Ask which check the draft has, after uploads without an answer. One that isn't the page's
    *  (`checkId`) is for one of `files`, and is given. Without one, or without an answer to
    *  this either, it fails with the upload's own error. */
@@ -83,9 +95,13 @@ export function useAssetsFile(
       setLost(null);
       throw error;
     }
-    const { make_model_mode, generate_serials, ft_names } = check.options;
-    const key = optionsKey(make_model_mode, generate_serials, ft_names);
-    onTaken(files.find((f) => optionsKey(f.mode, f.generateSerials, f.names) === key) ?? files[0]!);
+    const key = checkKey(check);
+    const taken = files.find((f) => f.key === key);
+    if (taken) onTaken(taken);
+    else {
+      setLost(null);
+      onOtherCheck(check);
+    }
     return check;
   };
 
@@ -93,12 +109,13 @@ export function useAssetsFile(
   const send = async (checkId?: string): Promise<ImportJobOut | null> => {
     const cleaned = convert.upload();
     if (!draftId || !cleaned) return null;
-    const sent = { lines, mode, generateSerials, names: cleaned.ft.names };
+    const sent = { lines, mode, generateSerials, key: sentKey(cleaned.file.name, mode, generateSerials, cleaned.ft.names) };
     let check: ImportJobOut;
     try {
       check = await uploadMoveSetupAssets(draftId, cleaned.file, { makeModelMode: mode, generateSerials, ft: cleaned.ft });
     } catch (err) {
-      if (err instanceof ApiError) throw err;             // the server's own answer: not taken
+      // the server's own answer: not taken
+      if (err instanceof ApiError && !GATEWAY.includes(err.status)) throw err;
       return settle([sent, ...(lost?.files ?? [])], err, checkId);
     }
     onTaken(sent);
@@ -130,6 +147,6 @@ export function useAssetsFile(
     isCheckedHere: checked?.isHere ?? false,
     /** An upload may have been taken, so the check the page has may not be the draft's. */
     isLost: lost !== null,
-    onFile, send, askAgain, restoreOptions, drop,
+    onFile, send, askAgain, onOtherCheck, restoreOptions, drop,
   };
 }
