@@ -341,15 +341,20 @@ describe('suggestMapping', () => {
     const headers = ['DATA 1', 'DATA1', 'MGMT 2', 'Data 1', 'Mgmt 1', 'Data Port Position', 'Host IP', 'iDRAC Name'];
     expect(suggestMapping(headers.map((h, i) => col(i, h)), TEMPLATE)).toEqual({});
   });
-  it('takes a column of addresses for the asset name only when its header is ours', () => {
-    const ips = { ipValues: true };
-    expect(suggestMapping([col(0, 'Hostname', ips)], TEMPLATE)).toEqual({});
-    expect(suggestMapping([col(0, 'Name', ips)], TEMPLATE)).toEqual({});
-    expect(suggestMapping([col(0, 'asset name', ips)], TEMPLATE)).toEqual({ 0: 'Asset Name' });
-    // the importer does not accept this spelling, although it reads the same
-    expect(suggestMapping([col(0, 'Asset-Name', ips)], TEMPLATE)).toEqual({});
-    // and it leaves the name to the next column
-    expect(suggestMapping([col(0, 'Host', ips), col(1, 'Name')], TEMPLATE)).toEqual({ 1: 'Asset Name' });
+  it('suggests nothing for a column of addresses, and strips it', () => {
+    const headers = ['Serial Console', 'Vendor Access', 'Model URL', 'Hostname', 'Asset-Name'];
+    const rows = [headers, headers.map((_, i) => `https://10.20.30.${i}/ui`)];
+    const cols = sourceColumns(rows, 0);
+    expect(suggestMapping(cols, TEMPLATE)).toEqual({});
+    const conv = convertRows(rows, 0, cols, suggestMapping(cols, TEMPLATE), TEMPLATE);
+    expect(conv.stripped).toEqual(headers);
+    expect(JSON.stringify(conv)).not.toContain('10.20');
+  });
+  it('leaves the target of a column of addresses to the next column', () => {
+    expect(suggestMapping([col(0, 'Host', { ipValues: true }), col(1, 'Name')], TEMPLATE)).toEqual({ 1: 'Asset Name' });
+  });
+  it('still matches a column of addresses whose header is ours', () => {
+    expect(suggestMapping([col(0, 'asset name', { ipValues: true })], TEMPLATE)).toEqual({ 0: 'Asset Name' });
   });
   it('still suggests a rack whose names look like addresses', () => {
     const cols = sourceColumns([['Current Rack', 'Future Rack'], ['14.2.3.10', '14.2.3.11'], ['14.2.4.1', '9.1.1.2']], 0);

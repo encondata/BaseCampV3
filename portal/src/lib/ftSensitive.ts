@@ -47,8 +47,13 @@ function isIpv6(value: string): boolean {
     && (halves.length === 1 ? groups.length === 8 : halves.length === 2 && groups.length < 8);
 }
 
-/** More than half of the filled values are an IP address. */
+/** What people type for "no address": one of these, or no letter or digit at all. */
+const isPlaceholder = (value: string): boolean =>
+  /^(n\/a|na|none|null|tbd|unknown|dhcp)$/i.test(value.trim()) || !/[\p{L}\p{N}]/u.test(value);
+
+/** More than half of the filled values are an IP address. A placeholder does
+ *  not count as filled. */
 export function mostlyIps(values: string[]): boolean {
-  const filled = values.filter((v) => v !== '');
+  const filled = values.filter((v) => !isPlaceholder(v));
   return filled.filter((v) => IPV4.test(v) || isIpv6(v)).length * 2 > filled.length;
 }

@@ -32,4 +32,14 @@ describe('mostlyIps', () => {
     expect(mostlyIps(['', ''])).toBe(false);
     expect(mostlyIps([])).toBe(false);
   });
+
+  it('does not count a placeholder as filled', () => {
+    const placeholders = ['N/A', 'na', 'None', 'NULL', ' tbd ', 'Unknown', 'DHCP', '-', '—', '???'];
+    expect(mostlyIps(['10.0.0.1', '10.0.0.2', ...placeholders])).toBe(true);
+    expect(mostlyIps(placeholders)).toBe(false);
+    // a word or a number of its own is a value
+    expect(mostlyIps(['10.0.0.1', 'none left'])).toBe(false);
+    expect(mostlyIps(['10.0.0.1', '0'])).toBe(false);
+    expect(mostlyIps(['10.0.0.1', '名称'])).toBe(false);
+  });
 });

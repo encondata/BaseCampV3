@@ -98,6 +98,11 @@ Rack and RU are always separate columns in client F-Ts (Jimmy), so nothing is sp
 Everything else keeps its current rule. A Data or Mgmt target can still be
 picked by hand.
 
+A column full of IP addresses (section 2) gets no suggestion, whatever its header
+says, unless the header is one the importer accepts as ours. Racks are the
+exception: their names can look like addresses (`14.2.3.10`), so Source Rack and
+Destination Rack are still suggested **(call, added during the build)**.
+
 ### 2. Sensitive columns
 
 A column is **sensitive** when its header, after `normalize`, is one of:
@@ -121,7 +126,8 @@ stored one cannot be taken back **(call)**.
 **Columns full of IP addresses (call).** A column whose filled cells are mostly
 IPv4 or IPv6 addresses, whatever it is called, is also stripped when it is set to
 Skip. Because this is a guess from the values, it keeps its picker and is saved if
-a person matches it. Browser only.
+a person matches it. Browser only. Placeholders such as `N/A`, `TBD`, `DHCP` and
+`-` don't count as filled **(call, added during the build)**.
 
 What happens to them:
 
