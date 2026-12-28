@@ -37,5 +37,19 @@
   {"header": "Owner", "kind": null},
   {"header": "Future Rack", "kind": null},
   {"header": "Serial Number", "kind": null},
-  {"header": "Ship Date", "kind": null}
+  {"header": "Ship Date", "kind": null},
+  {"header": "IPAddress", "kind": "ip"},
+  {"header": "ipaddr", "kind": "ip"},
+  {"header": "HostIP", "kind": "ip"},
+  {"header": "MgmtIP", "kind": "ip"},
+  {"header": "ManagementIP", "kind": "ip"},
+  {"header": "DataPort1", "kind": "data"},
+  {"header": "dataport", "kind": "data"},
+  {"header": "ManagementPort", "kind": "mgmt"},
+  {"header": "managementport", "kind": "mgmt"},
+  {"header": "DataCenter", "kind": null},
+  {"header": "Equipment", "kind": null},
+  {"header": "Recipient", "kind": null},
+  {"header": "#", "kind": null},
+  {"header": "", "kind": null}
 ]

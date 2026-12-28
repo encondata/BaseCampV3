@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import openpyxl
+import openpyxl.styles
 import pytest
 
 from serversherpa.imports.parsing import ImportFileError, build_template_csv, build_template_xlsx
@@ -78,7 +79,7 @@ def test_a_second_sheet_with_data_is_refused():
 
 def test_empty_and_reference_sheets_are_ignored():
     head = [["Serial Number"], ["S1"]]
-    check_upload("a.xlsx", xlsx(head, [], [["notes"]], titles=("From-To", "Empty", "Reference")))
+    check_upload("a.xlsx", xlsx(head, [], [["Required column"]], titles=("From-To", "Empty", "Reference")))
 
 
 def test_a_first_sheet_titled_reference_is_still_checked():
@@ -94,3 +95,35 @@ def test_a_first_sheet_titled_reference_is_still_checked():
 ])
 def test_unreadable_files_are_refused(filename, content, code):
     assert refusal(filename, content).code == code
+
+
+@pytest.mark.parametrize("header_line", [
+    "Serial Number,Asset Name,",            # trailing comma
+    "Serial Number,,Asset Name",            # blank header mid-row
+    "#,Serial Number,---,\u540d\u79f0",       # nothing in a-z or 0-9
+])
+def test_blank_and_symbol_headers_pass(header_line):
+    check_upload("a.csv", f"{header_line}\nS1,x,y,z\n".encode())
+
+
+def test_a_styled_blank_header_cell_passes():
+    wb = openpyxl.Workbook()
+    wb.active.append(["Serial Number", None, "Asset Name"])
+    wb.active["D1"].font = openpyxl.styles.Font(bold=True)
+    buf = io.BytesIO()
+    wb.save(buf)
+    check_upload("a.xlsx", buf.getvalue())
+
+
+def test_a_clients_own_reference_sheet_is_refused():
+    content = xlsx([["Serial Number"], ["S1"]], [["Host", "IDRAC IP"], ["web-01", "10.0.0.1"]],
+                   titles=("From-To", "Reference"))
+    assert refusal("a.xlsx", content).code == "several_sheets"
+
+
+def test_our_reference_sheet_with_an_extra_cell_is_refused():
+    wb = openpyxl.load_workbook(io.BytesIO(build_template_xlsx()))
+    wb["Reference"]["B2"] = "10.0.0.1"
+    buf = io.BytesIO()
+    wb.save(buf)
+    assert refusal("t.xlsx", buf.getvalue()).code == "several_sheets"

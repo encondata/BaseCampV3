@@ -75,6 +75,19 @@ SAMPLE_ROWS: list[dict] = [
      "Data 6": "", "Mgmt 1": "", "Mgmt 2": "", "Vendor Involvement": "yes"},
 ]
 
+# The second sheet of our xlsx template, one cell per row. The upload check
+# leaves a sheet of this name alone only while it holds nothing but this text.
+REFERENCE_SHEET = "Reference"
+REFERENCE_LINES = [
+    "Required column",
+    "Serial Number (or enable serial generation with a non-blank Asset Name)",
+    "",
+    "Make/model modes",
+    "fuzzy — match catalog + aliases; unmatched rows need review",
+    "force — always create missing make/models",
+    "hybrid — match first, create when unmatched",
+]
+
 # One line per template column for the Bulk Actions "Convert Raw F-T"
 # column guide (served by import-template?format=json).
 TEMPLATE_GUIDE: dict[str, str] = {
@@ -223,15 +236,9 @@ def build_template_xlsx() -> bytes:
     ws.append(TEMPLATE_HEADERS)
     for row in SAMPLE_ROWS:
         ws.append([row[c] for c in TEMPLATE_HEADERS])
-    ref = wb.create_sheet("Reference")
-    ref.append(["Required column"])
-    ref.append(["Serial Number (or enable serial generation with a "
-                "non-blank Asset Name)"])
-    ref.append([])
-    ref.append(["Make/model modes"])
-    ref.append(["fuzzy — match catalog + aliases; unmatched rows need review"])
-    ref.append(["force — always create missing make/models"])
-    ref.append(["hybrid — match first, create when unmatched"])
+    ref = wb.create_sheet(REFERENCE_SHEET)
+    for line in REFERENCE_LINES:
+        ref.append([line] if line else [])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

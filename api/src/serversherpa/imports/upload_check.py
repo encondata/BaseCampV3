@@ -9,6 +9,8 @@ import csv
 
 from serversherpa.imports.parsing import (
     HEADER_MAP,
+    REFERENCE_LINES,
+    REFERENCE_SHEET,
     ImportFileError,
     cell_text,
     check_serial_header,
@@ -16,8 +18,6 @@ from serversherpa.imports.parsing import (
     open_xlsx,
 )
 from serversherpa.imports.sensitive import sensitive_kind
-
-_OWN_EXTRA_SHEET = "Reference"   # the second sheet of our xlsx template
 
 
 def _csv_headers(content: bytes) -> list[str]:
@@ -37,10 +37,12 @@ def _xlsx_headers(content: bytes) -> tuple[list[str], bool]:
         headers = [cell_text(h) for h in next(first.iter_rows(values_only=True), ())]
         more = False
         for ws in others:
-            if ws.title == _OWN_EXTRA_SHEET:
-                continue
             ws.reset_dimensions()
-            if any(cell_text(v) for row in ws.iter_rows(values_only=True) for v in row):
+            # our own Reference text is not data; anything else typed there is
+            ours = set(REFERENCE_LINES) if ws.title == REFERENCE_SHEET else set()
+            ours.add("")
+            if any(cell_text(v) not in ours
+                   for row in ws.iter_rows(values_only=True) for v in row):
                 more = True
                 break
     except Exception:   # read-only sheets are parsed as they are read
