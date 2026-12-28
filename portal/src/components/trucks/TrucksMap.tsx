@@ -11,14 +11,14 @@
  */
 
 import { useEffect, useMemo } from 'react';
-import { CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap } from 'react-leaflet';
+import { CircleMarker, MapContainer, Polyline, Tooltip, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
 import type { TruckMapPoint } from '../../lib/api';
-import { MAP_TILE_ATTRIBUTION, MAP_TILE_URL } from '../../lib/mapTiles';
 import { compareOrdinal } from '../../lib/naturalSort';
 import { updateAge } from '../../lib/trucks';
+import MapBaseLayers from '../maps/MapBaseLayers';
 import PageScrollZoom from '../maps/PageScrollZoom';
 
 interface DestinationPin {
@@ -111,7 +111,7 @@ export default function TrucksMap({
   return (
     <MapContainer center={centers[0]} zoom={4} className={className}>
       {!inDialog && <PageScrollZoom />}
-      <TileLayer url={MAP_TILE_URL} attribution={MAP_TILE_ATTRIBUTION} />
+      <MapBaseLayers />
       <FitBounds points={located} trails={trails} extra={pinCenters} />
       {pins.map((pin) => (
         <CircleMarker
