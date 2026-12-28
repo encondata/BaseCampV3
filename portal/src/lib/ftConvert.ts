@@ -262,10 +262,11 @@ const isGroupRow = (row: string[]) => !isBlankRow(row) && row.every((v) => v ===
  *  it counts only in the rows that touch the header, or a line of project
  *  details further up would reach the whole table. In the header row a title
  *  reaches the headerless columns after it, as a CSV leaves of a merged header.
- *  `body` is the rows of the table below the header. */
+ *  `body` is the rows of the table below the header. By column, the index of
+ *  the row that title is in, the lowest when there are more. */
 function columnsUnderSensitive(
   { rows, merges }: SheetData, headerIndex: number, body: string[][],
-): Set<number> {
+): Map<number, number> {
   const above = rows.slice(0, headerIndex);
   const lastBlank = above.map(isBlankRow).lastIndexOf(true);
   const top = [...above, rows[headerIndex] ?? []];
@@ -286,7 +287,7 @@ function columnsUnderSensitive(
     return merge ? merge.e.c >= lastUsed : !isBareSensitiveLabel(row[firstUsed]);
   };
 
-  const reached = new Set<number>();
+  const reached = new Map<number, number>();
   top.forEach((row, r) => {
     const isHeader = r === headerIndex;
     if (!isHeader && isSheetTitle(row, r)) return;
@@ -295,13 +296,37 @@ function columnsUnderSensitive(
       if (row[c]) {
         const merge = mergeOf(r, c);
         const sensitive = sensitiveKind(row[c]) !== null;
-        if (merge && sensitive) for (let i = c; i <= merge.e.c; i++) reached.add(i);
+        if (merge && sensitive) for (let i = c; i <= merge.e.c; i++) reached.set(i, r);
         open = sensitive && (isHeader || (!merge && (r > lastBlank || isBareSensitiveLabel(row[c]))));
       }
-      if (open) reached.add(c);
+      if (open) reached.set(c, r);
     }
   });
   return reached;
+}
+
+/** The columns with a DATA, MGMT or IP heading of a second table over them, by
+ *  index, and the client's number of the row it is in. `row` and `header` are
+ *  the `secondTableRow` and `secondTableHeader` of a Conversion. That table's
+ *  titles reach as far as the first one's do, and as there not over a column
+ *  that is ours by its own header. A cell that is such a heading always counts
+ *  for its own column. */
+export function secondTableHeadings(
+  sheet: SheetData, row: number, header: number, template: MoveAssetTemplateColumn[],
+): Map<number, number> {
+  const rows = sheet.rows.slice(row - 1);
+  const merges = sheet.merges.map(({ s, e }) => (
+    { s: { c: s.c, r: s.r - (row - 1) }, e: { c: e.c, r: e.r - (row - 1) } }));
+  const headerIndex = header - row;
+  const headings = new Map<number, number>();
+  const body = tableBody(rows, headerIndex, template).rows;
+  for (const [c, r] of columnsUnderSensitive({ ...sheet, rows, merges }, headerIndex, body)) {
+    if (!ourField(rows[headerIndex]?.[c] ?? '', template)) headings.set(c, row + r);
+  }
+  rows.slice(0, headerIndex + 1).forEach((cells, r) => cells.forEach((v, c) => {
+    if (sensitiveKind(v)) headings.set(c, row + r);
+  }));
+  return headings;
 }
 
 /** The client's columns. `listRows` are the rows, by the client's own number

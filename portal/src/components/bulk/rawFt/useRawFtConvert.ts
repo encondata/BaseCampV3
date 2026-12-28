@@ -12,13 +12,12 @@ import * as XLSX from 'xlsx';
 
 import type { FtMatches, FtUpload, MoveAssetTemplateColumn } from '../../../lib/api';
 import {
-  columnFate, convertRows, convertedFilename, convertedWorkbook, readWorkbook, readyForImport, sheetHasData,
-  sourceColumns, type ColumnMapping, type Conversion, type SheetData,
+  columnFate, convertRows, convertedFilename, convertedWorkbook, readWorkbook, readyForImport,
+  secondTableHeadings, sheetHasData, sourceColumns, type ColumnMapping, type Conversion, type SheetData,
 } from '../../../lib/ftConvert';
 import {
   applyMatches, buildMatches, matchingSheets, pickHeaderRow, pickSheet as sheetToRead, type AppliedMatches,
 } from '../../../lib/ftMatches';
-import { sensitiveKind } from '../../../lib/ftSensitive';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -41,12 +40,15 @@ interface LoadedList {
   needsMatch: boolean;
   /** The rows a person says are in the list, and not another table's. */
   listRows: ReadonlySet<number>;
+  /** The columns with a DATA, MGMT or IP heading in those rows, by index, and the row it is in. */
+  joinedHeadings: ReadonlyMap<number, number>;
   /** Its columns are as they read with those rows. */
   applied: AppliedMatches;
 }
 
 const NO_WORKBOOK: Workbook = { sheets: [], ready: null };
 const NOTHING_APPLIED = applyMatches([], [], null);
+const NO_HEADINGS: ReadonlyMap<number, number> = new Map();
 
 /** Match the columns that only show up now that more rows are in the list, as
  *  if they had been there when it was loaded; the others keep what they have.
@@ -127,7 +129,8 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     const matches = applyMatches(sourceColumns(sheet, headerRow - 1, template), template, remembered, ready !== null);
     const { secondTableRow } = convertRows(sheet, headerRow - 1, matches.columns, matches.mapping, template);
     setList({
-      sheet, headerRow, ready, saved: remembered, listNames, listRows: new Set(), applied: matches,
+      sheet, headerRow, ready, saved: remembered, listNames, listRows: new Set(),
+      joinedHeadings: NO_HEADINGS, applied: matches,
       needsMatch: ready !== 'as-is' && (!matches.complete || secondTableRow !== null || listNames.length > 1),
     });
     setHeaderText(String(headerRow));
@@ -188,14 +191,14 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     const header = conversion?.secondTableHeader;
     if (!list || !row || !header) return;
     const listRows = new Set(list.listRows).add(row);
-    const hasSensitiveHeading = (index: number) =>
-      [row, header].some((n) => sensitiveKind(list.sheet.rows[n - 1]?.[index] ?? '') !== null);
+    const joinedHeadings = new Map([
+      ...secondTableHeadings(list.sheet, row, header, template), ...list.joinedHeadings]);
     const wasHeldBack = new Set(columns.filter((c) => columnFate(c, '') === 'stripped').map((c) => c.index));
     const read = applyMatches(sourceColumns(list.sheet, list.headerRow - 1, template, listRows), template, list.saved);
     const marked = read.columns.map((c) => (
-      wasHeldBack.has(c.index) || hasSensitiveHeading(c.index) ? { ...c, wasStripped: true } : c));
+      wasHeldBack.has(c.index) || joinedHeadings.has(c.index) ? { ...c, wasStripped: true } : c));
     const joined = matchJoined(applied, { ...read, columns: marked }, mapping);
-    setList({ ...list, listRows, applied: joined.applied });
+    setList({ ...list, listRows, joinedHeadings, applied: joined.applied });
     setMapping(joined.mapping);
   };
 
@@ -259,6 +262,9 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
     listNames: list?.listNames ?? [],
     /** The columns nobody has chosen for on this move, by index; none when it remembers nothing. */
     newColumns: list?.saved ? applied.fresh : [],
+    /** The columns with a DATA, MGMT or IP heading in the rows that a person added to the list,
+     *  by index, and the client's number of the row it is in. */
+    joinedHeadings: list?.joinedHeadings ?? NO_HEADINGS,
     /** A person has to look at the matches before the file is used. Decided when
      *  a file, sheet or header row is loaded, not again as the person edits. */
     needsMatch: list?.needsMatch ?? false,

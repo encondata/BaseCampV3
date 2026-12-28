@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MoveAssetTemplateColumn } from './api';
 import {
   CONVERTED_SHEET, columnFate, convertRows, convertedFilename, convertedWorkbook, detectHeaderRow,
-  keywordField, normalize, ourField, readWorkbook, readyForImport, sheetHasData, sourceColumns,
-  suggestMapping, targetsFor, type ColumnMapping, type SourceColumn,
+  keywordField, normalize, ourField, readWorkbook, readyForImport, secondTableHeadings,
+  sheetHasData, sourceColumns, suggestMapping, targetsFor, type ColumnMapping, type SourceColumn,
 } from './ftConvert';
 
 const HEADERS = ['Serial Number', 'Asset Name', 'Asset Make', 'Asset Model', 'RFID Tag',
@@ -1133,5 +1133,40 @@ describe('convertedFilename', () => {
     expect(convertedFilename('Acme FT v3.xlsx')).toBe('Acme FT v3-converted.xlsx');
     expect(convertedFilename('list.csv')).toBe('list-converted.xlsx');
     expect(convertedFilename('noext')).toBe('noext-converted.xlsx');
+  });
+});
+
+describe('the DATA, MGMT or IP headings of a second table', () => {
+  const FIRST = [['Hostname', 'S/N', 'DATA 1', 'Notes'], ['web-01', 'SN1', 'gi1', 'n1'], ['web-02', 'SN2', 'gi2', 'No iLO']];
+  /** Column letter → row number, for the table that starts below FIRST. */
+  function headings(table: string[][], merges: string[] = [], as: 'xlsx' | 'csv' = 'xlsx') {
+    const { sheet, conv } = fromFile([...FIRST, ...table], merges, as);
+    const found = secondTableHeadings(sheet, conv.secondTableRow!, conv.secondTableHeader!, TEMPLATE);
+    return Object.fromEntries([...found].sort(([a], [b]) => a - b).map(([c, r]) => [XLSX.utils.encode_col(c), r]));
+  }
+  const asset = ['core-01', 'SN3', 'x', 'y', 'z', 'zz'];
+
+  it.each<[string, string[][], string[], Record<string, number>]>([
+    ['none, whatever the first table has', [['Device Name', 'Serial', 'Rack', 'Zone'], asset], [], {}],
+    ['its header cells', [['Device Name', 'Serial', 'iDRAC IP', 'Zone', 'DATA 2'], asset.slice(0, 5)], [], { C: 4, E: 4 }],
+    ['a header and the blank ones after it', [['Device Name', 'Serial', 'MGMT', '', 'Zone'], asset], [], { C: 4, D: 4 }],
+    ['a merged title', [['', '', 'MGMT', '', ''], ['Device Name', 'Serial', 'Switch', 'Port', 'Zone'], asset], ['C4:D4'], { C: 4, D: 4 }],
+    ['a typed title, up to the next one', [['', '', 'MGMT', '', 'DATA'], ['Device Name', 'Serial', 'Switch', 'Port', 'Port'], asset], [], { C: 4, D: 4, E: 4, F: 4 }],
+    ['the header rather than the title over it', [['', '', 'MGMT', ''], ['Device Name', 'Serial', 'iLO IP', 'Port'], asset.slice(0, 4)], [], { C: 5, D: 4 }],
+    ['no column that is ours by its own header', [['', '', 'MGMT', '', ''], ['Device Name', 'Serial', 'Switch', 'Port', 'Owner'], asset.slice(0, 5)], [], { C: 4, D: 4 }],
+  ])('are found: %s', (_, table, merges, expected) => {
+    expect(headings(table, merges)).toEqual(expected);
+  });
+
+  it('reach no further than that table does', () => {
+    expect(headings([
+      ['', '', 'MGMT', ''], ['Device Name', 'Serial', 'Switch', 'Port'], asset.slice(0, 4),
+      ['Host name', 'Serial', 'Rack', 'Row', 'Zone', 'Hall'], asset,
+    ])).toEqual({ C: 4, D: 4 });
+  });
+
+  it('are the same from a CSV, which has no merged cells', () => {
+    expect(headings([['', '', 'MGMT', ''], ['Device Name', 'Serial', 'Switch', 'Port'], asset.slice(0, 4)], ['C4:D4'], 'csv'))
+      .toEqual({ C: 4, D: 4 });
   });
 });

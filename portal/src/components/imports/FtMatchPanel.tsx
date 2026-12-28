@@ -35,6 +35,15 @@ function checkLine(col: SourceColumn, target: MoveAssetTemplateColumn, remembere
   return null;
 }
 
+/** A matched column that has a DATA, MGMT or IP heading further down, in rows
+ *  that were another table's until a person said they are in the list. */
+function headingLine(col: SourceColumn, target: MoveAssetTemplateColumn, { joinedHeadings }: Convert): string | null {
+  const row = joinedHeadings.get(col.index);
+  return row && !sensitiveKind(target.header)
+    ? `${col.header} has a DATA, MGMT or IP heading in row ${row} and is matched to ${target.header}. Skip it if it shouldn't be saved.`
+    : null;
+}
+
 /** Matched as it was last time, and not changed since. */
 const isRemembered = (col: SourceColumn, { mapping, applied }: Convert): boolean =>
   applied.remembered.includes(col.index) && mapping[col.index] === applied.mapping[col.index];
@@ -66,7 +75,8 @@ export default function FtMatchPanel({ convert, template }: {
   const ordered = inOrder(convert);
   const checks = ordered.flatMap((col) => {
     const target = template.find((t) => t.header === mapping[col.index]);
-    return (target && checkLine(col, target, isRemembered(col, convert))) ?? [];
+    if (!target) return [];
+    return [checkLine(col, target, isRemembered(col, convert)), headingLine(col, target, convert)].flatMap((l) => l ?? []);
   });
   return (
     <div className="bulk-import ftc-pane">

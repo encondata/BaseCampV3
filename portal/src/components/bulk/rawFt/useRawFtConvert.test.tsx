@@ -48,18 +48,23 @@ const MAIN = [
   ['web-02', 'SN2', 'R2', ''],
 ];
 
-function workbookFile(sheets: Record<string, unknown[][]>, name = 'Acme FT.xlsx'): File {
+/** `merges` is for every sheet, as ranges: D4:E4. */
+function workbookFile(sheets: Record<string, unknown[][]>, name = 'Acme FT.xlsx', merges: string[] = []): File {
   const wb = XLSX.utils.book_new();
-  for (const [n, aoa] of Object.entries(sheets)) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), n);
+  for (const [n, aoa] of Object.entries(sheets)) {
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!merges'] = merges.map((m) => XLSX.utils.decode_range(m));
+    XLSX.utils.book_append_sheet(wb, ws, n);
+  }
   const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
   return new File([buf], name);
 }
 
 type Sheets = Record<string, unknown[][]>;
 
-async function loaded(sheets: Sheets = { Sheet1: MAIN }, saved: FtMatches | null = null) {
+async function loaded(sheets: Sheets = { Sheet1: MAIN }, saved: FtMatches | null = null, merges: string[] = []) {
   const hook = renderHook(() => useRawFtConvert(TEMPLATE, saved));
-  await act(async () => { await hook.result.current.onFile(workbookFile(sheets)); });
+  await act(async () => { await hook.result.current.onFile(workbookFile(sheets, undefined, merges)); });
   await waitFor(() => expect(hook.result.current.sheet).not.toBeNull());
   return hook;
 }
@@ -712,7 +717,7 @@ describe('a second table', () => {
         ['core-01', 'SN3', 'R3', '10.0.0.1'],
       ], ['iDRAC IP', '10.0.0.1']],
       ['ports under a MGMT title in the row above its header', [
-        ['DATA', '', '', 'MGMT'],
+        ['', '', '', 'MGMT'],
         ['Device Name', 'Serial', 'Rack', 'Port'],
         ['core-01', 'SN3', 'R3', 'gi1/0/1'],
       ], ['MGMT', 'gi1/0/1']],
@@ -721,6 +726,22 @@ describe('a second table', () => {
       expect(result.current.columns.map((c) => c.header)).toEqual(['Hostname', 'S/N', 'Notes']);
       act(() => result.current.addSecondTable());
       await expectOut(result.current, 'Column D', ...values);
+    });
+
+    it.each<[string, string[][], string[]]>([
+      ['a merged MGMT title', [['', '', '', 'MGMT', ''], ['Device Name', 'Serial', 'Rack', 'Switch', 'Port']], ['D4:E4']],
+      ['a MGMT title typed over the first of them', [['', '', '', 'MGMT', ''], ['Device Name', 'Serial', 'Rack', 'Switch', 'Port']], []],
+      ['a merged MGMT header with blank cells after it', [['Device Name', 'Serial', 'Rack', 'MGMT', '']], ['D4:E4']],
+    ])('keeps out both columns under %s', async (_, headings, merges) => {
+      const { result } = await loaded(
+        withTable(...headings, ['core-01', 'SN3', 'R3', 'sw-1', 'gi1/0/1'], ['core-02', 'SN4', 'R4', 'sw-2', 'gi1/0/2']), null, merges);
+      act(() => result.current.addSecondTable());
+      expect(result.current.stripped).toEqual(['Column D', 'Column E']);
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows[0]).toEqual(['Serial Number', 'Asset Name', 'Notes']);
+      expect(rows.flat()).toEqual(expect.arrayContaining(['n2', 'core-02', 'R4']));
+      expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1|MGMT/);
+      expect(ft.matches!.columns).toMatchObject({ 'column d': { stripped: true }, 'column e': { stripped: true } });
     });
 
     /** The heading stands over a column that has a name and values of its own in the first table. */

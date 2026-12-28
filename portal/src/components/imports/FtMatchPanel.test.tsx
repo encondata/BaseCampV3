@@ -323,6 +323,10 @@ describe('the sheet and header row', () => {
 });
 
 describe('a second table', () => {
+  /** The line about a matched column with a heading like that in the rows that joined. */
+  const headed = (theirs: string, row: number, target: string) =>
+    `${theirs} has a DATA, MGMT or IP heading in row ${row} and is matched to ${target}. Skip it if it shouldn't be saved.`;
+
   it('is named with what is in its first row, and read on from there when a person says so', async () => {
     await open([...without(LIST, 'iDRAC IP', 'Console', 'DATA 1'), [],
       ['Device Name', 'Serial', 'Rack', 'Notes'], ['core-01', 'SN3', 'R3', 'keep-3']]);
@@ -347,7 +351,46 @@ describe('a second table', () => {
       'Row 6: Device Name · Switch · Port',
     ]);
     click('Rows 5 and 6 are part of this list');
+    // DATA is typed over the first two columns, MGMT over the third
+    expect(lines()).toEqual([['Hostname', 'Asset Name'], ['S/N', 'Serial Number'], ['Future Rack', 'Destination Rack']].map(
+      ([theirs, target]) => headed(theirs, 5, target)));
+  });
+
+  it('names a matched column with a DATA, MGMT or IP heading of its own in there, unless it goes to Data or Mgmt', async () => {
+    await open([['Hostname', 'S/N', 'Rack', 'Notes'], ['web-01', 'SN1', 'R1', 'n1'], ['web-02', 'SN2', 'R2', 'n2'],
+      ['Device Name', 'Serial', 'DATA 1', 'iDRAC IP'], ['core-01', 'SN3', 'gi1/0/1', '10.0.0.1']]);
+    expect(comboOf('Rack').value).toBe('Source Rack');
+    click('Row 4 is part of this list');
+    expect(comboOf('Rack').value).toBe('Source Rack');
+    expect(chipsOf('Rack')).toEqual(['Suggested']);
+    expect(lines()).toEqual([headed('Rack', 4, 'Source Rack')]);
+    expect((await written()).flat()).toContain('gi1/0/1');
+
+    pick('Rack', 'Skip');
     expect(lines()).toEqual([]);
+    expect(chipsOf('Rack')).toEqual(['Not saved']);
+    expect((await written()).flat()).not.toContain('gi1/0/1');
+    pick('Rack', 'Data 1');
+    expect(lines()).toEqual([]);
+    pick('Rack', 'Skip');
+    pick('Notes', 'Owner');                  // a match made after the click
+    expect(lines()).toEqual([headed('Notes', 4, 'Owner')]);
+  });
+
+  it('names it with the row of its heading, for a match from last time too, and no longer in another file', async () => {
+    const saved = await remember(without(LIST, 'DATA 1', 'iDRAC IP', 'Console'), { Notes: 'Owner' });
+    const v2 = [...without(LIST, 'DATA 1', 'iDRAC IP', 'Console'), [], ['', '', '', 'MGMT'], ['Device Name', 'Serial', 'Rack', 'Port'],
+      ['core-01', 'SN3', 'R3', 'gi1/0/1'], ['Host name', 'Serial', 'Rack', 'DATA 2'], ['core-02', 'SN4', 'R4', 'gi1/0/2']];
+    await open(v2, saved);
+    click('Rows 5 and 6 are part of this list');
+    expect(chipsOf('Notes')).toEqual(['Remembered']);
+    expect(lines()[0]).toBe(headed('Notes', 5, 'Owner'));
+    click('Row 8 is part of this list');
+    expect(lines()).toEqual([headed('Notes', 5, 'Owner')]);
+    fireEvent.change(screen.getByLabelText('Header row'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('Header row'), { target: { value: '1' } });
+    expect(comboOf('Notes').value).toBe('Owner');
+    expect(lines().filter((l) => l!.startsWith('Notes'))).toEqual([]);
   });
 
   it('says how to read a heading of two rows, and shows six cells at most', async () => {
