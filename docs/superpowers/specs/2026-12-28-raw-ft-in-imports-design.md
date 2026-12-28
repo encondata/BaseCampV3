@@ -198,9 +198,9 @@ one of these:
 - two such cells, right below a blank row or a row of DATA, MGMT or IP titles;
 - `Serial` or `RU`, and a DATA, MGMT or IP title (`Serial #`, `Asset`, `DATA 1`);
 - an IP name with an address below it, when it says only IP (`IDRAC IP`) or a label
-  is in the row too (`Host`, `Host IP`). In a column that is IP by name in the first
-  table, only the former counts: the rest are notes (`No iLO`). Text that has an
-  address in it is a value.
+  is in the row too (`Host`, `Host IP`). In a column that is DATA, MGMT or IP by name
+  in the first table, only the former counts: the rest are notes (`No iLO`). Text that
+  has an address in it is a value.
 
 A row of DATA, MGMT or IP titles right above the header row goes with the second
 table. The table's own header repeated is read as a blank row, and so is the row of

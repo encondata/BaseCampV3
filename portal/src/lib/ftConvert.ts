@@ -196,10 +196,10 @@ function tableBody(
     // a console can be Serial and a country RU, but not beside a title such as DATA 1
     if (names.some((n) => n === 'serial' || n === 'ru') && row.some(isBareTitle)) return true;
     // an IP name with an address below it: IDRAC IP by itself, Host IP beside a label.
-    // In an IP column of this table the second is a note, such as No iLO
+    // In a DATA, MGMT or IP column of this table the second is a note, such as No iLO
     const labelled = row.some(isLabel);
     const isIpHeading = (v: string, c: number) => headingKind(v) === 'ip'
-      && (isBareTitle(v) || (labelled && sensitiveKind(header[c] ?? '') !== 'ip'));
+      && (isBareTitle(v) || (labelled && !sensitiveKind(header[c] ?? '')));
     if (row.some((v, c) => isIpHeading(v, c) && hasAddressBelow(r, c))) return true;
     // what can be a value too labels a column only where a table can start
     return (isBlankRow(rows[r - 1]) || isGroupRow(rows[r - 1])) && row.filter(isTitle).length >= 2;

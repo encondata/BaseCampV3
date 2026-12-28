@@ -910,6 +910,15 @@ describe('a second table below the first', () => {
       }
     });
 
+  it.each(['No IP', 'No iLO'])('nor by one in a MGMT column of addresses: %s', (note) => {
+    const { conv } = fromFile([['Hostname', 'S/N', 'Type', 'MGMT'], ['web-01', 'SN1', 'Server', '10.0.0.1'],
+      ['web-02', 'SN2', 'Server', note], ['web-03', 'SN3', 'Server', '10.0.0.3']], [], 'xlsx');
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.stripped).toEqual(['MGMT']);
+    expect(written(conv)[0].rows).toEqual([['Serial Number', 'Asset Name', 'Type'],
+      ['SN1', 'web-01', 'Server'], ['SN2', 'web-02', 'Server'], ['SN3', 'web-03', 'Server']]);
+  });
+
   it('still ends an iLO column at a heading that says only IP', () => {
     const conv = convert([['S/N', 'Hostname', 'iLO'], ['SN1', 'web-01', '10.0.0.1'],
       ['Host', 'Zone', 'IDRAC IP'], ['web-01', 'z', '10.0.0.1']]);
