@@ -187,13 +187,18 @@ const sheetFits = (sheet: SheetData, template: MoveAssetTemplateColumn[], saved:
   headerFits(sheet, pickHeaderRow(sheet, template, saved), template, saved);
 
 /** Whether a sheet has a column that says which asset each row is: the serial
- *  number or, when the last version had none, the asset name. */
+ *  number or, when the last version had none, the asset name. The remembered
+ *  header row is tried too: where a person had to set it, the one we detect can
+ *  be a title row. */
 function listsAssets(sheet: SheetData, template: MoveAssetTemplateColumn[], saved: FtMatches): boolean {
   const field = saved.last_targets?.includes('serial_number') ? 'serial_number' : 'asset_name';
-  const columns = sourceColumns(sheet, pickHeaderRow(sheet, template, saved), template);
-  const suggested = Object.values(suggestMapping(columns, template));      // one spelled like ours too
-  return columns.some((c) => saved.columns[keyOf(c)]?.target === field)
-    || template.some((t) => t.field === field && suggested.includes(t.header));
+  const headerRows = new Set([pickHeaderRow(sheet, template, saved), (saved.header_row ?? 1) - 1]);
+  return [...headerRows].some((headerIndex) => {
+    const columns = sourceColumns(sheet, headerIndex, template);
+    const suggested = Object.values(suggestMapping(columns, template));    // one spelled like ours too
+    return columns.some((c) => saved.columns[keyOf(c)]?.target === field)
+      || template.some((t) => t.field === field && suggested.includes(t.header));
+  });
 }
 
 /** The sheets that could be the move's F-T, by name in the file's order: those

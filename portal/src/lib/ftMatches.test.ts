@@ -727,6 +727,18 @@ describe('pickHeaderRow, pickSheet and matchingSheets', () => {
         ], TEMPLATE, before)).toEqual(['Old', 'New']);
       });
 
+      it('names both when a person set the header row, under title rows that look like one', () => {
+        const headers = ['Serial', 'Current Rack', 'Future Rack'];
+        const theirs = sourceColumns(sheetOf(listOf(headers)), 2, TEMPLATE);
+        const before = buildMatches(theirs, picked(theirs, {
+          Serial: 'Serial Number', 'Current Rack': 'Source Rack', 'Future Rack': 'Destination Rack',
+        }), TEMPLATE, 'Old', 3, false);
+        const renamed = sheetOf(listOf(['Serial', 'Old Location', 'New Location']), 'New');
+        expect(pickHeaderRow(renamed, TEMPLATE, before)).toBe(0);
+        expect(matchingSheets([renamed, sheetOf(listOf(headers), 'Old'), cover, summary], TEMPLATE, before))
+          .toEqual(['New', 'Old']);
+      });
+
       it('knows the serial column by what it was matched to, too', () => {
         const before = saveTab(null, ['Unit', 'Current Rack', 'Future Rack'],
           { Unit: 'Serial Number', 'Current Rack': 'Source Rack', 'Future Rack': 'Destination Rack' });

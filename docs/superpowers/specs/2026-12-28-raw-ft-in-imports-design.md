@@ -281,8 +281,8 @@ extras and drops the sensitive columns.
   new one, the match step opens and says so, even when nothing else is new: only a
   person can say which one to import. A sheet could be the list when it fits, or
   when it has a column for Serial Number (for Asset Name, when the last version had
-  no serial numbers), since the new tab may have renamed columns **(call, added
-  during the build)**.
+  no serial numbers) in the header row detected or remembered, since the new tab may
+  have renamed columns **(call, added during the build)**.
 - The match step is passed automatically, and the file goes to the check, when all
   of these hold: every column is remembered or spelled like ours, no two claim
   the same target, and every target in `last_targets` is still filled.
