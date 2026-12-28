@@ -674,6 +674,37 @@ describe('columns under a DATA, MGMT or IP title', () => {
     ], ['B1:D1'], 'xlsx').flagged).toEqual([]);
   });
 
+  it.each([['merged', ['A1:B1']], ['not merged', []]])(
+    'does not take a lone group title over the leftmost columns for the sheet title (%s)', (_, merges) => {
+      const { conv, flagged } = fromFile([
+        ['MGMT', '', '', ''],
+        ['Switch', 'Port', 'Serial Number', 'Asset Name'],
+        ['sw1', 'gi0/3', 'SN1', 'web-01'],
+      ], merges, 'xlsx');
+      expect(flagged).toEqual(['Switch', 'Port']);
+      expect(conv.stripped).toEqual(['Switch', 'Port']);
+      expect(conv.rows).toEqual([['SN1', 'web-01']]);
+      expect(JSON.stringify([conv, written(conv)])).not.toMatch(PORTS);
+    });
+
+  it('takes any title merged over the whole table for the sheet title', () => {
+    const table = [['Hostname', 'S/N', 'Notes'], ['web-01', 'SN1', 'n']];
+    expect(fromFile([['DATA', '', ''], ...table], ['A1:C1'], 'xlsx').flagged).toEqual([]);
+    expect(fromFile([['DATA', '', ''], ...table], ['A1:F1'], 'xlsx').flagged).toEqual([]);
+    // merged over a part of it, it is a group's, whatever it says
+    expect(fromFile([['IP Migration 2026', '', ''], ...table], ['A1:B1'], 'xlsx').flagged).toEqual(['Hostname', 'S/N']);
+  });
+
+  it('measures the table without the second one below it', () => {
+    expect(fromFile([
+      ['', 'IP Migration 2026', '', ''],
+      ['', 'Hostname', 'S/N', 'Notes'],
+      ['', 'web-01', 'SN1', 'n'],
+      ['Host', 'S/N', 'DATA 1', ''],
+      ['web-01', 'SN1', 'sw1', ''],
+    ], [], 'xlsx').flagged).toEqual([]);
+  });
+
   it.each([['merged', ['A1:C1']], ['not merged', []]])('keeps a column of ours under one matched (%s)', (_, merges) => {
     const { conv, mapping } = fromFile([
       ['MGMT', '', '', 'Current', ''],
@@ -684,7 +715,17 @@ describe('columns under a DATA, MGMT or IP title', () => {
     expect(conv.stripped).toEqual(['Switch', 'Port']);
   });
 
-  it('counts a typed title only in the rows that touch the header', () => {
+  it.each(['xlsx', 'csv'] as const)('counts a typed DATA or MGMT title above a blank row too (%s)', (as) => {
+    const [groups, ...table] = GROUPS;
+    const { conv } = fromFile([groups, ['', '', '', '', '', ''], ...table], [], as);
+    expect(conv.stripped).toEqual(['Switch', 'Port', 'Switch (2)', 'Port (2)']);
+    expect(JSON.stringify([conv, written(conv)])).not.toMatch(PORTS);
+    // and with the group alone in its row, over the leftmost columns
+    const alone = fromFile([['MGMT', ''], ['', ''], ['Switch', 'Port'], ['sw1', 'gi0/3']], [], as);
+    expect(alone.conv.stripped).toEqual(['Switch', 'Port']);
+  });
+
+  it('counts a typed title with other words only in the rows that touch the header', () => {
     const info = [['Client', 'Acme', '', ''], ['Project', 'Data Migration 2026', '', '']];
     const table = [['Hostname', 'S/N', 'Future Rack', 'Notes'], ['web-01', 'SN1', 'R1', 'n']];
     const apart = fromFile([...info, ['', '', '', ''], ...table], [], 'xlsx');

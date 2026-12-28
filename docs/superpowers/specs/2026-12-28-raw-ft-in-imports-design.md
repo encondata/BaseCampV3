@@ -132,10 +132,15 @@ a person matches it. Browser only. Placeholders such as `N/A`, `TBD`, `DHCP` and
 **Columns under a sensitive title (call, added during the build).** A column whose
 own header says nothing (`Switch`, `Port`, or blank) is treated the same way when a
 DATA, MGMT or IP title covers it: one merged over it in the header row or above,
-one typed over the first column of its group, in a row above with no blank row
-between, or the header to the left of a blank one, which is what a CSV leaves of a
-merged header. A column of ours keeps its match. A row above the header whose only cell is in the first used
-column is the sheet's title and says nothing about its columns.
+one typed in a row above over the first column of its group, or the header to the
+left of a blank one, which is what a CSV leaves of a merged header. A column of
+ours keeps its match.
+
+Not every such text above the header is a group's title. A typed one that says
+more than `MGMT` or `Data Ports` does (`Data Migration 2026`) counts only when no
+blank row stands between it and the header. And a cell alone in its row, over the
+first column, is the sheet's title when it is merged over the whole table, or typed
+and says more in the same way.
 
 What happens to them:
 

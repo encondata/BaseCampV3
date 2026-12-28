@@ -11,7 +11,7 @@
 import * as XLSX from 'xlsx';
 
 import type { MoveAssetTemplateColumn } from './api';
-import { hasIp, isPlaceholder, mostlyIps, sensitiveKind } from './ftSensitive';
+import { hasIp, isBareSensitiveLabel, isPlaceholder, mostlyIps, sensitiveKind } from './ftSensitive';
 
 export interface SheetData {
   name: string;
@@ -198,30 +198,45 @@ const isBlankRow = (row: string[]) => row.every((v) => v === '');
 
 /** The columns that a sensitive title reaches, in the header row or a group row
  *  above it: all that its merged cell covers, or, typed over the first of its
- *  columns only, each one up to the next title. Typed titles count only in the
- *  rows that touch the header, or a line of project details further up would
- *  reach the whole table. In the header row a title reaches the headerless
- *  columns after it, as a CSV leaves of a merged header. */
-function columnsUnderSensitive({ rows, merges }: SheetData, headerIndex: number, width: number): Set<number> {
-  const firstUsed = rows.reduce((least, r) => {
-    const at = r.findIndex((v) => v !== '');
-    return at === -1 ? least : Math.min(least, at);
-  }, Infinity);
-  const mergeAt = new Map(merges.map((m) => [XLSX.utils.encode_cell(m.s), m]));
-  const reached = new Set<number>();
+ *  columns only, each one up to the next title. Typed text with other words in
+ *  it counts only in the rows that touch the header, or a line of project
+ *  details further up would reach the whole table. In the header row a title
+ *  reaches the headerless columns after it, as a CSV leaves of a merged header.
+ *  `body` is the rows of the table below the header. */
+function columnsUnderSensitive(
+  { rows, merges }: SheetData, headerIndex: number, body: string[][],
+): Set<number> {
   const above = rows.slice(0, headerIndex);
   const lastBlank = above.map(isBlankRow).lastIndexOf(true);
-  [...above, rows[headerIndex] ?? []].forEach((row, r) => {
+  const top = [...above, rows[headerIndex] ?? []];
+  let firstUsed = Infinity;
+  let lastUsed = -1;
+  for (const row of [...top, ...body]) {
+    row.forEach((v, c) => {
+      if (v !== '') { firstUsed = Math.min(firstUsed, c); lastUsed = Math.max(lastUsed, c); }
+    });
+  }
+  const mergeAt = new Map(merges.map((m) => [XLSX.utils.encode_cell(m.s), m]));
+  const mergeOf = (r: number, c: number) => mergeAt.get(XLSX.utils.encode_cell({ r, c }));
+  /** The sheet's own title, not a group's: alone in its row, over the first
+   *  column, and merged over the whole table or saying more than a group's would. */
+  const isSheetTitle = (row: string[], r: number) => {
+    if (!row[firstUsed] || row.filter((v) => v !== '').length > 1) return false;
+    const merge = mergeOf(r, firstUsed);
+    return merge ? merge.e.c >= lastUsed : !isBareSensitiveLabel(row[firstUsed]);
+  };
+
+  const reached = new Set<number>();
+  top.forEach((row, r) => {
     const isHeader = r === headerIndex;
-    // the sheet's own title ("IP Migration 2026") is not a group's
-    if (!isHeader && row[firstUsed] && row.filter((v) => v !== '').length === 1) return;
+    if (!isHeader && isSheetTitle(row, r)) return;
     let open = false;                                         // a sensitive title reaches this far
-    for (let c = 0; c < width; c++) {
+    for (let c = 0; c <= lastUsed; c++) {
       if (row[c]) {
-        const merge = mergeAt.get(XLSX.utils.encode_cell({ r, c }));
+        const merge = mergeOf(r, c);
         const sensitive = sensitiveKind(row[c]) !== null;
         if (merge && sensitive) for (let i = c; i <= merge.e.c; i++) reached.add(i);
-        open = sensitive && (isHeader || (!merge && r > lastBlank));
+        open = sensitive && (isHeader || (!merge && (r > lastBlank || isBareSensitiveLabel(row[c]))));
       }
       if (open) reached.add(c);
     }
@@ -237,7 +252,7 @@ export function sourceColumns(
   const body = tableBody(rows, headerIndex, template).rows;
   let width = header.length;
   for (const r of body) if (r.length > width) width = r.length;
-  const reached = columnsUnderSensitive(sheet, headerIndex, width);
+  const reached = columnsUnderSensitive(sheet, headerIndex, body);
   const taken = new Set<string>();
   const out: SourceColumn[] = [];
   for (let c = 0; c < width; c++) {

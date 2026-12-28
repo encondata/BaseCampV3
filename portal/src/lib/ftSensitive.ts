@@ -40,6 +40,16 @@ export function sensitiveKind(header: string): 'ip' | 'data' | 'mgmt' | null {
   return null;
 }
 
+const BARE_WORD =
+  /^(\d+|ports?|network|cables?|cabling|connections?|switch(es)?|address(es)?|interfaces?|nics?|info|details)$/;
+
+/** Sensitive text that names only the kind of column ("MGMT", "Data Ports"),
+ *  as a group's title does, and nothing else ("IP Migration 2026"). */
+export function isBareSensitiveLabel(text: string): boolean {
+  return sensitiveKind(text) !== null && [words(text), words(splitCamel(text))].some((form) =>
+    form.every((w) => BARE_WORD.test(w) || sensitiveKind(w) !== null));
+}
+
 const OCTET = '(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
 /** An IPv4 address anywhere in the text (a URL, a /24), but not as part of a
  *  longer number: rack 7.00.60.00 and version 1.2.3.4.5 are not addresses. */

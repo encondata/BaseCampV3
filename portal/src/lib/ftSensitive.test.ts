@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest';
 
 import cases from './fixtures/sensitiveHeaders.json';
-import { mostlyIps, sensitiveKind } from './ftSensitive';
+import { isBareSensitiveLabel, mostlyIps, sensitiveKind } from './ftSensitive';
 
 describe('sensitiveKind', () => {
   // shared with the server's own check, so the two rules cannot drift
   it.each(cases)('$header -> $kind', ({ header, kind }) => {
     expect(sensitiveKind(header)).toBe(kind);
+  });
+});
+
+describe('isBareSensitiveLabel', () => {
+  it.each(['MGMT', 'DATA 1', 'Data Ports', 'MGMT / DATA', 'Network Data Cabling', 'iDRAC IP Addresses',
+    'Management Switch Info', 'DataSwitch', 'mgmt_nic'])('%s names only the kind of column', (text) => {
+    expect(isBareSensitiveLabel(text)).toBe(true);
+  });
+  it.each(['IP Migration 2026', 'Acme DATA', 'Data Move Details', 'Network', 'Switch 2', ''])('%s does not', (text) => {
+    expect(isBareSensitiveLabel(text)).toBe(false);
   });
 });
 
