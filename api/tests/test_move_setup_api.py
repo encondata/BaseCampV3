@@ -36,7 +36,8 @@ FT = {
     "names": {"Serial Number": "S/N", "Asset Name": "Hostname"},
     "matches": {"columns": {"s/n": {"header": "S/N", "target": "serial_number"},
                             "hostname": {"header": "Hostname", "target": "asset_name"},
-                            "notes": {"header": "Notes", "target": None}},
+                            "notes": {"header": "Notes", "target": None},
+                            "console": {"header": "Console", "target": None, "stripped": True}},
                 "last_targets": ["serial_number", "asset_name"], "sheet": "Sheet1",
                 "header_row": 3},
 }
@@ -324,7 +325,8 @@ async def test_the_draft_keeps_the_matches_through_its_edits(client, db, admin_h
     await upload_assets(client, admin_hdrs, draft["id"], ft=json.dumps(renamed))
     columns = (await draft_matches(client, admin_hdrs, draft["id"]))["columns"]
     assert {k: c["target"] for k, c in columns.items()} == {
-        "device": "asset_name", "notes": None}
+        "device": "asset_name", "notes": None, "console": None}
+    assert columns["console"] == FT["matches"]["columns"]["console"]
 
 
 async def test_a_draft_from_before_matches_can_save_them(client, db, admin_hdrs):

@@ -421,6 +421,10 @@ describe('columnFate and targetsFor', () => {
     expect(targetsFor(port, TEMPLATE)).toEqual(TEMPLATE);
     expect(suggestMapping([col(0, 'Rack Port', { underSensitive: true })], TEMPLATE)).toEqual({});
   });
+  it('treats a column that was not saved last time the same way', () => {
+    expect(columnFate(col(0, 'Console', { wasStripped: true }), undefined)).toBe('stripped');
+    expect(columnFate(col(0, 'Console', { wasStripped: true }), 'Owner')).toBe('matched');
+  });
   it('keeps any other skipped column', () => {
     expect(columnFate(col(0, 'Notes'), undefined)).toBe('kept');
     expect(columnFate(col(0, 'Notes'), '')).toBe('kept');

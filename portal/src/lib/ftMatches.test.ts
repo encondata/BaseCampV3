@@ -1,8 +1,10 @@
+import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 
 import type { FtMatches, MoveAssetTemplateColumn } from './api';
 import {
-  convertRows, sourceColumns, suggestMapping, type ColumnMapping, type SheetData, type SourceColumn,
+  convertRows, convertedWorkbook, sourceColumns, suggestMapping,
+  type ColumnMapping, type SheetData, type SourceColumn,
 } from './ftConvert';
 import { applyMatches, buildMatches, pickHeaderRow, pickSheet } from './ftMatches';
 
@@ -374,8 +376,8 @@ describe('buildMatches', () => {
         owner: { header: 'Owner', target: null },
         notes: { header: 'Notes', target: null },
         'data 1': { header: 'Data 1', target: 'data_1' },
-        'mgmt 1': { header: 'Mgmt 1', target: null },
-        'ilo ip': { header: 'iLO IP', target: null },
+        'mgmt 1': { header: 'Mgmt 1', target: null, stripped: true },
+        'ilo ip': { header: 'iLO IP', target: null, stripped: true },
       },
       last_targets: ['serial_number', 'source_pod', 'destination_rack', 'data_1'],
       sheet: 'Sheet 2',
@@ -395,7 +397,7 @@ describe('buildMatches', () => {
     const mapping = picked(columns, { 'Serial Number': 'Serial Number', 'Mgmt 1': 'Mgmt 1' });
     expect(buildMatches(columns, mapping, TEMPLATE, 'Move Assets', 1, true)).toEqual({
       columns: {
-        'data 1': { header: 'Data 1', target: null },
+        'data 1': { header: 'Data 1', target: null, stripped: true },
         'mgmt 1': { header: 'Mgmt 1', target: 'mgmt_1' },
       },
       last_targets: null, sheet: null, header_row: null,
@@ -418,9 +420,11 @@ describe('buildMatches', () => {
       'DATA 1': null, 'DATA 2': 'data_1', 'MGMT IP': null, 'S/N': 'serial_number', Room: null,
     });
 
-    const { names } = convertRows(sheet, 0, columns, mapping, TEMPLATE);
+    const { names, stripped } = convertRows(sheet, 0, columns, mapping, TEMPLATE);
     const inFile = TEMPLATE.filter((t) => names[t.header]).map((t) => [t.field, names[t.header]]);
     expect(built.last_targets).toEqual(inFile.map(([field]) => field));
+    expect(Object.values(built.columns).filter((c) => c.stripped).map((c) => c.header)).toEqual(stripped);
+    expect(stripped).toEqual(['DATA 1', 'MGMT IP']);
     expect(inFile).toEqual([
       ['serial_number', 'S/N'], ['source_pod', 'Pod'], ['destination_rack', 'Rack'], ['data_1', 'DATA 2'],
     ]);
@@ -476,6 +480,92 @@ describe('from one version to the next', () => {
     const ours = columnsOf('Serial Number', 'Destination Rack', 'Data 2');
     const saved2 = merge(saved1, buildMatches(ours, {}, TEMPLATE, 'Move Assets', 1, true));
     expect(applyMatches(raw, TEMPLATE, saved2).complete).toBe(true);
+  });
+});
+
+describe('a column that was not saved last time', () => {
+  /** A version as it goes up: matched as remembered, or the way a person picks. */
+  const upload = (saved: FtMatches | null, sheet: SheetData, headerRow: number, picks?: Record<string, string>) => {
+    const applied = applyMatches(sourceColumns(sheet, headerRow - 1, TEMPLATE), TEMPLATE, saved);
+    const mapping = picks ? picked(applied.columns, picks) : applied.mapping;
+    const conversion = convertRows(sheet, headerRow - 1, applied.columns, mapping, TEMPLATE);
+    const [written] = Object.values(convertedWorkbook(conversion).Sheets);
+    return {
+      applied,
+      conversion,
+      text: XLSX.utils.sheet_to_csv(written),
+      saved: merge(saved, buildMatches(applied.columns, mapping, TEMPLATE, 'F-T', headerRow, false)),
+    };
+  };
+  const SERIAL = { 'Serial Number': 'Serial Number' };
+  const consoles = (...values: string[]) =>
+    sheetOf([['Serial Number', 'Console'], ...values.map((v, i) => [`SN${i}`, v])]);
+
+  it('stays out of the file when it no longer looks like addresses', () => {
+    const v1 = upload(null, consoles('10.1.2.3', '10.1.2.4', '10.1.2.5'), 1, SERIAL);
+    expect(v1.saved.columns).toEqual({ console: { header: 'Console', target: null, stripped: true } });
+
+    const sheet = consoles('10.1.2.3', '10.1.2.4', 'pending', 'pending');
+    expect(sourceColumns(sheet, 0, TEMPLATE)[1].ipValues).toBe(false);
+    let { saved } = v1;
+    for (const version of [2, 3, 4]) {
+      const next = upload(saved, sheet, 1);
+      expect(next.applied, `version ${version}`).toMatchObject({ remembered: [1], check: [], complete: true });
+      expect(next.applied.columns.map((c) => c.wasStripped)).toEqual([undefined, true]);
+      expect(next.conversion).toMatchObject({ header: ['Serial Number'], stripped: ['Console'], kept: [] });
+      expect(next.text).toContain('SN3');
+      expect(next.text).not.toMatch(/10\.1\.2|pending|Console/);
+      saved = next.saved;
+      expect(saved.columns).toEqual(v1.saved.columns);
+    }
+  });
+
+  it('stays out of the file when the title over it changes', () => {
+    const ports = (title: string) => sheetOf([
+      ['', '', title, ''], ['Serial Number', 'Notes', 'Switch', 'Port'], ['SN1', 'rail kit', 'sw-core', 'eth1/1'],
+    ]);
+    const v1 = upload(null, ports('DATA'), 2, SERIAL);
+    expect(v1.conversion.stripped).toEqual(['Switch', 'Port']);
+
+    const v2 = upload(v1.saved, ports('Network'), 2);
+    expect(v2.applied.columns.some((c) => c.underSensitive)).toBe(false);
+    expect(v2.applied.complete).toBe(true);
+    expect(v2.conversion).toMatchObject({ kept: ['Notes'], stripped: ['Switch', 'Port'] });
+    expect(v2.text).toContain('rail kit');
+    expect(v2.text).not.toMatch(/sw-core|eth1|Switch|Port/);
+  });
+
+  it('is saved once a person matches it, and judged afresh after that', () => {
+    const v1 = upload(null, consoles('10.1.2.3'), 1, SERIAL);
+    const v2 = upload(v1.saved, consoles('rack-a', 'rack-b'), 1);
+    expect(v2.text).not.toContain('rack-a');
+
+    const v3 = upload(v2.saved, consoles('rack-a', 'rack-b'), 1, { ...SERIAL, Console: 'Source Rack' });
+    expect(v3.text).toContain('rack-a');
+    expect(v3.saved.columns).toEqual({ console: { header: 'Console', target: 'source_rack' } });
+
+    const v4 = upload(v3.saved, consoles('rack-a', 'rack-b'), 1, SERIAL);
+    expect(v4.conversion).toMatchObject({ kept: ['Console'], stripped: [] });
+    expect(v4.saved.columns).toEqual({ console: { header: 'Console', target: null } });
+  });
+
+  it('keeps out one of ours that a person skips in a file in our own template', () => {
+    const headers = ['Serial Number', 'Owner', 'Data 1'];
+    const raw = upload(null, sheetOf([headers, ['SN1', '10.1.2.3', 'sw1:1']]), 1, SERIAL);
+    expect(raw.saved.columns.owner).toEqual({ header: 'Owner', target: null, stripped: true });
+    const sheet = sheetOf([headers, ['SN1', 'Platform', 'sw1:1']]);
+    const { columns, mapping } = applyMatches(sourceColumns(sheet, 0, TEMPLATE), TEMPLATE, raw.saved, true);
+    expect(picksOf(columns, mapping)).toEqual({ ...SERIAL, Owner: 'Owner' });
+    expect(convertRows(sheet, 0, columns, mapping, TEMPLATE).stripped).toEqual(['Data 1']);
+    expect(convertRows(sheet, 0, columns, picked(columns, SERIAL), TEMPLATE).stripped).toEqual(['Owner', 'Data 1']);
+  });
+
+  it('leaves the columns it was given as they were', () => {
+    const v1 = upload(null, consoles('10.1.2.3'), 1, SERIAL);
+    const columns = sourceColumns(consoles('a', 'b'), 0, TEMPLATE);
+    const applied = applyMatches(columns, TEMPLATE, v1.saved);
+    expect(columns.some((c) => 'wasStripped' in c)).toBe(false);
+    expect(applied.columns).toEqual([columns[0], { ...columns[1], wasStripped: true }]);
   });
 });
 

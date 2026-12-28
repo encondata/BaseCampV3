@@ -123,6 +123,16 @@ def test_a_raw_version_replaces_what_is_known_of_the_last_one():
         ["serial_number", "owner"], "Rev B", 5)
 
 
+def test_a_column_that_was_not_saved_is_kept_as_sent():
+    console = {"header": "Console", "target": None, "stripped": True}
+    first = merged(None, {**version({}), "columns": {"console": console}})
+    assert first["columns"] == {"console": console}
+    # absent from the next version, then matched by a person
+    assert merged(first, version({"Notes": None}))["columns"]["console"] == console
+    matched = merged(first, version({"Console": "owner"}, ["owner"]))
+    assert matched["columns"] == {"console": {"header": "Console", "target": "owner"}}
+
+
 def test_the_saved_matches_are_not_edited_in_place():
     before = copy.deepcopy(SAVED)
     merged(SAVED, version({"New Rack": "destination_rack", "Notes": "owner"}))
@@ -152,6 +162,15 @@ def test_no_field_and_no_matches_are_fine():
     assert read_field(json.dumps(field(matches=None))).matches is None
 
 
+def test_stripped_is_read_and_kept_only_when_true():
+    sent = read_field(json.dumps(with_matches(columns={
+        "console": {"header": "Console", "target": None, "stripped": True},
+        "notes": {"header": "Notes", "target": None, "stripped": False}})))
+    assert sent.matches.model_dump()["columns"] == {
+        "console": {"header": "Console", "target": None, "stripped": True},
+        "notes": {"header": "Notes", "target": None}}
+
+
 @pytest.mark.parametrize("sent", [
     pytest.param("{not json", id="not json"),
     pytest.param("null", id="null"),
@@ -177,6 +196,10 @@ def test_no_field_and_no_matches_are_fine():
     pytest.param(with_matches(columns={"rack": {"header": "Rack"}}), id="target missing"),
     pytest.param(with_matches(columns={"rack": {"header": "Rack", "target": None, "sample": "B1"}}),
                  id="a cell value"),
+    pytest.param(with_matches(columns={"rack": {"header": "Rack", "target": "source_rack",
+                                                "stripped": True}}), id="stripped with a target"),
+    pytest.param(with_matches(columns={"rack": {"header": "Rack", "target": None,
+                                                "stripped": "10.0.0.1"}}), id="stripped as text"),
     pytest.param(with_matches(columns=version(
         {"Rack": "source_rack", "Rack #": "source_rack"})["columns"]), id="one target twice"),
 ])

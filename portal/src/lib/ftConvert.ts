@@ -30,6 +30,8 @@ export interface SourceColumn {
   ipValues: boolean;
   /** Not named as sensitive itself, but a DATA, MGMT or IP title stands over it or beside it. */
   underSensitive: boolean;
+  /** Left out of the cleaned file the last time this move had it (ftMatches.ts). */
+  wasStripped?: boolean;
 }
 /** Customer column index → template header; a missing or '' entry means Skip. */
 export type ColumnMapping = Record<number, string>;
@@ -354,7 +356,7 @@ export function columnFate(col: SourceColumn, target: string | undefined): Colum
   if (kind === 'ip') return 'stripped';
   if (kind) return target && isCableHeader(target) ? 'matched' : 'stripped';
   if (target) return 'matched';
-  return col.ipValues || col.underSensitive ? 'stripped' : 'kept';
+  return col.ipValues || col.underSensitive || col.wasStripped ? 'stripped' : 'kept';
 }
 
 /** The columns of ours that a column can be matched to. */

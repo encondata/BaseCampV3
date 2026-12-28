@@ -2635,10 +2635,24 @@ FtField = Literal[*CANONICAL]
 
 
 class FtColumnIn(BaseModel):
+    """One column's match. `stripped` is a skipped column that was left out of
+    the uploaded file; what is saved has it only when true."""
+
     model_config = ConfigDict(extra="forbid", strict=True)
 
     header: FtName
     target: FtField | None
+    stripped: bool = False
+
+    @model_validator(mode="after")
+    def _only_a_skipped_one(self) -> "FtColumnIn":
+        if self.stripped and self.target:
+            raise ValueError("a stripped column has no target")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _stripped_only_when_true(self, handler: SerializerFunctionWrapHandler):
+        return {k: v for k, v in handler(self).items() if k != "stripped" or v}
 
 
 class FtMatchesIn(BaseModel):

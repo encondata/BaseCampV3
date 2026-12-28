@@ -244,8 +244,8 @@ extras and drops the sensitive columns.
 ### 5. Remembering the matches
 
 - **Where:** a nullable `initiatives.ft_matches` JSONB:
-  `{columns: {<key>: {header, target | null}}, last_targets, sheet, header_row,
-  saved_at, saved_by}`. `target: null` is Skip. Column names and choices only,
+  `{columns: {<key>: {header, target | null, stripped?}}, last_targets, sheet,
+  header_row, saved_at, saved_by}`. `target: null` is Skip. Column names and choices only,
   never values. The key is the header as the match step shows it, lower-cased and
   including any ` (2)`, so `Rack` and `Rack #` stay apart. `last_targets` lists
   the targets the latest raw version filled.
@@ -254,6 +254,11 @@ extras and drops the sensitive columns.
   asks once, and version 3 passes.
 - **Columns spelled like ours** match themselves. They are saved only when a person
   chose something else, and Data and Mgmt always.
+- **Not saved once, not saved again (call, added during the build).** A skipped
+  column that was stripped is remembered as stripped (`stripped: true`). It stays
+  out of every later version, even when its values or the title over it no longer
+  look sensitive, until a person matches it. Skipped again after that, it is judged
+  afresh.
 - **When saved:** with the upload that starts a check. The matches travel as a
   form field and are written in the same transaction as the job. Columns
   remembered earlier but absent from this version are kept.

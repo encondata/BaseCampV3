@@ -3981,8 +3981,9 @@ export interface ImportJobOut {
  *  version imports the same way (imports/ft_matches.py). */
 export interface FtMatches {
   /** Keyed by the client's header in lower case; a null target is Skip. A
-   *  column spelled like ours is listed only when it was matched otherwise. */
-  columns: Record<string, { header: string; target: string | null }>;
+   *  column spelled like ours is listed only when it was matched otherwise.
+   *  `stripped` is set on a skipped one that was left out of the file. */
+  columns: Record<string, { header: string; target: string | null; stripped?: boolean }>;
   /** The fields the latest raw version filled; null until there is one. */
   last_targets: string[] | null;
   sheet: string | null;

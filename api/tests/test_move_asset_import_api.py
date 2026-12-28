@@ -34,7 +34,8 @@ FT = {
     "names": {"Destination Rack": "Future Rack", "Serial Number": None},
     "matches": {"columns": {"future rack": {"header": "Future Rack",
                                             "target": "destination_rack"},
-                            "notes": {"header": "Notes", "target": None}},
+                            "notes": {"header": "Notes", "target": None},
+                            "console": {"header": "Console", "target": None, "stripped": True}},
                 "last_targets": ["destination_rack"], "sheet": "Sheet1", "header_row": 3},
 }
 
@@ -136,7 +137,8 @@ async def test_an_upload_saves_its_matches_on_the_move(client, db, seeded_user):
     assert (await _upload(client, headers, iid, ft=json.dumps(renamed))).status_code == 201
     saved = await _ft_matches(client, headers, iid)
     assert {k: c["target"] for k, c in saved["columns"].items()} == {
-        "new rack": "destination_rack", "notes": None}
+        "new rack": "destination_rack", "notes": None, "console": None}
+    assert saved["columns"]["console"] == FT["matches"]["columns"]["console"]
 
 
 @pytest.mark.parametrize("form", [{}, {"ft": json.dumps({**FT, "matches": None})}])

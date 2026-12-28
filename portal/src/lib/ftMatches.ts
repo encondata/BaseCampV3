@@ -14,6 +14,10 @@ import {
 import { sensitiveKind } from './ftSensitive';
 
 export interface AppliedMatches {
+  /** The columns that were given, with `wasStripped` on those that were left
+   *  out of the file last time. Give these to convertRows and buildMatches, or
+   *  such a column is kept once it no longer looks sensitive. */
+  columns: SourceColumn[];
   mapping: ColumnMapping;
   /** The columns nobody has chosen for yet: neither remembered nor matched to
    *  the column of ours they are spelled like. By `SourceColumn.index`. */
@@ -62,8 +66,7 @@ const needsLook = (col: SourceColumn, target: MoveAssetTemplateColumn): boolean 
 export function applyMatches(
   columns: SourceColumn[], template: MoveAssetTemplateColumn[], saved: FtMatches | null, cablesOnly = false,
 ): AppliedMatches {
-  const savedColumns = new Map(Object.entries(saved?.columns ?? {})
-    .filter(([, c]) => !cablesOnly || isCable(c.header)));
+  const savedColumns = new Map(Object.entries(saved?.columns ?? {}));
   const mapping: ColumnMapping = {};
   const taken = new Set<string>();
   const check: number[] = [];
@@ -79,7 +82,7 @@ export function applyMatches(
   const remembered: number[] = [];
   const unsaved: SourceColumn[] = [];
   for (const c of columns) {
-    const choice = savedColumns.get(keyOf(c));
+    const choice = cablesOnly && !isCable(c.header) ? undefined : savedColumns.get(keyOf(c));
     if (!choice) unsaved.push(c);
     else if (choice.target === null || match(c, choice.target)) remembered.push(c.index);
   }
@@ -104,6 +107,7 @@ export function applyMatches(
   const settled = new Set([...remembered, ...own]);
   const fresh = columns.filter((c) => !settled.has(c.index)).map((c) => c.index);
   return {
+    columns: columns.map((c) => (savedColumns.get(keyOf(c))?.stripped ? { ...c, wasStripped: true } : c)),
     mapping,
     fresh,
     remembered,
@@ -126,12 +130,14 @@ export function buildMatches(
   const filled = new Set<string>();
   const listed: [string, FtMatches['columns'][string]][] = [];
   for (const c of columns) {
-    const picked = template.find((t) => t.header === mapping[c.index]);
-    const target = picked && !filled.has(picked.field) && columnFate(c, picked.header) === 'matched'
-      ? picked.field : null;
+    const picked = template.find((t) => t.header === mapping[c.index] && !filled.has(t.field));
+    const fate = columnFate(c, picked?.header);
+    const target = picked && fate === 'matched' ? picked.field : null;
     if (target) filled.add(target);
     const isListed = cablesOnly ? isCable(c.header) : target === null || target !== ownField(c, template);
-    if (isListed) listed.push([keyOf(c), { header: c.header, target }]);
+    if (isListed) {
+      listed.push([keyOf(c), { header: c.header, target, ...(fate === 'stripped' && { stripped: true }) }]);
+    }
   }
   return {
     columns: Object.fromEntries(listed),

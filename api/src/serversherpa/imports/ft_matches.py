@@ -1,15 +1,18 @@
 """The From-To column matches a move remembers (`initiatives.ft_matches`), so
 that the client's next version imports the same way:
 
-    {"columns": {<key>: {"header": str, "target": <field> | None}},
+    {"columns": {<key>: {"header": str, "target": <field> | None, "stripped": True}},
      "last_targets": [<field>, ...] | None, "sheet": str | None,
      "header_row": int | None, "saved_at": ISO time, "saved_by": person id}
 
 A key is the client's header as the match step shows it, lower-cased; a field
 is one of parsing.CANONICAL, and None is a column the person skipped. Columns
 spelled like ours match themselves and are listed only when a person chose
-something else. last_targets, sheet and header_row describe the latest raw
-version. Column names and choices only, never a cell's value.
+something else. "stripped" is there only on a skipped column that was left out
+of the uploaded file (DATA, MGMT, IP): the portal keeps it out of later
+versions too, whatever it looks like then, until a person matches it.
+last_targets, sheet and header_row describe the latest raw version. Column
+names and choices only, never a cell's value.
 
 The portal sends a version's matches with the file (the uploads' `ft` field,
 schemas.FtUploadIn). They are saved with the job that checks it: on the move,
