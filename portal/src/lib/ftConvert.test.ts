@@ -1168,7 +1168,9 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
   it('are looked for above its header up to an asset, but not in the header of the list', () => {
     const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
     expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
-    expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', '', ''], ...table])).toEqual({});
+    expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
+    // half as many cells as the list's header has, as titles do: DC1 over one group, MGMT over the next
+    expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
     // the list has DATA 1 over the third column, and no asset with a number
     const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');
     expect(conv.secondTableRow).toBe(3);

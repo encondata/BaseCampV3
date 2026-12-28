@@ -311,16 +311,20 @@ function columnsUnderSensitive(
  *  index, and the client's number of the row it is in. `headerIndex` is the
  *  list's own header; `row` and `header` are the `secondTableRow` and
  *  `secondTableHeader` of a Conversion. That table's titles are all the rows
- *  above its header up to one with a value in it, an asset's: `row` can be
- *  below them, as a title row that also says SOURCE was read as an asset. They
- *  reach as far as the first table's do, and as there not over a column that is
- *  ours by its own header. From `row` on, a cell that is such a heading always
- *  counts for its own column. */
+ *  above its header up to an asset's: `row` can be below them, as a title row
+ *  that also says SOURCE was read as an asset. An asset has a value in it, and
+ *  fills more than half as many cells as the list's header does; a title such
+ *  as DC1 has a number too, but stands over a group of columns. They reach as
+ *  far as the first table's do, and as there not over a column that is ours by
+ *  its own header. From `row` on, a cell that is such a heading always counts
+ *  for its own column. */
 export function secondTableHeadings(
   sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
+  const filled = (r: number) => sheet.rows[r].filter((v) => v !== '').length;
+  const isAsset = (r: number) => sheet.rows[r].some(isValue) && filled(r) * 2 > filled(headerIndex);
   let top = header - 1;
-  while (top - 1 > headerIndex && !sheet.rows[top - 1].some(isValue)) top--;
+  while (top - 1 > headerIndex && !isAsset(top - 1)) top--;
   const rows = sheet.rows.slice(top);
   const merges = sheet.merges.map(({ s, e }) => (
     { s: { c: s.c, r: s.r - top }, e: { c: e.c, r: e.r - top } }));

@@ -826,6 +826,22 @@ describe('a second table', () => {
         expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1/);
       });
 
+      const WIDE = [['Hostname', 'S/N', 'Notes', 'Zone', 'Room'], ['web-01', 'SN1', 'n1', 'z1', 'r1'], ['web-02', 'SN2', 'n2', 'z2', 'r2']];
+      it.each<[string, string[], string[]]>([
+        ['DC1 | MGMT, typed', ['', '', 'DC1', 'MGMT', ''], []],
+        ['DC1 | MGMT, merged', ['DC1', '', '', 'MGMT', ''], ['A5:C5', 'D5:E5']],
+        ['SITE2 | DATA, typed', ['', '', 'SITE2', 'DATA', ''], []],
+        ['SITE2 | DATA, merged', ['SITE2', '', '', 'DATA', ''], ['A5:C5', 'D5:E5']],
+      ])('keeps them out under a title with a number beside it: %s', async (_, titles, merges) => {
+        const hook = await loaded({ Sheet1: [...WIDE, BLANK, titles, HEADER, ...ASSETS] }, null, merges);
+        expect(addAll(hook)).toEqual([6]);
+        expect(hook.result.current.stripped).toEqual(['Zone', 'Room']);
+        expect([...hook.result.current.joinedHeadings]).toEqual([[3, 5], [4, 5]]);
+        const { ft, rows } = await uploaded(hook.result.current);
+        expect(rows.flat()).toEqual(expect.arrayContaining(['n2', 'core-02', 'R4']));
+        expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1/);
+      });
+
       it('keeps them out when the title row was taken for a table itself', async () => {
         const hook = await loaded(withTable(BLANK, ['Server', 'Rack', 'DATA', '', ''],
           ['Device Name', 'Serial', 'Switch', 'Floor', 'Port'], ['core-01', 'SN3', 'sw-1', 'F2', 'gi1/0/1']));
