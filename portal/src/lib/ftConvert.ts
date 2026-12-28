@@ -43,8 +43,11 @@ export interface Conversion {
   /** Each header in the file → the client's own; null for the Serial Number column we add. */
   names: Record<string, string | null>;
   blankRows: number;
-  /** The client's row number of a second table's header, which ends `rows`. */
+  /** The client's row number where a second table starts, which ends `rows`:
+   *  its header, or the group titles right above it. */
   secondTableRow: number | null;
+  /** The row number of that header itself. */
+  secondTableHeader: number | null;
   /** The client's headers of the columns kept as extras, and of those left out. */
   kept: string[];
   stripped: string[];
@@ -163,6 +166,7 @@ const WEAK_LABELS = ['host', 'rack', 'ru', 'serial', 'server', 'switch', 'device
 interface TableBody {
   rows: string[][];
   secondTableRow: number | null;
+  secondTableHeader: number | null;
   /** The table's own header comes again further down. */
   repeatsHeader: boolean;
 }
@@ -176,7 +180,6 @@ interface TableBody {
 function tableBody(
   rows: string[][], headerIndex: number, template: MoveAssetTemplateColumn[], listRows?: ReadonlySet<number>,
 ): TableBody {
-  const header = rows[headerIndex] ?? [];
   const ours = template.filter((t) => !isCableHeader(t.header)).flatMap((t) => [t.header, ...t.aliases]);
   const strong = new Set([...IDENTITY_LABELS, ...STRONG_LABELS, ...ours.map(normalize)]);
   const labels = new Set([...strong, ...WEAK_LABELS]);
@@ -185,9 +188,16 @@ function tableBody(
     while (next < rows.length && isPlaceholder(rows[next][c] ?? '')) next++;
     return hasIp(rows[next]?.[c] ?? '');
   };
-  const isHeader = (row: string[], r: number) => {
+  // a digit, but not in a heading such as DATA 1 or Switch 1
+  const isValue = (v: string) =>
+    /\d/.test(v) && !sensitiveKind(v) && !labels.has(normalize(v).replace(/ \d+$/, ''));
+  const isHeader = (r: number) => {
+    const row = rows[r] ?? [];
+    if (row.filter((v) => v !== '').length < 2) return false;
     const names = row.map(normalize);
     if (names.some((n) => IDENTITY_LABELS.includes(n))) return true;
+    // an asset, whatever else is in its row: Server, Rack, No iLO
+    if (row.some(isValue)) return false;
     const isLabel = (_: string, c: number) => labels.has(names[c]);
     if (names.some((n) => strong.has(n)) && row.filter((v, c) => isLabel(v, c) || headingKind(v)).length >= 2) return true;
     const isTitle = (v: string, c: number) => isLabel(v, c) || isBareTitle(v);
@@ -195,16 +205,14 @@ function tableBody(
     if (row.every((v, c) => v === '' || isTitle(v, c))) return true;
     // a console can be Serial and a country RU, but not beside a title such as DATA 1
     if (names.some((n) => n === 'serial' || n === 'ru') && row.some(isBareTitle)) return true;
-    // an IP name with an address below it: IDRAC IP by itself, Host IP beside a label.
-    // In a DATA, MGMT or IP column of this table the second is a note, such as No iLO
+    // an IP name with an address below it: Host IP beside a label, IDRAC IP by itself
     const labelled = row.some(isLabel);
-    const isIpHeading = (v: string, c: number) => headingKind(v) === 'ip'
-      && (isBareTitle(v) || (labelled && !sensitiveKind(header[c] ?? '')));
-    if (row.some((v, c) => isIpHeading(v, c) && hasAddressBelow(r, c))) return true;
+    if (row.some((v, c) => headingKind(v) === 'ip' && (labelled || isBareTitle(v)) && hasAddressBelow(r, c))) return true;
     // what can be a value too labels a column only where a table can start
     return (isBlankRow(rows[r - 1]) || isGroupRow(rows[r - 1])) && row.filter(isTitle).length >= 2;
   };
 
+  const header = rows[headerIndex] ?? [];
   const titles = rows[headerIndex - 1];
   const repeats = (row: string[], other: string[]) =>
     row.every((v, c) => v === '' || v.toLowerCase() === (other[c] ?? '').toLowerCase());
@@ -219,18 +227,19 @@ function tableBody(
     if (isHeaderAgain(row) || isTitlesAgain(row, r)) {
       repeatsHeader = true;
       body.push([]);
-    } else if (row.filter((v) => v !== '').length < 2 || !isHeader(row, r)) body.push(row);
+    } else if (!isHeader(r)) body.push(row);
     else {
       const titled = body.length > 0 && isGroupRow(rows[r - 1]);
       const secondTableRow = titled ? r : r + 1;
       if (listRows?.has(secondTableRow)) body.push(row);
       else {
         if (titled) body.pop();
-        return { rows: body, secondTableRow, repeatsHeader };
+        const headerBelow = titled || (isGroupRow(row) && isHeader(r + 1));
+        return { rows: body, secondTableRow, secondTableHeader: secondTableRow + (headerBelow ? 1 : 0), repeatsHeader };
       }
     }
   }
-  return { rows: body, secondTableRow: null, repeatsHeader };
+  return { rows: body, secondTableRow: null, secondTableHeader: null, repeatsHeader };
 }
 
 const isBlankRow = (row: string[]) => row.every((v) => v === '');
@@ -502,6 +511,7 @@ export function convertRows(
     names: Object.fromEntries(file.map((c) => [c.header, c.source?.header ?? null])),
     blankRows,
     secondTableRow: table.secondTableRow,
+    secondTableHeader: table.secondTableHeader,
     kept: extras.map((c) => c.header),
     stripped,
   };

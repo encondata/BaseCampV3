@@ -432,6 +432,15 @@ const SERIAL_OR_RU: [string, string[][]][] = [
   ['Rack, RU, Asset, DATA 1, MGMT', [['Rack', 'RU', 'Asset', 'DATA 1', 'MGMT'], ['R1', '4', 'web-07', 'sw1:1', 'sw2:1']]],
 ];
 
+/** Second tables with an IP under the first one's own iLO, IP, DATA or MGMT column. */
+const HOST_AND_IP: [string, string[][]][] = [
+  ['Host, Host IP, DATA 1', [['Host', 'Host IP', 'DATA 1'], ['web-07', '10.0.0.1', 'sw1:1']]],
+  ['Host, Host IP, Zone, MGMT', [['Host', 'Host IP', 'Zone', 'MGMT'], ['web-07', '10.0.0.1', 'z', 'sw1:1']]],
+  ['Host, Host IP, DATA 1 To', [['Host', 'Host IP', 'DATA 1 To'], ['web-07', '10.0.0.1', 'sw1:1']]],
+  ['Host, Primary IP, Gateway', [['Host', 'Primary IP', 'Gateway'], ['web-07', '10.0.0.1', '10.0.0.254']]],
+  ['Server, Old IP, New IP', [['Server', 'Old IP', 'New IP'], ['web-07', '10.0.0.1', 'same'], ['web-08', '10.0.0.2', '10.0.0.3']]],
+];
+
 describe('readyForImport', () => {
   const sheet = (rows: string[][], name = 'Sheet1') => ({ name, rows, merges: [] });
   const OURS = [['Serial Number', 'Asset Name', 'Data 1', 'Mgmt 2'], ['SN1', 'web-01', '', '']];
@@ -479,6 +488,12 @@ describe('readyForImport', () => {
     expect(ready([...ours, ['', '', '', '', ''], ...second])).toBeNull();
     expect(ready([...ours, ...second])).toBeNull();
   });
+  it.each(HOST_AND_IP)('is not ready with a second table with an IP under Mgmt 1: %s', (_, second) => {
+    const ours = [['Asset Name', 'Mgmt 1', 'Serial Number', 'Owner'], ['web-01', '', 'SN1', 'ann']];
+    expect(ready(ours)).toBe('as-is');
+    expect(ready([...ours, ['', '', '', ''], ...second])).toBeNull();
+    expect(ready([...ours, ...second])).toBeNull();
+  });
   it('is not ready with a second sheet of data', () => {
     expect(ready(OURS, sheet([['x']], 'Sheet2'))).toBeNull();
     expect(ready(OURS, sheet([['Host', 'IDRAC IP']], 'Reference'))).toBeNull();
@@ -520,6 +535,7 @@ describe('convertRows', () => {
       },
       blankRows: 0,
       secondTableRow: null,
+      secondTableHeader: null,
       kept: ['Owner', 'Notes'],
       stripped: ['DATA 1', 'IDRAC IP'],
     });
@@ -834,6 +850,12 @@ describe('a second table below the first', () => {
     ['a hostname and a switch port', FIRST, [['Hostname', 'Switch Port'], ['web-01', 'sw1:1']]],
     ['a host name over addresses', FIRST, [['Host Name', 'OOB'], ['web-01', '10.0.0.1']]],
     ...SERIAL_OR_RU.map(([name, second]): [string, string[][], string[][]] => [name, FIRST, second]),
+    ...[['iLO', '10.0.0.9'], ['MGMT', 'sw9:1']].flatMap(([header, value]) => HOST_AND_IP.map(
+      ([name, second]): [string, string[][], string[][]] => [`${name} under ${header}`,
+        [['Hostname', header, 'S/N', 'Notes'], ['web-01', value, 'SN1', 'n'], ['', '', '', '']], second])),
+    ['more rows than the first, whose own column of addresses stays out',
+      [['Hostname', 'iLO', 'S/N', 'OOB'], ['web-01', '10.0.0.9', 'SN1', '10.0.1.9'], ['', '', '', '']],
+      [['Host', 'Host IP', 'Zone', 'Description'], ...[1, 2, 3].map((n) => [`web-0${n}`, `10.0.0.${n}`, 'z', 'text'])]],
     ['addresses under racks that look like them', [['S/N', 'Zone', 'Future Rack'], ['SN1', 'z', '14.2.3.10'], ['', '', '']],
       [['Hostname', 'Zone', 'iDRAC'], ['web-01', 'z', '10.0.0.1']]],
   ])('leaves out one with %s, its group titles too', (_, first, second) => {
@@ -896,9 +918,9 @@ describe('a second table below the first', () => {
     expect(conv.blankRows).toBe(0);
   });
 
-  it.each(['No iLO', 'No IP', 'IP TBD', 'needs IP', 'https://web-06-ilo.acme.com'])(
-    'does not take a row for one by a note in its own iLO or IP column: %s', (note) => {
-      for (const header of ['iLO', 'IDRAC IP']) {
+  it.each(['No iLO', 'No IP', 'IP TBD', 'needs IP', 'iDRAC9', 'https://web-06-ilo.acme.com'])(
+    'does not take a row for one by a note in its column of addresses: %s', (note) => {
+      for (const header of ['iLO', 'IDRAC IP', 'MGMT', 'OOB', 'Console']) {
         for (const [type, form] of [['Server', '1U'], ['VM', 'Rack']]) {
           const assets = Array.from({ length: 12 }, (_, i) => i + 1);
           const { conv } = fromFile([['Hostname', 'S/N', 'Type', 'Form Factor', header],
@@ -909,15 +931,6 @@ describe('a second table below the first', () => {
         }
       }
     });
-
-  it.each(['No IP', 'No iLO'])('nor by one in a MGMT column of addresses: %s', (note) => {
-    const { conv } = fromFile([['Hostname', 'S/N', 'Type', 'MGMT'], ['web-01', 'SN1', 'Server', '10.0.0.1'],
-      ['web-02', 'SN2', 'Server', note], ['web-03', 'SN3', 'Server', '10.0.0.3']], [], 'xlsx');
-    expect(conv.secondTableRow).toBeNull();
-    expect(conv.stripped).toEqual(['MGMT']);
-    expect(written(conv)[0].rows).toEqual([['Serial Number', 'Asset Name', 'Type'],
-      ['SN1', 'web-01', 'Server'], ['SN2', 'web-02', 'Server'], ['SN3', 'web-03', 'Server']]);
-  });
 
   it('still ends an iLO column at a heading that says only IP', () => {
     const conv = convert([['S/N', 'Hostname', 'iLO'], ['SN1', 'web-01', '10.0.0.1'],
@@ -944,6 +957,14 @@ describe('a second table below the first', () => {
     expect(conv.secondTableRow).toBeNull();
     expect(conv.rows).toHaveLength(5);
     expect(conv.blankRows).toBe(2);
+  });
+
+  it('does not take the first row of a rack for one by words that head columns too', () => {
+    const conv = convert([['Name', 'S/N', 'Type', 'Form Factor', 'Role'],
+      ['db-01', 'SN1', 'Server', 'Rack', 'Management'], ['', '', '', '', ''], ['db-02', 'SN2', 'Server', 'Rack', 'Management'],
+      ['db-03', 'SN3', 'Server', 'Rack', 'Management'], ['', '', '', '', ''], ['esx-04', 'SN4', 'Host', 'Rack', 'Management']]);
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.rows.map((r) => r[0])).toEqual(['SN1', undefined, 'SN2', 'SN3', undefined, 'SN4']);
   });
 
   it('does not take the header repeated for a blank row above values', () => {
@@ -1005,21 +1026,21 @@ describe('a second table below the first', () => {
 });
 
 describe('rows a person says are in the list', () => {
-  const LIST = [['Hostname', 'S/N', 'Type', 'Form Factor', 'MGMT'],
-    ['db-01', 'SN1', 'Server', 'Rack', 'sw1:1'], ['', '', '', '', ''],
-    ['db-02', 'SN2', 'Server', 'Rack', 'sw1:2'], ['db-03', 'SN3', 'Server', '1U', 'sw1:3']];
+  const LIST = [['Hostname', 'S/N', 'Type', 'Contact', 'MGMT'],
+    ['db-01', 'SN1', 'Server', 'JH', 'sw1:1'], ['', '', '', '', ''],
+    ['db-02', 'SN2', 'Server', 'SN', 'sw1:2'], ['db-03', 'SN3', 'Server', 'JH', 'sw1:3']];
   const SECOND = [['Hostname', 'iDRAC', '', '', ''], ['web-01', '10.0.0.1', '', '', '']];
   const read = (rows: string[][], ...listRows: number[]) => fromFile(rows, [], 'xlsx', new Set(listRows));
 
   it('reads on past one that looks like a header, with its own values', () => {
-    expect(read(LIST).conv.secondTableRow).toBe(4);
+    expect(read(LIST).conv).toMatchObject({ secondTableRow: 4, secondTableHeader: 4 });
     const { conv, columns } = read(LIST, 4);
     expect(conv.secondTableRow).toBeNull();
-    expect(conv.rows).toEqual([['SN1', 'db-01', 'Server', 'Rack'], [],
-      ['SN2', 'db-02', 'Server', 'Rack'], ['SN3', 'db-03', 'Server', '1U']]);
+    expect(conv.rows).toEqual([['SN1', 'db-01', 'Server', 'JH'], [],
+      ['SN2', 'db-02', 'Server', 'SN'], ['SN3', 'db-03', 'Server', 'JH']]);
     expect(conv.blankRows).toBe(1);
     expect(columns[0].samples).toEqual(['db-01', 'db-02', 'db-03']);
-    expect(written(conv)[0].rows[3]).toEqual(['SN2', 'db-02', 'Server', 'Rack']);
+    expect(written(conv)[0].rows[3]).toEqual(['SN2', 'db-02', 'Server', 'SN']);
     expect(JSON.stringify(written(conv))).not.toMatch(/sw1|MGMT/);
   });
 
@@ -1037,13 +1058,20 @@ describe('rows a person says are in the list', () => {
   it.each<[string, string[]]>([['two titles', ['', '', 'DATA', 'MGMT', '']], ['one title', ['', '', 'DATA', '', '']]])(
     'reads on past %s and the header right under them, by the row number of the titles', (_, titles) => {
       const rows = [...LIST.slice(0, 2), titles, ['Host', 'Zone', 'Switch', 'Port', ''], ['db-02', 'SN2', 'VM', '1U', '']];
-      expect(read(rows).conv.secondTableRow).toBe(3);
+      expect(read(rows).conv).toMatchObject({ secondTableRow: 3, secondTableHeader: 4 });
       const { conv } = read(rows, 3);
-      expect(conv.secondTableRow).toBeNull();
-      expect(conv.rows).toEqual([['SN1', 'db-01', 'Server', 'Rack'], ['', '', titles[2], titles[3]],
+      expect(conv).toMatchObject({ secondTableRow: null, secondTableHeader: null });
+      expect(conv.rows).toEqual([['SN1', 'db-01', 'Server', 'JH'], ['', '', titles[2], titles[3]],
         ['Zone', 'Host', 'Switch', 'Port'], ['SN2', 'db-02', 'VM', '1U']]);
       expect(read([...rows, ...SECOND], 3).conv.secondTableRow).toBe(6);
     });
+
+  it('gives the titles as the header row when no header is right under them', () => {
+    const titles = ['', '', 'DATA', 'MGMT', ''];
+    for (const under of [['', '', '', '', ''], ['db-02', 'SN2', 'VM', '1U', '']]) {
+      expect(read([...LIST.slice(0, 2), titles, under, LIST[4]]).conv).toMatchObject({ secondTableRow: 3, secondTableHeader: 3 });
+    }
+  });
 
   it('changes nothing by a row that was not reported', () => {
     expect(read([...LIST, ...SECOND], 2, 3, 5, 6).conv).toEqual(read([...LIST, ...SECOND]).conv);

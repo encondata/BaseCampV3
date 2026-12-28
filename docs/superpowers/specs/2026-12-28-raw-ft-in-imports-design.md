@@ -187,20 +187,23 @@ Anything else is a raw F-T and goes through the match step.
 
 **A second table further down the sheet (call, added during the build)** ends the
 first: nothing from its header row on is read, and the row's number is kept so the
-page can say so. A row with at least two filled cells is a header row when it has
-one of these:
-- a label that names an asset (`Hostname`, `Asset Name`, `S/N`, `Service Tag`);
-- another label that is never a value (`Name`, `Make`, `Model`, our other headers),
-  and one more label or a DATA, MGMT or IP name;
+page can say so.
+
+A row with at least two filled cells is a header row when it has a label that names
+an asset (`Hostname`, `Asset Name`, `S/N`, `Service Tag`). Without one, a row with a
+value in it is an asset, never a header row. A value is a cell with a digit, unless
+it is a DATA, MGMT or IP name or a label with a number (`DATA 1`, `Switch 1`). So
+`web-04`, `SN123`, `Server`, `No iLO` is an asset. Any other row is a header row when
+it has one of these:
+- a label that is never a value (`Name`, `Make`, `Model`, our other headers), and one
+  more label or a DATA, MGMT or IP name;
 - nothing but labels and DATA, MGMT or IP titles. Labels that can be values too
   count here (`Host`, `Rack`, `RU`, `Serial`, `Server`, `Switch`, `Device`, `Port`,
   `Address`);
 - two such cells, right below a blank row or a row of DATA, MGMT or IP titles;
 - `Serial` or `RU`, and a DATA, MGMT or IP title (`Serial #`, `Asset`, `DATA 1`);
 - an IP name with an address below it, when it says only IP (`IDRAC IP`) or a label
-  is in the row too (`Host`, `Host IP`). In a column that is DATA, MGMT or IP by name
-  in the first table, only the former counts: the rest are notes (`No iLO`). Text that
-  has an address in it is a value.
+  is in the row too (`Host`, `Host IP`). Text that has an address in it is a value.
 
 A row of DATA, MGMT or IP titles right above the header row goes with the second
 table. The table's own header repeated is read as a blank row, and so is the row of
@@ -208,9 +211,9 @@ titles above it when that is repeated with it.
 A file with either is a raw F-T, even in our template.
 
 No rule gets every sheet right, so a person can say that the row we named belongs to
-the list. It is then read as an ordinary row, and so is the header row under it when
-it is a row of titles. The reading goes on from there, and stops again at the next
-row that looks like a header.
+the list. When that row holds titles, the header row right under it is named too. Both
+are then read as ordinary rows. The reading goes on from there, and stops again at the
+next row that looks like a header.
 
 ### 4. The cleaned file
 
