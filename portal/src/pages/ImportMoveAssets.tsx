@@ -14,16 +14,18 @@ import { Link, useParams } from 'react-router-dom';
 
 import { useAuth } from '../auth/AuthContext';
 import { useRawFtConvert } from '../components/bulk/rawFt/useRawFtConvert';
-import FtMatchCard, { NO_SERIAL_NOTE } from '../components/imports/FtMatchCard';
+import FtFileNotes, { matchLines, type MatchLines } from '../components/imports/FtFileNotes';
+import FtMatchCard from '../components/imports/FtMatchCard';
 import FtMatchLines from '../components/imports/FtMatchLines';
 import ImportProgress from '../components/imports/ImportProgress';
 import ImportReport from '../components/imports/ImportReport';
 import ImportUploadFields, { ImportTemplateLinks } from '../components/imports/ImportUploadFields';
+import { useFtSetup } from '../components/imports/useFtSetup';
 import FixMakeModelDialog from '../components/initiatives/FixMakeModelDialog';
 import {
   cancelImportJob, commitImportJob, createMoveAssetImportJob, getFtMatches,
-  getImportJob, getInitiative, getMoveAssetTemplateColumns, reprocessImportJob,
-  type ClientChoice, type FtMatches, type ImportJobOut, type InitiativeDetail, type MoveAssetTemplateColumn,
+  getImportJob, getInitiative, reprocessImportJob,
+  type ClientChoice, type FtMatches, type ImportJobOut, type InitiativeDetail,
 } from '../lib/api';
 import {
   CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure, jobIsActive,
@@ -35,8 +37,6 @@ import '../styles/initiatives.css';
 import '../styles/profile.css';
 
 const POLL_MS = 2000;
-const FT_SETUP_LOADING = 'Loading the column matches…';
-const FT_SETUP_FAILED = "Couldn't load the column matches. Reload the page to try again.";
 
 type Step = 1 | 2 | 3 | 4;
 
@@ -87,45 +87,6 @@ function ImportStepper({ step }: { step: Step }) {
   );
 }
 
-const NO_COLUMNS: MoveAssetTemplateColumn[] = [];
-
-/** What a file is matched by: our template's columns, and the matches the move
- *  remembers. `ready` is false until both are there, and again from `readSaved`,
- *  for after an upload that saved its own, until the new ones are. `saved` keeps
- *  the earlier ones meanwhile, for the file that is on the page: with none at
- *  all, a column that was held back last time would be sent. */
-function useFtSetup(moveId: string | undefined) {
-  const [template, setTemplate] = useState<MoveAssetTemplateColumn[] | null>(null);
-  const [templateFailed, setTemplateFailed] = useState(false);
-  const [saved, setSaved] = useState<FtMatches | null>(null);
-  const [savedIs, setSavedIs] = useState<'loading' | 'current' | 'failed'>('loading');
-  const lastRead = useRef(0);
-
-  useEffect(() => {
-    getMoveAssetTemplateColumns().then(setTemplate).catch(() => setTemplateFailed(true));
-  }, []);
-
-  const readSaved = useCallback(() => {
-    if (!moveId) return;
-    const token = ++lastRead.current;                         // an earlier answer can come later
-    setSavedIs('loading');
-    getFtMatches(moveId)
-      .then((matches) => {
-        if (token !== lastRead.current) return;
-        setSaved(matches);
-        setSavedIs('current');
-      })
-      .catch(() => { if (token === lastRead.current) setSavedIs('failed'); });
-  }, [moveId]);
-  useEffect(readSaved, [readSaved]);
-
-  return {
-    template: template ?? NO_COLUMNS, saved, readSaved,
-    ready: template !== null && savedIs === 'current',
-    failed: templateFailed || savedIs === 'failed',
-  };
-}
-
 export default function ImportMoveAssets() {
   const { id } = useParams<{ id: string }>();
   const { can, person } = useAuth();
@@ -138,13 +99,15 @@ export default function ImportMoveAssets() {
   // file is picked.
   const [handedOff, setHandedOff] = useState(() => peekHandedOffImportFile(id));
   useEffect(() => { clearHandedOffImportFile(id); }, [id]);
-  const ftSetup = useFtSetup(id);
-  const convert = useRawFtConvert(ftSetup.template, ftSetup.saved);
+  const [saved, setSaved] = useState<FtMatches | null>(null);
+  const readMatches = useCallback(() => (id ? getFtMatches(id) : null), [id]);
+  const ftSetup = useFtSetup({ read: readMatches, onSaved: setSaved });
+  const convert = useRawFtConvert(ftSetup.template, saved);
   const [matching, setMatching] = useState(false);            // the match card is open
   // The job that checks an upload, the client's file it is of, and how that
   // file was matched then; null for one with nothing to say about that.
   const [checked, setChecked] = useState<
-    { jobId: string; file: File | null; lines: { savedAt: string | null; notSaved: string[] } | null } | null>(null);
+    { jobId: string; file: File | null; lines: MatchLines | null } | null>(null);
   const [mode, setMode] = useState('fuzzy');
   const [generateSerials, setGenerateSerials] = useState(true);
   const [job, setJob] = useState<ImportJobOut | null>(null);
@@ -235,10 +198,8 @@ export default function ImportMoveAssets() {
     setMatching(true);
   };
 
-  // A file in our own template has nothing to say about how it was matched, and
-  // a handed-off one was matched on the page it came from.
-  const lines = convert.sheet && convert.ready !== 'as-is'
-    ? { savedAt: convert.savedAt, notSaved: convert.stripped } : null;
+  // none for a handed-off file either: it was matched on the page it came from
+  const lines = matchLines(convert);
 
   /** Send the file to be checked: the cleaned copy, never the client's own. */
   const validate = () => void run(
@@ -323,17 +284,8 @@ export default function ImportMoveAssets() {
                                   fileNote={(
                                     <>
                                       {handedOff && <p className="page-hint">This file came from Convert Raw F-T.</p>}
-                                      {convert.busy && <p className="page-hint">Reading the file…</p>}
-                                      {convert.error && <p className="pf-error">{convert.error}</p>}
-                                      {ftSetup.failed && <p className="pf-error">{FT_SETUP_FAILED}</p>}
-                                      {!ftSetup.ready && !ftSetup.failed && <p className="page-hint">{FT_SETUP_LOADING}</p>}
-                                      {fileLines && (
-                                        <FtMatchLines {...fileLines} disabled={busy}
-                                                      onChange={convert.needsMatch ? undefined : openMatch} />
-                                      )}
-                                      {fileLines && !convert.needsMatch && !convert.serialMatched && (
-                                        <p className="page-hint">{NO_SERIAL_NOTE}</p>
-                                      )}
+                                      <FtFileNotes convert={convert} setup={ftSetup} lines={fileLines}
+                                                   disabled={busy} onChange={openMatch} />
                                     </>
                                   )} />
 

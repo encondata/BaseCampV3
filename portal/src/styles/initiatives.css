@@ -633,6 +633,9 @@
 /* how the file's columns were matched, with Change matches beside it */
 .imp-match-lines { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0; }
 .imp-match-lines .page-hint { margin: 0; }
+/* what the columns are matched by couldn't be read, with Try again beside it */
+.imp-load-failed { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 10px 0; }
+.imp-load-failed .pf-error { margin: 0; }
 
 /* quiet inline text action — template downloads, "Start over", "Back to
    move" — the link-style counterpart to .mini-btn's bordered button. */
