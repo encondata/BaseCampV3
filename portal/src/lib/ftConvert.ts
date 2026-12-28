@@ -188,9 +188,8 @@ function tableBody(
     while (next < rows.length && isPlaceholder(rows[next][c] ?? '')) next++;
     return hasIp(rows[next]?.[c] ?? '');
   };
-  // a digit, but not in a heading such as DATA 1 or Switch 1
-  const isValue = (v: string) =>
-    /\d/.test(v) && !sensitiveKind(v) && !labels.has(normalize(v).replace(/ \d+$/, ''));
+  // a digit, but not in a heading such as PDU 1 or DATA1
+  const isValue = (v: string) => /\d/.test(v) && !/\s/.test(v) && !sensitiveKind(v);
   const isHeader = (r: number) => {
     const row = rows[r] ?? [];
     if (row.filter((v) => v !== '').length < 2) return false;

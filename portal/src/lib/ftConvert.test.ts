@@ -441,6 +441,14 @@ const HOST_AND_IP: [string, string[][]][] = [
   ['Server, Old IP, New IP', [['Server', 'Old IP', 'New IP'], ['web-07', '10.0.0.1', 'same'], ['web-08', '10.0.0.2', '10.0.0.3']]],
 ];
 
+/** Second tables with a number in a heading that isn't a cable's. */
+const NUMBERED: [string, string[][]][] = [
+  ['Host, Host IP, PDU 1, DATA 1', [['Host', 'Host IP', 'PDU 1', 'DATA 1'], ['web-07', '10.0.0.1', 'p1', 'sw1:1']]],
+  ['Host, Host IP, 10G Port', [['Host', 'Host IP', '10G Port'], ['web-07', '10.0.0.1', 'sw1:1']]],
+  ['Host, Host IP, VLAN 10', [['Host', 'Host IP', 'VLAN 10'], ['web-07', '10.0.0.1', '10.0.0.2']]],
+  ['Name, Zone, DATA 1, NIC 1', [['Name', 'Zone', 'DATA 1', 'NIC 1'], ['web-07', 'z', 'sw1:1', 'sw2:1']]],
+];
+
 describe('readyForImport', () => {
   const sheet = (rows: string[][], name = 'Sheet1') => ({ name, rows, merges: [] });
   const OURS = [['Serial Number', 'Asset Name', 'Data 1', 'Mgmt 2'], ['SN1', 'web-01', '', '']];
@@ -482,7 +490,7 @@ describe('readyForImport', () => {
     }
     expect(ready([...OURS, OURS[0], ['SN2', 'web-02', '', '']])).toBeNull();
   });
-  it.each(SERIAL_OR_RU)('is not ready with a second table of serials or rack units: %s', (_, second) => {
+  it.each([...SERIAL_OR_RU, ...NUMBERED])('is not ready with a second table: %s', (_, second) => {
     const ours = [['Serial Number', 'Asset Name', 'Owner', 'Source Rack', 'Source RU'], ['SN1', 'web-01', 'ann', 'R1', '4']];
     expect(ready(ours)).toBe('as-is');
     expect(ready([...ours, ['', '', '', '', ''], ...second])).toBeNull();
@@ -849,7 +857,7 @@ describe('a second table below the first', () => {
     ['numbered switches and ports', FIRST, [['Hostname', 'Switch 1', 'Port 1', 'Switch 2'], ['web-01', 'sw1', 'gi0/3', 'sw2']]],
     ['a hostname and a switch port', FIRST, [['Hostname', 'Switch Port'], ['web-01', 'sw1:1']]],
     ['a host name over addresses', FIRST, [['Host Name', 'OOB'], ['web-01', '10.0.0.1']]],
-    ...SERIAL_OR_RU.map(([name, second]): [string, string[][], string[][]] => [name, FIRST, second]),
+    ...[...SERIAL_OR_RU, ...NUMBERED].map(([name, second]): [string, string[][], string[][]] => [name, FIRST, second]),
     ...[['iLO', '10.0.0.9'], ['MGMT', 'sw9:1']].flatMap(([header, value]) => HOST_AND_IP.map(
       ([name, second]): [string, string[][], string[][]] => [`${name} under ${header}`,
         [['Hostname', header, 'S/N', 'Notes'], ['web-01', value, 'SN1', 'n'], ['', '', '', '']], second])),

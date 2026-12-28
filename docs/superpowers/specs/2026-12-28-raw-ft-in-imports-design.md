@@ -191,10 +191,10 @@ page can say so.
 
 A row with at least two filled cells is a header row when it has a label that names
 an asset (`Hostname`, `Asset Name`, `S/N`, `Service Tag`). Without one, a row with a
-value in it is an asset, never a header row. A value is a cell with a digit, unless
-it is a DATA, MGMT or IP name or a label with a number (`DATA 1`, `Switch 1`). So
-`web-04`, `SN123`, `Server`, `No iLO` is an asset. Any other row is a header row when
-it has one of these:
+value in it is an asset, never a header row. A value is a cell with a digit and no
+space in it, unless it is a DATA, MGMT or IP name (`DATA1`). So `web-04`, `SN123`,
+`Server`, `No iLO` is an asset, and `PDU 1` is no value. Any other row is a header row
+when it has one of these:
 - a label that is never a value (`Name`, `Make`, `Model`, our other headers), and one
   more label or a DATA, MGMT or IP name;
 - nothing but labels and DATA, MGMT or IP titles. Labels that can be values too
