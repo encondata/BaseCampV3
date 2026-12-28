@@ -71,6 +71,12 @@ it('shows on with the saved address in the status line', async () => {
   expect(status()).toBe(onLine('tester@test.example.com'));
 });
 
+it('says no email is sent while on with no address', async () => {
+  await open({ test_inbox_enabled: true, test_inbox_address: '' });
+  expect(toggle().checked).toBe(true);
+  expect(status()).toBe('On, but there is no address: no email is sent from this environment.');
+});
+
 it('turning on saves at once with the typed address', async () => {
   const user = await open();
   await user.type(box(), 'tester@test.example.com');
@@ -87,6 +93,7 @@ it('turning on with a blank box asks for an address and saves nothing', async ()
   await user.type(box(), '   ');
   await user.click(toggle());
   expect(api.putEmailConfig).not.toHaveBeenCalled();
+  expect(api.getEmailConfig).toHaveBeenCalledTimes(1);   // the tab's own check needs no reload
   expect(screen.getByText('Enter an address first.')).toBeTruthy();
   expect(toggle().checked).toBe(false);
   expectTiedToBox('Enter an address first.');
@@ -198,7 +205,6 @@ it('shows the server field error under the input and keeps the saved switch valu
   expect(status()).toBe(OFF_LINE);
   expect(box().value).toBe('nonsense');
   expectTiedToBox('Enter a valid email address.');
-  expect(api.getEmailConfig).toHaveBeenCalledTimes(1);   // the save is not in doubt
   await user.type(box(), 'x');
   expect(screen.queryByText('Enter a valid email address.')).toBeNull();
 });
@@ -227,6 +233,20 @@ it('shows what the server has after a failed save, keeping the error and the typ
   expect(toggle().disabled).toBe(false);
   expect(screen.getByText('Could not save the email settings.')).toBeTruthy();
   expect(box().value).toBe('other@test.example.com');
+});
+
+it('a refused address also shows what the server has, keeping the error and the typed text', async () => {
+  const user = await open({ ...ON, test_inbox_enabled: false });
+  server = ON;                                      // turned on in another tab
+  api.putEmailConfig.mockRejectedValue(new ApiError(422, 'invalid_email_config', {
+    code: 'invalid_email_config', fields: { test_inbox_address: 'Enter an address first.' },
+  }));
+  await user.clear(box());
+  await user.click(saveButton());
+  await waitFor(() => expect(status()).toBe(onLine('tester@test.example.com')));
+  expect(toggle().checked).toBe(true);
+  expectTiedToBox('Enter an address first.');
+  expect(box().value).toBe('');
 });
 
 it('leaves things as they are when loading again fails too', async () => {

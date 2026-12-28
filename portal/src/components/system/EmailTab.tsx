@@ -12,6 +12,12 @@ import '../../styles/settings.css';   // .switch
 
 const SWITCH_LABEL = 'Send all email to a test inbox';
 
+function statusLine({ test_inbox_enabled: on, test_inbox_address: address }: EmailConfig): string {
+  if (!on) return 'Off: email goes to the real people.';
+  if (!address) return 'On, but there is no address: no email is sent from this environment.';
+  return `On: every email goes to ${address}. Nobody else receives email from this environment.`;
+}
+
 export default function EmailTab() {
   const [saved, setSaved] = useState<EmailConfig | null>(null);
   const [address, setAddress] = useState('');
@@ -55,11 +61,9 @@ export default function EmailTab() {
       setError(field
         ? { text: field, aboutAddress: true }
         : { text: readOnly ? e.message : 'Could not save the email settings.', aboutAddress: false });
-      if (!field) {
-        // It may have been saved and only the answer lost, so ask what is stored.
-        const stored = await getEmailConfig().catch(() => null);
-        if (stored) show(stored);
-      }
+      // The tab may be out of date, or the save went through and only its answer was lost.
+      const stored = await getEmailConfig().catch(() => null);
+      if (stored) show(stored);
       return null;
     } finally {
       setBusy(false);
@@ -126,11 +130,7 @@ export default function EmailTab() {
           </form>
           {error && <p id="sc-test-inbox-error" className="pf-error" role="alert">{error.text}</p>}
         </div>
-        <p className="sysconf-hint" role="status">
-          {saved.test_inbox_enabled
-            ? `On: every email goes to ${saved.test_inbox_address}. Nobody else receives email from this environment.`
-            : 'Off: email goes to the real people.'}
-        </p>
+        <p className="sysconf-hint" role="status">{statusLine(saved)}</p>
       </div>
     </div>
   );
