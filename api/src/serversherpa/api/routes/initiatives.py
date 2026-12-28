@@ -5,6 +5,7 @@ rows, 404 on anything else); writes stay globally anchored. People
 assignments and initiative↔initiative links live here too (the
 initiative is the aggregate root)."""
 
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -38,8 +39,9 @@ from serversherpa.imports.client_choices import ChoiceError, stored_choices
 from serversherpa.imports.ft_record import is_flagged
 from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.parsing import (
-    MAX_BYTES, build_template_csv, build_template_xlsx, template_columns,
+    MAX_BYTES, ImportFileError, build_template_csv, build_template_xlsx, template_columns,
 )
+from serversherpa.imports.upload_check import check_upload
 from serversherpa.labels.generate.refresh import LOCATION_FIELDS, queue_location_refresh
 from serversherpa.learning import assign as learning_assign
 from serversherpa.learning import codes as learning_codes
@@ -1379,6 +1381,11 @@ async def create_move_asset_import_job(
         raise _err(422, "file_too_large", limit=MAX_BYTES)
     if not content:
         raise _err(422, "empty_file")
+    try:
+        # before anything is stored: a raw F-T holds columns we never keep
+        await asyncio.to_thread(check_upload, filename, content)
+    except ImportFileError as exc:
+        raise _err(422, exc.code, **exc.extra) from None
 
     job = ImportJob(
         kind="move_assets", initiative_id=initiative_id,

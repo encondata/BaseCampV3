@@ -260,6 +260,28 @@ async def test_asset_check_runs_without_a_move(client, db, admin_hdrs, other_adm
     assert await db.scalar(select(func.count()).select_from(Asset)) == 0
 
 
+async def test_a_raw_file_is_refused_before_it_is_stored(
+        client, db, admin_hdrs, monkeypatch):
+    origin, destination = await make_sites(db)
+    draft = await new_draft(client, admin_hdrs, origin, destination)
+    stored = []
+
+    async def put(*args):
+        stored.append(args)
+
+    monkeypatch.setattr("serversherpa.api.routes.move_setup.put_object", put)
+    resp = await upload_assets(client, admin_hdrs, draft["id"],
+                               content=b"Serial Number,IDRAC IP,MGMT 3\nSN-1,10.0.0.1,x\n")
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == {"code": "sensitive_columns",
+                                     "columns": ["IDRAC IP", "MGMT 3"]}
+    assert stored == []
+    checks = select(func.count()).select_from(ImportJob).where(ImportJob.kind == "move_assets")
+    assert await db.scalar(checks) == 0
+    got = (await client.get(f"{BASE}/{draft['id']}", headers=admin_hdrs)).json()
+    assert got["payload"].get("assets") is None
+
+
 async def test_a_new_upload_replaces_the_previous_check(client, db, admin_hdrs):
     origin, destination = await make_sites(db)
     draft = await new_draft(client, admin_hdrs, origin, destination)

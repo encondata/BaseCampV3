@@ -4,6 +4,7 @@ run the From-To check without a move, and queue the create, which the import
 worker applies in one transaction. Admin bulk rank, a global actor, and
 initiatives/containers/trucks add; a draft is visible only to its creator."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -22,7 +23,8 @@ from serversherpa.imports import move_setup
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
 from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.naming import CRATE_MAX, TRUCK_MAX, NamingError, generate_names
-from serversherpa.imports.parsing import MAX_BYTES
+from serversherpa.imports.parsing import MAX_BYTES, ImportFileError
+from serversherpa.imports.upload_check import check_upload
 from serversherpa.logistics import bulk_create as container_create
 from serversherpa.services.audit import audit
 from serversherpa.services.initiatives import code_taken, ref_problem
@@ -195,6 +197,11 @@ async def upload_draft_assets(
         raise _err(422, "file_too_large", limit=MAX_BYTES)
     if not content:
         raise _err(422, "empty_file")
+    try:
+        # before anything is stored: a raw F-T holds columns we never keep
+        await asyncio.to_thread(check_upload, filename, content)
+    except ImportFileError as exc:
+        raise _err(422, exc.code, **exc.extra) from None
     check = await move_setup.new_check(
         db, job, filename=filename,
         options={"make_model_mode": make_model_mode, "generate_serials": generate_serials})

@@ -2,8 +2,15 @@
 
 import uuid
 
+import pytest
+from sqlalchemy import func, select
+
 from serversherpa.db.models import ImportJob, Person, PersonRole
-from serversherpa.imports.parsing import TEMPLATE_GUIDE, TEMPLATE_HEADERS
+from serversherpa.imports.parsing import (
+    TEMPLATE_GUIDE,
+    TEMPLATE_HEADERS,
+    build_template_xlsx,
+)
 from serversherpa.services.storage import get_object
 
 from .test_assets_api import login, make_login
@@ -55,6 +62,29 @@ async def test_create_job_validation_errors(client, db, seeded_user):
     assert resp.json()["detail"]["code"] == "empty_file"
     resp = await _upload(client, headers, iid, make_model_mode="yolo")
     assert resp.json()["detail"]["code"] == "invalid_make_model_mode"
+
+
+@pytest.mark.parametrize("content,filename,detail", [
+    (b"Serial Number,IDRAC IP,MGMT 3\nSN-1,10.0.0.1,x\n", "raw.csv",
+     {"code": "sensitive_columns", "columns": ["IDRAC IP", "MGMT 3"]}),
+    (b"Client F-T\nSerial Number\nSN-1\n", "raw.csv", {"code": "missing_serial_column"}),
+    (b"not really xlsx", "raw.xlsx", {"code": "invalid_xlsx"}),
+])
+async def test_a_raw_file_is_refused_before_it_is_stored(
+        client, db, seeded_user, monkeypatch, content, filename, detail):
+    headers = await login(client)
+    iid = await _move(client, headers)
+    stored = []
+
+    async def put(*args):
+        stored.append(args)
+
+    monkeypatch.setattr("serversherpa.api.routes.initiatives.put_object", put)
+    resp = await _upload(client, headers, iid, content=content, filename=filename)
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == detail
+    assert stored == []
+    assert await db.scalar(select(func.count()).select_from(ImportJob)) == 0
 
 
 async def test_permission_gate(client, db, seeded_user):
@@ -166,7 +196,7 @@ async def test_storage_key_never_embeds_the_uploaded_filename(
     assert await get_object(job.file_key) == CSV
 
     resp = await _upload(client, headers, iid, filename="Roster.XLSX",
-                         content=b"not really xlsx")
+                         content=build_template_xlsx())
     job = await db.get(ImportJob, uuid.UUID(resp.json()["id"]))
     assert job.file_key.endswith(".xlsx")
 

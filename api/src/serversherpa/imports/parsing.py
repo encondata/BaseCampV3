@@ -131,7 +131,7 @@ class ImportFileError(Exception):
         self.extra = extra
 
 
-def _cell(value: Any) -> str:
+def cell_text(value: Any) -> str:
     """Spreadsheet cells arrive as str/float/int/bool/None — normalize to
     trimmed text. Integral floats (openpyxl's 12.0) drop the .0 so
     numeric-looking text columns round-trip."""
@@ -142,16 +142,33 @@ def _cell(value: Any) -> str:
     return str(value).strip()
 
 
-def _check_serial_header(headers: list[str]) -> None:
+def check_serial_header(headers: list[str]) -> None:
     if not any(HEADER_MAP.get(h.lower()) == "serial_number" for h in headers):
         raise ImportFileError("missing_serial_column")
+
+
+def open_csv(content: bytes) -> csv.DictReader:
+    try:
+        return csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
+    except UnicodeDecodeError:
+        raise ImportFileError("invalid_csv") from None
+
+
+def open_xlsx(content: bytes):
+    """An openpyxl workbook opened read-only; the caller closes it."""
+    import openpyxl
+    try:
+        return openpyxl.load_workbook(io.BytesIO(content),
+                                      read_only=True, data_only=True)
+    except Exception:
+        raise ImportFileError("invalid_xlsx") from None
 
 
 def _numbered(raw_rows: list[dict], first_row: int,
               ) -> list[tuple[int, dict, dict]]:
     out: list[tuple[int, dict, dict]] = []
     for i, raw in enumerate(raw_rows):
-        text_row = {(k or "").strip(): _cell(v) for k, v in raw.items()
+        text_row = {(k or "").strip(): cell_text(v) for k, v in raw.items()
                     if (k or "").strip()}
         canonical = {c: "" for c in CANONICAL}
         for header, value in text_row.items():
@@ -169,29 +186,21 @@ def parse_upload(filename: str, content: bytes,
         raise ImportFileError("file_too_large", limit=MAX_BYTES)
     name = filename.lower()
     if name.endswith(".csv"):
-        try:
-            reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
-        except UnicodeDecodeError:
-            raise ImportFileError("invalid_csv") from None
+        reader = open_csv(content)
         if reader.fieldnames is None:
             raise ImportFileError("invalid_csv")
-        _check_serial_header([f.strip() for f in reader.fieldnames if f])
+        check_serial_header([f.strip() for f in reader.fieldnames if f])
         rows = [{(k or "").strip(): v for k, v in r.items() if k}
                 for r in reader]
         return _numbered(rows, first_row=2)
     if name.endswith((".xlsx", ".xls")):
-        import openpyxl
-        try:
-            wb = openpyxl.load_workbook(io.BytesIO(content),
-                                        read_only=True, data_only=True)
-        except Exception:
-            raise ImportFileError("invalid_xlsx") from None
+        wb = open_xlsx(content)
         ws = wb.worksheets[0]
         lines = ws.iter_rows(values_only=True)
-        header = [_cell(h) for h in (next(lines, None) or tuple())]
+        header = [cell_text(h) for h in (next(lines, None) or tuple())]
         if not any(header):
             raise ImportFileError("invalid_xlsx")
-        _check_serial_header([h for h in header if h])
+        check_serial_header([h for h in header if h])
         rows = [{h: v for h, v in zip(header, line) if h} for line in lines]
         return _numbered(rows, first_row=2)
     raise ImportFileError("unsupported_file")
