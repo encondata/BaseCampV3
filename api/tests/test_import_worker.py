@@ -619,3 +619,19 @@ async def test_run_forever_survives_a_failing_sweep(db, monkeypatch):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_commit_keeps_the_clients_row_numbers_and_column_names(db):
+    content = (b"Serial Number,Destination Rack\n"
+               b"SN-W1,BJ08\nSN-W2,BJ09\n")
+    job_id, ini_id = await _job(db, phase="commit", content=content, options={
+        "header_row": 3, "only_rows": [5],
+        "ft_names": {"Serial Number": "S/N", "Destination Rack": "Future Rack"}})
+    assert await run_once(get_sessionmaker()) is True
+    job = await db.get(ImportJob, job_id)
+    assert job.status == "completed"
+    assert [d["row"] for d in job.results["details"]] == [5]
+    assoc = await db.scalar(select(InitiativeAsset).where(
+        InitiativeAsset.initiative_id == ini_id))
+    assert assoc.destination_rack == "BJ09"
+    assert assoc.raw_ft == {"S/N": "SN-W2", "Future Rack": "BJ09"}

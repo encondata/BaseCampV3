@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from serversherpa.api.schemas import MoveSetupMoveIn
 from serversherpa.db.models import ImportJob
 from serversherpa.imports.client_choices import flagged_owners
-from serversherpa.imports.move_assets import parse_row, run_import
+from serversherpa.imports.move_assets import rows_from_file, run_import
 from serversherpa.imports.naming import (
     CRATE_MAX,
     TRUCK_MAX,
@@ -39,7 +39,7 @@ from serversherpa.imports.naming import (
     clash_sentence,
     generate_names,
 )
-from serversherpa.imports.parsing import ImportFileError, parse_upload
+from serversherpa.imports.parsing import ImportFileError
 from serversherpa.logistics.bulk_create import (
     ContainerBulkError,
     check_tags,
@@ -325,18 +325,15 @@ async def prepare(db: AsyncSession, job: ImportJob) -> Plan:
     rows, mode, filename, choices = None, "fuzzy", "", {}
     if payload.get("assets") is not None:
         check = await check_job(db, payload)
+        opts = check.options or {}
         try:
             content = await get_object(check.file_key)
-            numbered = parse_upload(check.filename, content)
+            rows = rows_from_file(check.filename, content, opts)
         except ImportFileError:
             raise SetupFailed("setup_invalid", [FILE_UNREADABLE]) from None
         except Exception:
             logger.exception("move setup %s: stored From-To file unreadable", job.id)
             raise SetupFailed("setup_invalid", [FILE_UNREADABLE]) from None
-        opts = check.options or {}
-        rows = [parse_row(n, canonical, raw,
-                          generate_serials=bool(opts.get("generate_serials")))
-                for n, canonical, raw in numbered]
         mode = str(opts.get("make_model_mode") or "fuzzy")
         filename = check.filename
         choices = dict(opts.get("client_choices") or {})

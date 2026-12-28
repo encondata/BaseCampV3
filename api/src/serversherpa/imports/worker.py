@@ -58,9 +58,13 @@ from serversherpa.imports.jobs import (
     sweep_stale,
     waited_too_long,
 )
-from serversherpa.imports.move_assets import assign_generated_serials, parse_row, run_import
+from serversherpa.imports.move_assets import (
+    assign_generated_serials,
+    rows_from_file,
+    run_import,
+)
 from serversherpa.imports.notices import JobDone, count_left_out, notify_job_done, writes_data
-from serversherpa.imports.parsing import ImportFileError, parse_upload
+from serversherpa.imports.parsing import ImportFileError
 from serversherpa.services.storage import get_object
 
 logger = logging.getLogger("serversherpa.imports.worker")
@@ -183,17 +187,13 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
         finish(job, "failed", "file_unreadable")
         await db.commit()
         return
+    opts = job.options or {}
     try:
-        numbered = parse_upload(job.filename, content)
+        parsed = rows_from_file(job.filename, content, opts)
     except ImportFileError as exc:
         finish(job, "failed", exc.code)
         await db.commit()
         return
-
-    opts = job.options or {}
-    parsed = [parse_row(n, canonical, raw,
-                        generate_serials=bool(opts.get("generate_serials")))
-              for n, canonical, raw in numbered]
 
     only_rows = set(opts.get("only_rows") or [])
     if only_rows:

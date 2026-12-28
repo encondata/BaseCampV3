@@ -370,3 +370,19 @@ async def test_sweep_leaves_old_bulk_updates_that_are_past_preview(db):
         kept = await reload(job.id)
         assert (kept.status, kept.error, kept.payload) == (
             job.status, None, [{"row": 2, "cells": {}}])
+
+
+async def test_create_keeps_the_clients_column_names(client, db, admin_hdrs):
+    draft, _, _ = await full_draft(client, db, admin_hdrs)
+    check = await db.scalar(select(ImportJob).where(ImportJob.kind == "move_assets"))
+    check.options = {**check.options, "header_row": 4,
+                     "ft_names": {"Serial Number": "S/N"}}
+    await db.commit()
+    await queue(client, admin_hdrs, draft["id"])
+    assert await run_once(get_sessionmaker()) is True
+    done = await reload(draft["id"])
+    assert done.status == "completed"
+    assert [d["row"] for d in done.results["assets"]["details"]] == [5, 6]
+    assocs = (await db.scalars(select(InitiativeAsset))).all()
+    assert assocs and all("S/N" in a.raw_ft and "Serial Number" not in a.raw_ft
+                          for a in assocs)

@@ -4,7 +4,7 @@ import re
 
 from serversherpa.imports.move_assets import (
     PRIORITY_MAX, new_generated_serial, parse_row,
-    resolve_make_model_for_creation,
+    resolve_make_model_for_creation, rows_from_file,
 )
 
 
@@ -92,3 +92,33 @@ def test_pods_parse_stripped_and_blank_is_none():
                     generate_serials=False)
     assert out["source_pod"] == "14"
     assert out["destination_pod"] is None
+
+
+def test_owner_comes_only_from_the_owner_column():
+    content = b"Serial Number,Owner (client)\nSN-1,Bob\n"
+    [row] = rows_from_file("a.csv", content, {})
+    assert row["owner"] is None
+    assert row["raw_ft"] == {"Serial Number": "SN-1", "Owner (client)": "Bob"}
+    assert row["present"] == {"serial_number"}
+
+
+def test_rows_from_file_reads_the_job_options():
+    content = b"Serial Number,Destination Rack,Owner,Owner (client)\n,BJ08,,Bob\n"
+    options = {"generate_serials": True, "header_row": 5, "ft_names": {
+        "Serial Number": None, "Destination Rack": "Future Rack",
+        "Owner": "DCIM/Ownership", "Owner (client)": "Owner"}}
+    [row] = rows_from_file("a.csv", content, options)
+    assert row["row"] == 6
+    assert row["serial_generated"] is True
+    assert row["destination_rack"] == "BJ08"
+    assert row["owner"] is None
+    assert row["raw_ft"] == {
+        "Future Rack": "BJ08", "DCIM/Ownership": "", "Owner": "Bob"}
+    # judged by our headers, blank or not, never by the client's names
+    assert row["present"] == {"serial_number", "destination_rack", "owner"}
+
+
+def test_parse_row_without_present_counts_every_column():
+    from serversherpa.imports.parsing import CANONICAL
+    out = parse_row(2, _canonical(serial_number="s"), {}, generate_serials=False)
+    assert out["present"] == frozenset(CANONICAL)

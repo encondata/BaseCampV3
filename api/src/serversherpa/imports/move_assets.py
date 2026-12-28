@@ -28,6 +28,7 @@ from serversherpa.assets.model_index import (
 )
 from serversherpa.clientgroups.service import rematch_rows
 from serversherpa.db.models import Asset, AssetModel, Client, Initiative, InitiativeAsset
+from serversherpa.imports.parsing import CANONICAL, client_row, parse_upload, present_fields
 from serversherpa.labels.generate.refresh import location_of, queue_location_refresh
 from serversherpa.racks.recheck import recheck_placement
 
@@ -79,8 +80,12 @@ def _float(text: str) -> float | None:
 
 
 def parse_row(n: int, canonical: dict, raw: dict, *,
-              generate_serials: bool) -> dict:
-    """One spreadsheet row -> typed import row, or an error entry."""
+              generate_serials: bool,
+              present: frozenset[str] | None = None) -> dict:
+    """One spreadsheet row -> typed import row, or an error entry.
+
+    present names the canonical fields the file has a column for
+    (parsing.present_fields); None means every one of them."""
     serial = canonical["serial_number"].strip()
     name_raw = canonical["asset_name"].strip()
     serial_generated = False
@@ -145,8 +150,25 @@ def parse_row(n: int, canonical: dict, raw: dict, *,
         "vendor_involved": bool(canonical["vendor_involvement"].strip()),
         "cable_info": cable_info,
         "raw_ft": raw,
+        "present": frozenset(CANONICAL) if present is None else present,
         "notes": notes,
     }
+
+
+def rows_from_file(filename: str, content: bytes,
+                   options: dict | None) -> list[dict]:
+    """The stored From-To file as typed rows, read with its job's options:
+    header_row and ft_names (both absent for a file already in our template)
+    keep the client's row numbers and column names. Raises ImportFileError
+    when the whole file is unreadable."""
+    opts = options or {}
+    numbered = parse_upload(filename, content,
+                            header_row=int(opts.get("header_row") or 1))
+    names = opts.get("ft_names")
+    generate = bool(opts.get("generate_serials"))
+    return [parse_row(n, canonical, client_row(raw, names) if names else raw,
+                      generate_serials=generate, present=present_fields(raw))
+            for n, canonical, raw in numbered]
 
 
 class _SimAsset:

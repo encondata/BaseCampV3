@@ -193,8 +193,26 @@ def _numbered(raw_rows: list[dict], first_row: int,
     return out
 
 
-def parse_upload(filename: str, content: bytes,
+def present_fields(raw: dict) -> frozenset[str]:
+    """The canonical fields whose header is in the row, blank or not: the
+    columns of ours that the file carries at all."""
+    return frozenset(field for header in raw
+                     if (field := HEADER_MAP.get(header.lower())))
+
+
+def client_row(raw: dict, names: dict[str, str | None]) -> dict:
+    """The row under the client's own column names. `names` maps a header in
+    the uploaded file to theirs; None drops the column (one we added), and a
+    header that is not listed keeps its own name."""
+    return {theirs: value for header, value in raw.items()
+            if (theirs := names.get(header, header)) is not None}
+
+
+def parse_upload(filename: str, content: bytes, *, header_row: int = 1,
                  ) -> list[tuple[int, dict, dict]]:
+    """Numbered rows from a file whose header is its first line. header_row is
+    the line the header had in the client's own file (a cleaned F-T moves it
+    to the top), so row numbers stay theirs."""
     if len(content) > MAX_BYTES:
         raise ImportFileError("file_too_large", limit=MAX_BYTES)
     name = filename.lower()
@@ -205,7 +223,7 @@ def parse_upload(filename: str, content: bytes,
         check_serial_header([f.strip() for f in reader.fieldnames if f])
         rows = [{(k or "").strip(): v for k, v in r.items() if k}
                 for r in reader]
-        return _numbered(rows, first_row=2)
+        return _numbered(rows, first_row=header_row + 1)
     if name.endswith((".xlsx", ".xls")):
         wb = open_xlsx(content)
         ws = wb.worksheets[0]
@@ -215,7 +233,7 @@ def parse_upload(filename: str, content: bytes,
             raise ImportFileError("invalid_xlsx")
         check_serial_header([h for h in header if h])
         rows = [{h: v for h, v in zip(header, line) if h} for line in lines]
-        return _numbered(rows, first_row=2)
+        return _numbered(rows, first_row=header_row + 1)
     raise ImportFileError("unsupported_file")
 
 
