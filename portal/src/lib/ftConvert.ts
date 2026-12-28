@@ -307,77 +307,32 @@ function columnsUnderSensitive(
   return reached;
 }
 
-/** What a row above the header of a second table is. 'serial': an asset, by its
- *  serial. 'asset': one by the rest of the row, which a row of switch names with
- *  a label can look like. 'title': surely titles, with DATA, MGMT or IP where the
- *  list has no column, or in a row with no name and no serial. 'other': the rest,
- *  titles too, as far as anyone can tell. */
-type RowKind = 'serial' | 'asset' | 'title' | 'other';
-
-/** Tells an asset's row from a title row of a second table, which can have a
- *  number in it too (DC1). `header` is the list's own, and `second` that
- *  table's. Titles stand over groups of columns, so their row fills fewer
- *  cells than a header. */
-function rowKind(header: string[], second: string[], template: MoveAssetTemplateColumn[]): (row: string[]) => RowKind {
-  const filled = (row: string[]) => row.filter((v) => v !== '').length;
-  const labels = Math.min(filled(header), filled(second));
-  const like = (field: string) => header.map((h) => ourField(h, template) === field || keywordField(h) === field);
-  const isSerial = like('serial_number');
-  const isName = like('asset_name');
-  const named = isSerial.includes(true) || isName.includes(true);
-  return (row) => {
-    if (row.some((v, c) => !header[c] && sensitiveKind(v))) return 'title';
-    if (named && !row.some((v, c) => v && (isSerial[c] || isName[c]))) return row.some(sensitiveKind) ? 'title' : 'other';
-    if (filled(row) * 2 <= labels || !row.some(isValue)) return 'other';
-    if (row.some((v, c) => isSerial[c] && isValue(v))) return 'serial';
-    // a word like MGMT can be an asset's role, but with no serial to say so only in a full row
-    const plain = isSerial.includes(true) ? !row.some(sensitiveKind) : !row.some(isBareSensitiveLabel) || filled(row) >= labels;
-    return plain ? 'asset' : 'other';
-  };
-}
-
-/** The first row of a second table's titles, given its header: all the rows
- *  above that up to an asset's. With no serial, a row only looks like an
- *  asset's: it is switch names when a row of sure titles stands above it, with
- *  no asset with a serial between them. */
-function firstTitleRow(rows: string[][], headerIndex: number, secondHeader: number, template: MoveAssetTemplateColumn[]): number {
-  const kindOf = rowKind(rows[headerIndex], rows[secondHeader], template);
-  let top = secondHeader;
-  let ended = false;
-  for (let r = secondHeader - 1; r > headerIndex; r--) {
-    const kind = kindOf(rows[r]);
-    if (kind === 'serial') break;
-    if (kind === 'asset') ended = true;
-    else if (kind === 'title') ended = false;
-    if (!ended) top = r;
-  }
-  return top;
-}
-
-/** The columns with a DATA, MGMT or IP heading of a second table over them, by
+/** The columns with a DATA, MGMT or IP title of a second table over them, by
  *  index, and the client's number of the row it is in. `headerIndex` is the
  *  list's own header; `row` and `header` are the `secondTableRow` and
- *  `secondTableHeader` of a Conversion. That table's titles are all the rows
- *  above its header up to an asset's: `row` can be below them, as a title row
- *  that also says SOURCE was read as an asset. They reach as far as the first
- *  table's do, and as there not over a column that is ours by its own header.
- *  From `row` on, a cell that is such a heading always counts for its own
+ *  `secondTableHeader` of a Conversion. Titles are looked for from `row` on and
+ *  in the three filled rows above it, up to an asset with a serial number. They
+ *  count as a first table's do, but only for columns in which this table has
+ *  something. From `row` on, a cell with such a title always counts for its own
  *  column. */
 export function secondTableHeadings(
   sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
-  const top = firstTitleRow(sheet.rows, headerIndex, header - 1, template);
-  const rows = sheet.rows.slice(top);
-  const merges = sheet.merges.map(({ s, e }) => (
-    { s: { c: s.c, r: s.r - top }, e: { c: e.c, r: e.r - top } }));
-  const ownHeader = header - 1 - top;
+  const isSerial = sheet.rows[headerIndex].map((h) => [ourField(h, template), keywordField(h)].includes('serial_number'));
+  const hasSerial = (r: number) => sheet.rows[r].some((v, c) => isSerial[c] && isValue(v));
+  let top = row - 1;
+  for (let r = top - 1, left = 3; r > headerIndex && left > 0 && !hasSerial(r); r--) {
+    if (!isBlankRow(sheet.rows[r])) { top = r; left--; }
+  }
+  const rows = sheet.rows.map((cells, r) => (r < top ? [] : cells));
   const headings = new Map<number, number>();
-  const body = tableBody(rows, ownHeader, template).rows;
-  for (const [c, r] of columnsUnderSensitive({ ...sheet, rows, merges }, ownHeader, body)) {
-    if (!ourField(rows[ownHeader]?.[c] ?? '', template)) headings.set(c, top + r + 1);
+  const body = tableBody(rows, header - 1, template).rows;
+  const isUsed = (c: number) => [rows[header - 1], ...body].some((cells) => cells[c]);
+  for (const [c, r] of columnsUnderSensitive({ ...sheet, rows }, header - 1, body)) {
+    if (isUsed(c) && !ourField(rows[header - 1][c] ?? '', template)) headings.set(c, r + 1);
   }
   for (let r = row; r <= header; r++) {
-    sheet.rows[r - 1].forEach((v, c) => { if (sensitiveKind(v)) headings.set(c, r); });
+    rows[r - 1].forEach((v, c) => { if (sensitiveKind(v)) headings.set(c, r); });
   }
   return headings;
 }

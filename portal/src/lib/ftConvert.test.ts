@@ -1154,6 +1154,7 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     ['a typed title, up to the next one', [['', '', 'MGMT', '', 'DATA'], ['Device Name', 'Serial', 'Switch', 'Port', 'Port'], asset], [], { C: 4, D: 4, E: 4, F: 4 }],
     ['the header rather than the title over it', [['', '', 'MGMT', ''], ['Device Name', 'Serial', 'iLO IP', 'Port'], asset.slice(0, 4)], [], { C: 5, D: 4 }],
     ['no column that is ours by its own header', [['', '', 'MGMT', '', ''], ['Device Name', 'Serial', 'Switch', 'Port', 'Owner'], asset.slice(0, 5)], [], { C: 4, D: 4 }],
+    ['the column of a title that joined with the header, also when it is ours', [['', '', 'MGMT', ''], ['Device Name', 'Serial', 'Owner', 'Port'], asset.slice(0, 4)], [], { C: 4, D: 4 }],
   ])('are found: %s', (_, table, merges, expected) => {
     expect(headings(table, merges)).toEqual(expected);
   });
@@ -1169,10 +1170,10 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
     expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
     expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
-    // with a serial it is an asset, unless it fills no more than half of the columns
     expect(headings([['web-03', 'SN9', 'MGMT', ''], ...table])).toEqual({});
     expect(headings([['DC1', '', 'MGMT', 'SITE2'], ...table])).toEqual({ C: 4 });
-    expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
+    // a number right over the serials reads like an asset's
+    expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({});
     // the list has DATA 1 over the third column, and no asset with a number
     const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');
     expect(conv.secondTableRow).toBe(3);
@@ -1191,42 +1192,26 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     expect(under(['Hostname', 'Parent S/N', 'Asset Code', 'Role'], ['web-02', '', 'SN2', 'MGMT'], alias)).toBe(0);
   });
 
-  it('are looked for no further up than an asset with a remark where the list has no heading', () => {
-    const { sheet } = fromFile([['Hostname', 'S/N', 'Role'], ['web-01', '', 'MGMT'], ['web-02', 'SN2', 'App', 'spare'],
-      ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
-    expect(secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size).toBe(0);
-  });
-
-  it('are looked for up to an asset in a list with no names or serials too', () => {
-    const { sheet } = fromFile([['Make', 'Model', 'Role', 'Zone'], ['Dell', 'R740', 'MGMT', ''], ['Dell', 'R740', 'App', 'z2'],
-      ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
-    expect(secondTableHeadings(sheet, 0, 4, 4, TEMPLATE).size).toBe(0);
-  });
-
-  it('are looked for past a row with nothing in the columns of names and serials, ours or like ours', () => {
-    const alias = TEMPLATE.map((t) => (t.field === 'asset_name' ? { ...t, aliases: ['gear'] } : t));
-    for (const [name, template] of [['Asset Name', TEMPLATE], ['Host', TEMPLATE], ['S/N', TEMPLATE], ['Gear', alias]] as const) {
-      const { sheet } = fromFile([[name, 'Make', 'Role', 'Zone'], ['web-01', 'Dell', 'App', 'z1'], ['', '', 'DATA', ''],
-        ['', 'SW1', 'SW2', 'SW3'], ['Device Name', 'Serial', 'Port 1', 'Port 2'], asset.slice(0, 4)], [], 'xlsx');
-      expect([...secondTableHeadings(sheet, 0, 5, 5, template).keys()]).toEqual([2, 3]);
-    }
-  });
-
-  it('are looked for past a row with a label up to a title that is surely one, and from there up to an asset', () => {
-    const LIST = [['Hostname', 'S/N', 'Role', 'Zone', 'Room'], ['web-01', '', 'MGMT', 'z1', 'r1'], ['web-02', '', 'App', 'z2', 'r2']];
-    const under = (list: string[][], ...above: string[][]) => {
-      const rows = [...list, ...above, ['Switch', '', 'SW1', 'SW2', 'SW3'], ['Device Name', 'Serial', 'Rack', 'Port 1', 'Port 2'], asset.slice(0, 5)];
-      return [...secondTableHeadings(fromFile(rows, [], 'xlsx').sheet, 0, rows.length - 1, rows.length - 1, TEMPLATE).keys()];
+  it('are looked for in the three filled rows above it, the blank ones not counted', () => {
+    const under = (...rows: string[][]) => {
+      const sheet = sheetOf([['Hostname', 'Make', 'Notes', 'Zone'], ['web-01', 'Dell', 'n1', 'z1'], ['', '', 'DATA', ''], ...rows,
+        ['Device Name', 'Serial', 'Switch', 'Port'], asset.slice(0, 4)]);
+      return [...secondTableHeadings(sheet, 0, sheet.rows.length - 1, sheet.rows.length - 1, TEMPLATE)];
     };
-    expect(under(LIST, ['', '', '', 'DATA', ''])).toEqual([3, 4]);
-    // the title is over a column the list has no heading for, or has a label too
-    expect(under([['Hostname', 'S/N', 'Role'], ...LIST.slice(1).map((r) => r.slice(0, 3))], ['SOURCE', '', '', 'DATA', ''])).toEqual([3, 4]);
-    // an asset with a serial is between them, or the word can be the role of one with none
-    expect(under(LIST, ['', '', '', 'DATA', ''], ['web-03', 'SN3', 'App', 'z3', 'r3'])).toEqual([]);
-    expect(under(LIST)).toEqual([]);
-    // a row with no name, no serial and no such word is no title for sure
-    for (const gap of [[], ['', '', 'Spares', '', '']]) {
-      expect(under([LIST[0], LIST[2], LIST[1], gap, ['web-03', '', 'App', 'z3', 'r3']])).toEqual([]);
+    const names = ['', '', 'SW1', 'SW2'];
+    const blank = ['', '', '', ''];
+    expect(under(names, names)).toEqual([[2, 3], [3, 3]]);
+    expect(under(blank, names, blank, blank, names, blank)).toEqual([[2, 3], [3, 3]]);
+    expect(under(names, names, names)).toEqual([]);
+    // MGMT joined with the header under it, and is not one of the three
+    expect(headings([['', '', 'DATA', ''], names, names, ['', '', '', 'MGMT'], ['Device Name', 'Serial', 'Switch', 'Port'], asset.slice(0, 4)]))
+      .toEqual({ C: 4, D: 7 });
+  });
+
+  it('count only for the columns in which that table has a heading or a value', () => {
+    for (const merges of [[], ['C5:F5']]) {
+      expect(headings([['web-03', 'N/A', 'x', 'y', 'z', 'zz'], ['SOURCE', '', 'DATA', '', '', ''],
+        ['Device Name', 'Serial', 'Switch', '', '', ''], ['core-01', 'SN3', '', 'gi1', '', '']], merges)).toEqual({ C: 5, D: 5 });
     }
   });
 
