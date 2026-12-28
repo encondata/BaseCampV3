@@ -341,12 +341,28 @@ describe('suggestMapping', () => {
     const headers = ['DATA 1', 'DATA1', 'MGMT 2', 'Data 1', 'Mgmt 1', 'Data Port Position', 'Host IP', 'iDRAC Name'];
     expect(suggestMapping(headers.map((h, i) => col(i, h)), TEMPLATE)).toEqual({});
   });
-  it('suggests nothing for a column of addresses, unless its header is ours', () => {
+  it('takes a column of addresses for the asset name only when its header is ours', () => {
     const ips = { ipValues: true };
     expect(suggestMapping([col(0, 'Hostname', ips)], TEMPLATE)).toEqual({});
+    expect(suggestMapping([col(0, 'Name', ips)], TEMPLATE)).toEqual({});
     expect(suggestMapping([col(0, 'asset name', ips)], TEMPLATE)).toEqual({ 0: 'Asset Name' });
     // the importer does not accept this spelling, although it reads the same
     expect(suggestMapping([col(0, 'Asset-Name', ips)], TEMPLATE)).toEqual({});
+    // and it leaves the name to the next column
+    expect(suggestMapping([col(0, 'Host', ips), col(1, 'Name')], TEMPLATE)).toEqual({ 1: 'Asset Name' });
+  });
+  it('still suggests a rack whose names look like addresses', () => {
+    const cols = sourceColumns([['Current Rack', 'Future Rack'], ['14.2.3.10', '14.2.3.11'], ['14.2.4.1', '9.1.1.2']], 0);
+    expect(cols.map((c) => c.ipValues)).toEqual([true, true]);
+    expect(suggestMapping(cols, TEMPLATE)).toEqual({ 0: 'Source Rack', 1: 'Destination Rack' });
+  });
+  it('suggests nothing for a column with no header, whatever its position is called', () => {
+    const header = Array.from({ length: 21 }, (_, i) => (i === 20 ? '' : `Extra ${i}`));
+    const cols = sourceColumns([header, header.map(() => 'x')], 0);
+    expect(cols[20]).toMatchObject({ header: 'Column U', unnamed: true });
+    expect(suggestMapping(cols, TEMPLATE)).toEqual({});
+    // a header the client typed that way is still read
+    expect(suggestMapping([col(20, 'Column U')], TEMPLATE)).toEqual({ 20: 'Source RU' });
   });
 });
 

@@ -255,8 +255,10 @@ function specificField(header: string): string | null {
 }
 
 /** A target for each column whose header suggests one. A DATA, MGMT or IP
- *  column never gets one, even spelled like ours, and a column of addresses
- *  only when its header is ours: saving those is a person's choice. */
+ *  column never gets one, even spelled like ours, and a host or name column
+ *  full of addresses is the asset name only when its header is ours: saving
+ *  those is a person's choice. Other columns of what look like addresses keep
+ *  theirs, because rack names can read that way (14.2.3.10). */
 export function suggestMapping(columns: SourceColumn[], template: MoveAssetTemplateColumn[]): ColumnMapping {
   const byName = new Map<string, string>();
   for (const t of template) {
@@ -266,22 +268,24 @@ export function suggestMapping(columns: SourceColumn[], template: MoveAssetTempl
     }
   }
   const byField = new Map(template.map((t) => [t.field, t.header]));
+  const assetName = byField.get('asset_name');
   const mapping: ColumnMapping = {};
   const taken = new Set<string>();
   const assign = (col: SourceColumn, header: string | undefined) => {
     if (!header || taken.has(header) || mapping[col.index]) return;
+    if (header === assetName && col.ipValues && !ourField(col.header, template)) return;
     mapping[col.index] = header;
     taken.add(header);
   };
-  const open = columns.filter((c) =>
-    !sensitiveKind(c.header) && (!c.ipValues || ourField(c.header, template)));
+  // "Column U" is a position, not a rack unit
+  const open = columns.filter((c) => !c.unnamed && !sensitiveKind(c.header));
   for (const c of open) assign(c, byName.get(normalize(c.header)));
   for (const c of open) {
     const f = specificField(c.header);
     assign(c, f ? byField.get(f) : undefined);
   }
   for (const c of open) {
-    const f = keywordRules(c.header, ['name'], taken.has(byField.get('asset_name') ?? ''));
+    const f = keywordRules(c.header, ['name'], taken.has(assetName ?? ''));
     assign(c, f ? byField.get(f) : undefined);
   }
   return mapping;
