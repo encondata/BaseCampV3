@@ -39,7 +39,7 @@ const keyOf = (col: SourceColumn) => col.header.toLowerCase();
 const ownField = (col: SourceColumn, template: MoveAssetTemplateColumn[]): string | null =>
   (sensitiveKind(col.header) ? null : ourField(col.header, template));
 
-/** A DATA or MGMT column: all that is remembered of a file in our own template. */
+/** A DATA or MGMT column, theirs or ours: all that is remembered of a file in our own template. */
 const isCable = (header: string): boolean => {
   const kind = sensitiveKind(header);
   return kind === 'data' || kind === 'mgmt';
@@ -47,11 +47,12 @@ const isCable = (header: string): boolean => {
 
 /** Whether a column that matched without a question needs one after all: it is
  *  known only by its position, which can shift, or it may hold what we never
- *  keep. Racks can be named like addresses, and to save a DATA or MGMT column
- *  was a choice about exactly that. */
-const needsLook = (col: SourceColumn, field: string): boolean =>
-  col.unnamed || col.underSensitive
-  || (col.ipValues && field !== 'source_rack' && field !== 'destination_rack' && !isCable(col.header));
+ *  keep. Racks can be named like addresses, and to save a DATA or MGMT column,
+ *  or one under such a title as Data or Mgmt, was a choice about exactly that. */
+const needsLook = (col: SourceColumn, target: MoveAssetTemplateColumn): boolean =>
+  col.unnamed
+  || (col.underSensitive && !isCable(target.header))
+  || (col.ipValues && !['source_rack', 'destination_rack'].includes(target.field) && !isCable(col.header));
 
 /** Match a file's columns the way the move's last versions were: the saved
  *  columns first, then those spelled like ours, then suggestions for the rest.
@@ -67,11 +68,11 @@ export function applyMatches(
   const taken = new Set<string>();
   const check: number[] = [];
   const match = (col: SourceColumn, field: string): boolean => {
-    const target = targetsFor(col, template).find((t) => t.field === field)?.header;
-    if (!target || taken.has(target)) return false;
-    mapping[col.index] = target;
-    taken.add(target);
-    if (needsLook(col, field)) check.push(col.index);
+    const target = targetsFor(col, template).find((t) => t.field === field);
+    if (!target || taken.has(target.header)) return false;
+    mapping[col.index] = target.header;
+    taken.add(target.header);
+    if (needsLook(col, target)) check.push(col.index);
     return true;
   };
 

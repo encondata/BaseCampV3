@@ -252,7 +252,17 @@ describe('applyMatches', () => {
       expect(applied).toMatchObject({ remembered: [0], check: [1], complete: false });
     });
 
-    it('asks about a column that stands under a MGMT title', () => {
+    it('passes a port column under a title that a person matched to Data or Mgmt, until it holds addresses', () => {
+      for (const target of ['Data 1', 'Mgmt 1']) {
+        const ports = nextVersion('Port', target, ['sw1:1', 'sw1:2'], 'DATA');
+        expect(ports.column.underSensitive).toBe(true);
+        expect(ports.applied).toMatchObject({ remembered: [0, 1], check: [], complete: true });
+        expect(nextVersion('Port', target, ['10.1.2.3', '10.1.2.4'], 'DATA').applied)
+          .toMatchObject({ remembered: [0, 1], check: [1], complete: false });
+      }
+    });
+
+    it('asks about a column under a MGMT title that is matched to anything else', () => {
       const { column, applied } = nextVersion('Console', 'Asset Name', ['web-01', 'web-02'], 'MGMT');
       expect(column).toMatchObject({ underSensitive: true, ipValues: false });
       expect(applied).toMatchObject({ remembered: [0, 1], check: [1], complete: false });
@@ -299,8 +309,7 @@ describe('applyMatches', () => {
     const picks = { 'Serial Number': 'Serial Number', Port: 'Data 1' };
     const applied = applyMatches(columns, TEMPLATE, saveVersion(saved, columns, picks));
     expect(picksOf(columns, applied.mapping)).toEqual(picks);
-    // the title still says it can hold ports, so a match under it asks each time
-    expect(applied).toMatchObject({ remembered: [1, 2], check: [2], fresh: [], complete: false });
+    expect(applied).toMatchObject({ remembered: [1, 2], check: [], fresh: [], complete: true });
   });
 
   describe('of a file in our own template', () => {
