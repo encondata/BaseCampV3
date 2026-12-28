@@ -77,6 +77,32 @@ def test_a_target_filled_by_a_column_spelled_like_ours_drops_the_old_match():
     assert targets(out) == {"notes": None}
 
 
+def test_a_column_set_back_to_our_own_name_forgets_its_old_match():
+    """Version 2 undoes version 1: Owner is matched to itself again, which
+    shows only in last_targets. Version 3 then reads the same as version 2."""
+    first = merged(None, version({"Owner": None, "DCIM/Ownership": "owner"}, ["owner"]))
+    assert targets(first) == {"owner": None, "dcim/ownership": "owner"}
+    undone = version({"DCIM/Ownership": None}, ["owner"])
+    second = merged(first, undone)
+    assert targets(second) == {"dcim/ownership": None}
+    assert targets(merged(second, undone)) == {"dcim/ownership": None}
+
+
+def test_a_column_moved_to_another_target_and_back_forgets_it_too():
+    first = merged(None, version({"Owner": "disposition"}, ["disposition"]))
+    assert targets(merged(first, version({}, ["owner"]))) == {}
+
+
+@pytest.mark.parametrize("columns,last_targets", [
+    pytest.param({"DCIM/Ownership": "owner"}, ["owner"], id="a listed column fills owner"),
+    pytest.param({"Notes": None}, ["serial_number"], id="nothing fills owner"),
+    pytest.param({"Data 1": None}, None, id="a file in our template"),
+])
+def test_our_own_name_on_skip_stays_while_it_may_still_be_meant(columns, last_targets):
+    first = merged(None, version({"Owner": None, "DCIM/Ownership": "owner"}, ["owner"]))
+    assert targets(merged(first, version(columns, last_targets)))["owner"] is None
+
+
 def test_a_file_in_our_template_leaves_the_last_raw_version_as_it_was():
     out = merged(SAVED, version({"Data 1": None}, last_targets=None, sheet="Move Assets"))
     assert targets(out) == {"future rack": "destination_rack", "notes": None, "data 1": None}

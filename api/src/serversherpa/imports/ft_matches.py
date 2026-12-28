@@ -22,7 +22,7 @@ from datetime import datetime
 from pydantic import ValidationError
 
 from serversherpa.api.schemas import FtUploadIn
-from serversherpa.imports.parsing import ImportFileError
+from serversherpa.imports.parsing import HEADER_MAP, ImportFileError
 
 
 def read_field(ft: str | None) -> FtUploadIn | None:
@@ -48,16 +48,20 @@ def merge(saved: dict | None, new: dict, *, person_id: uuid.UUID, now: datetime)
     """The saved matches with a version's joined to them, as a new object.
 
     The version's columns replace saved ones with the same key. The other saved
-    columns stay, for a later version that has them again, unless their target
-    is another column's now: one listed here, or one spelled like ours, which
-    shows only in last_targets. A file in our own template (last_targets None)
-    says nothing about the latest raw version, so that part stays."""
+    columns stay, for a later version that has them again, with two exceptions.
+    One whose target is another column's now is dropped: a column listed here,
+    or one spelled like ours, which shows only in last_targets. And one spelled
+    like ours is dropped when its own field is filled by no listed column: it
+    was set back to match itself. A file in our own template (last_targets
+    None) says nothing about the latest raw version, so that part stays."""
     saved = saved or {}
     columns = new["columns"]
-    taken = {column["target"] for column in columns.values() if column["target"]}
-    taken.update(new["last_targets"] or ())
+    listed = {column["target"] for column in columns.values() if column["target"]}
+    filled = set(new["last_targets"] or ())
     kept = {key: column for key, column in saved.get("columns", {}).items()
-            if key not in columns and column["target"] not in taken}
+            if key not in columns
+            and column["target"] not in listed | filled
+            and HEADER_MAP.get(key) not in filled - listed}
     latest = saved if new["last_targets"] is None else new
     return {"columns": {**kept, **columns},
             "last_targets": latest.get("last_targets"),
