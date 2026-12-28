@@ -311,17 +311,18 @@ function columnsUnderSensitive(
  *  index, and the client's number of the row it is in. `headerIndex` is the
  *  list's own header; `row` and `header` are the `secondTableRow` and
  *  `secondTableHeader` of a Conversion. Titles are looked for from `row` on and
- *  in the three filled rows above it, up to an asset with a serial number. They
- *  count as a first table's do, but only for columns in which this table has
- *  something. From `row` on, a cell with such a title always counts for its own
- *  column. */
+ *  in the three filled rows above it, up to an asset: a row with a serial number
+ *  and no cell that says just DATA, MGMT or IP. They count as a first table's
+ *  do, but only for columns in which this table has something. From `row` on, a
+ *  cell with such a title always counts for its own column. */
 export function secondTableHeadings(
   sheet: SheetData, headerIndex: number, row: number, header: number, template: MoveAssetTemplateColumn[],
 ): Map<number, number> {
   const isSerial = sheet.rows[headerIndex].map((h) => [ourField(h, template), keywordField(h)].includes('serial_number'));
-  const hasSerial = (r: number) => sheet.rows[r].some((v, c) => isSerial[c] && isValue(v));
+  const isAsset = (cells: string[]) => cells.some((v, c) => isSerial[c] && isValue(v))
+    && !cells.some((v) => /^(data|mgmt|ip)$/i.test(v));
   let top = row - 1;
-  for (let r = top - 1, left = 3; r > headerIndex && left > 0 && !hasSerial(r); r--) {
+  for (let r = top - 1, left = 3; r > headerIndex && left > 0 && !isAsset(sheet.rows[r]); r--) {
     if (!isBlankRow(sheet.rows[r])) { top = r; left--; }
   }
   const rows = sheet.rows.map((cells, r) => (r < top ? [] : cells));

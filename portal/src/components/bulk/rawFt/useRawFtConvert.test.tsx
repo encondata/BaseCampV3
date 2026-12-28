@@ -925,15 +925,15 @@ describe('a second table', () => {
         it.each([[3, 6], [3, 7], [3, 8], [3, 10], [4, 6], [4, 8], [4, 10], [5, 6], [5, 8], [5, 10], [3, 4]])(
           'in a list of %i columns over a table of %i', async (own, second) => {
             const asset = (i: number, role: string) => [`web-${i}`, `SN${i}`, role, `z${i}`, `r${i}`].slice(0, own);
-            for (const at of [2, 199]) {                       // near the top, and right above the second header
+            // near the top, right above the last three, and right above the second header
+            for (const [at, role] of [[2, 'MGMT'], [196, 'MGMT'], [199, 'Management switch']] as const) {
               await expectAllIn([['Hostname', 'S/N', 'Role', 'Zone', 'Room'].slice(0, own),
-                ...Array.from({ length: 200 }, (_, i) => asset(i, i === at ? 'MGMT' : 'App')),
+                ...Array.from({ length: 200 }, (_, i) => asset(i, i === at ? role : 'App')),
                 MORE.slice(0, second), MORE.slice(0, second).map((_, i) => (i ? `v${i}` : 'core-01'))]);
             }
           });
 
         it.each([
-          ['web-03', 'SN3', '', 'MGMT', 'r3'], ['web-03', 'SN3', '', 'MGMT', ''],
           ['web-03', 'SN3', '', 'Management switch', 'r3'], ['web-03', 'SN3', '', 'Management switch', ''],
         ])('with blank cells: %s | %s | %s | %s | %s', async (...asset) => {
           await expectAllIn([['Hostname', 'S/N', 'Notes', 'Role', 'Room'], ['web-01', 'SN1', 'n1', 'App', 'r1'], asset, HEADER, ...ASSETS]);
@@ -958,8 +958,8 @@ describe('a second table', () => {
         expect(JSON.stringify([rows, ft])).not.toMatch(/sw-|gi1|F2/);
       });
 
-      it("takes no asset's MGMT for a title, nor a title of the first table", async () => {
-        const roles = [['Hostname', 'S/N', 'Notes', 'Role', 'Zone'], ['web-01', 'SN1', 'n1', 'App', 'z1'], ['web-02', 'SN2', 'n2', 'MGMT', 'z2']];
+      it("takes no asset's Management switch for a title, nor a title of the first table", async () => {
+        const roles = [['Hostname', 'S/N', 'Notes', 'Role', 'Zone'], ['web-01', 'SN1', 'n1', 'App', 'z1'], ['web-02', 'SN2', 'n2', 'Management switch', 'z2']];
         const first = await loaded({ Sheet1: [...roles, HEADER, ...ASSETS] });
         expect(addAll(first)).toEqual([4]);
         expect(first.result.current.joinedHeadings.size).toBe(0);
@@ -1022,7 +1022,7 @@ describe('a second table', () => {
       it.each([
         ['Chassis Serial', 'S/N', ''], ['Chassis Service Tag', 'Service Tag', ''], ['Old S/N', 'New S/N', ''], ['Serial Port', 'S/N', 'No'],
       ])('looks at each of two columns like a serial: %s and %s', async (first, second, value) => {
-        await expectNoneOut([['Hostname', first, second, 'Role', 'Zone'], ['web-01', value, 'SN1', 'App', 'z1'], ['web-02', value, 'SN2', 'MGMT', 'z2'], ...TABLE]);
+        await expectNoneOut([['Hostname', first, second, 'Role', 'Zone'], ['web-01', value, 'SN1', 'MGMT', 'z1'], ['web-02', value, 'SN2', 'Management switch', 'z2'], ...TABLE]);
       });
     });
 
@@ -1156,6 +1156,22 @@ describe('a second table', () => {
         }
       });
 
+      it.each<[string, string[], string[], string[]]>([
+        ['DC1 | … | DATA, serials in column A', ['Serial Number', 'Asset Name'], ['DC1', '', '', 'DATA', ''], ['A:C', 'D:E']],
+        ['DC1 | … | Mgmt, serials in column A', ['Serial Number', 'Asset Name'], ['DC1', '', '', 'Mgmt', ''], ['A:C', 'D:E']],
+        ['DC1 | … | DATA, serials in column B', ['Hostname', 'S/N'], ['', 'DC1', '', 'DATA', ''], ['B:C', 'D:E']],
+        ['DC1 | … | MGMT, serials in column B', ['Hostname', 'S/N'], ['', 'DC1', '', 'MGMT', ''], ['B:C', 'D:E']],
+        ['DC1 | NAP7 | DATA, serials in column B', ['Hostname', 'S/N'], ['', 'DC1', 'NAP7', 'DATA', ''], ['D:E']],
+      ])('keeps out what is under a title with a number right over the serials beside it: %s', async (_, lead, titles, merged) => {
+        for (const merges of [[], merged.map((m) => m.replace(/[A-E]/g, '$&4'))]) {
+          const { stripped, sent } = await joined([[...lead, 'Notes', 'Zone', 'Room'], ['X1', 'X2', 'n1', 'z1', 'r1'], ['X3', 'X4', 'n2', 'z2', 'r2'],
+            titles, HEADER, ASSET], merges);
+          expect(stripped).toEqual(['Zone', 'Room']);
+          expect(sent).toContain('core-01');
+          expect(sent.filter((v) => /^(sw-1|gi1)/.test(v))).toEqual([]);
+        }
+      });
+
       const UNTITLED = [['Device Name', 'Serial', 'Rack', 'Zone', 'Hall'], ['core-01', 'C1', 'R9', 'z9', 'h9']];
 
       it.each([['MGMT', 'mgmt0'], ['DATA', 'data0']])("keeps the columns next to the list's own merged %s heading", async (title, port) => {
@@ -1185,6 +1201,14 @@ describe('a second table', () => {
           ...UNTITLED.map((r) => [...r.slice(0, 4), '', ''])];
         expect((await joined(rows(''))).stripped).toEqual(['Role', 'Zone']);
         expect((await joined(rows('SN1'))).stripped).toEqual([]);
+      });
+
+      it.each(['MGMT', 'DATA', 'IP'])('holds back what just %s reaches in one of the last three rows with a serial too', async (word) => {
+        const rows = (at: number) => [['Hostname', 'S/N', 'Role', '', '', ''],
+          ...[0, 1, 2, 3].map((i) => [`web-${i}`, `SN${i}`, i === at ? word : 'App', '', '', '']),
+          ['Device Name', 'Serial', 'Rack', 'Zone', 'Hall', ''], ['core-01', 'C1', 'R9', 'z9', 'h9', '']];
+        expect((await joined(rows(3))).stripped).toEqual(['Role', 'Column D', 'Column E']);
+        expect((await joined(rows(2))).stripped).toEqual([]);  // the last asset ends the look
       });
     });
 

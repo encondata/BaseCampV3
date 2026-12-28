@@ -1170,10 +1170,12 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
     const table = [['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)];
     expect(headings([['', '', 'MGMT', 'SOURCE'], [], ...table])).toEqual({ C: 4 });
     expect(headings([['', '', 'MGMT', ''], ['web-03', 'SN9', 'x', ''], ...table])).toEqual({});
-    expect(headings([['web-03', 'SN9', 'MGMT', ''], ...table])).toEqual({});
+    expect(headings([['web-03', 'SN9', 'Management switch', ''], ...table])).toEqual({});
     expect(headings([['DC1', '', 'MGMT', 'SITE2'], ...table])).toEqual({ C: 4 });
-    // a number right over the serials reads like an asset's
-    expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({});
+    // a row that says just MGMT is no asset's, also with a number right over the serials
+    expect(headings([['', 'DC1', 'MGMT', ''], ...table])).toEqual({ C: 4, D: 4 });
+    // nor is one with a word over them, and not a number
+    expect(headings([['', 'SOURCE', 'Data connections to switch', ''], ...table])).toEqual({ C: 4, D: 4 });
     // the list has DATA 1 over the third column, and no asset with a number
     const { sheet, conv } = fromFile([FIRST[0], ['alpha', 'N/A', 'x', 'y'], ...table], [], 'xlsx');
     expect(conv.secondTableRow).toBe(3);
@@ -1186,10 +1188,10 @@ describe('the DATA, MGMT or IP headings of a second table', () => {
         ['Device Name', 'Serial', 'Rack', 'Zone'], asset.slice(0, 4)], [], 'xlsx');
       return secondTableHeadings(sheet, 0, 4, 4, template).size;
     };
-    expect(under(['Hostname', 'Parent S/N', 'Serial Number', 'Role'], ['web-02', '', 'SN2', 'MGMT'])).toBe(0);
-    expect(under(['Hostname', 'Service Tag', 'Parent S/N', 'Role'], ['web-02', 'SN2', '', 'MGMT'])).toBe(0);
+    expect(under(['Hostname', 'Parent S/N', 'Serial Number', 'Role'], ['web-02', '', 'SN2', 'Management switch'])).toBe(0);
+    expect(under(['Hostname', 'Service Tag', 'Parent S/N', 'Role'], ['web-02', 'SN2', '', 'Management switch'])).toBe(0);
     const alias = TEMPLATE.map((t) => (t.field === 'serial_number' ? { ...t, aliases: ['asset code'] } : t));
-    expect(under(['Hostname', 'Parent S/N', 'Asset Code', 'Role'], ['web-02', '', 'SN2', 'MGMT'], alias)).toBe(0);
+    expect(under(['Hostname', 'Parent S/N', 'Asset Code', 'Role'], ['web-02', '', 'SN2', 'Management switch'], alias)).toBe(0);
   });
 
   it('are looked for in the three filled rows above it, the blank ones not counted', () => {
