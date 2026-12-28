@@ -13,7 +13,7 @@ vi.mock('react-leaflet', () => ({
   Popup: ({ children }: any) => <span>{children}</span>,
   CircleMarker: ({ children }: any) => <div>{children}</div>,
   Polyline: () => null,
-  useMap: () => ({ fitBounds: vi.fn() }),
+  useMap: () => ({ getContainer: () => document.createElement('div'), fitBounds: vi.fn() }),
 }));
 
 const { default: TransitMap } = await import('./TransitMap');
