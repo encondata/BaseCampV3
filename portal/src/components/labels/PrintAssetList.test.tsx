@@ -36,6 +36,7 @@ const row = (n: number, over: Partial<InitiativeAssetRow> & { name?: string; ser
   source_verified: null, source_position: null, destination_rack: null, destination_ru: null,
   destination_verified: null, destination_position: null, cable_info: null, vendor_involved: null,
   status: 'planned', status_label: 'Planned', status_color: '#123456', created_at: '', updated_at: '',
+  ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
   asset: {
     id: `a${n}`, legacy_id: 38000 + n, serial_number: over.serial ?? `SN${n}`, name: over.name ?? `asset-${n}`,
     rfid_tag: null, model_make: over.make ?? 'Dell', model_name: over.model ?? `R${n}40`, ru_size: 1,

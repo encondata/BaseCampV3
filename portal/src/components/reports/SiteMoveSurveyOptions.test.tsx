@@ -103,6 +103,7 @@ function assetRow(id: string, over: Partial<InitiativeAssetRow['asset']> = {}): 
     destination_position: null, cable_info: null, vendor_involved: null,
     status: 'active', status_label: 'Active', status_color: '#000',
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
     asset: {
       id, legacy_id: 1, serial_number: 'SN', name: null, rfid_tag: null, pod_number: null,
       model_make: 'Dell', model_name: 'R640', ru_size: 1, model_form_factor: null,

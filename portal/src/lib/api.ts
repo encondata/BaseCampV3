@@ -3688,6 +3688,14 @@ export interface InitiativeAssetSummary {
   truck_id?: string | null; truck_name?: string | null;
 }
 
+/** What the latest updated From-To changed on a roster row. `status` is the
+ *  row's status at the time; cable info records only that it changed. */
+export interface FtChanges {
+  job_id: string | null;
+  status: string;
+  fields: Record<string, { from: unknown; to: unknown } | { changed: true }>;
+}
+
 /** One asset's join row on a move — mirrors the API's InitiativeAssetOut
  *  schema field-for-field. RU fields are plain numbers (the API serializes
  *  its Decimal columns as float). */
@@ -3702,6 +3710,8 @@ export interface InitiativeAssetRow {
   cable_info: string | null; vendor_involved: boolean | null;
   status: string; status_label: string; status_color: string;
   created_at: string; updated_at: string;
+  ft_updated_at: string | null; ft_location_changed: boolean;
+  ft_changes: FtChanges | null; ft_flagged: boolean;
   asset: InitiativeAssetSummary;
 }
 

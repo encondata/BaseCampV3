@@ -24,6 +24,7 @@ function row(id: string, over: Partial<InitiativeAssetRow> = {}): InitiativeAsse
     destination_position: null, cable_info: null, vendor_involved: null,
     status: 'active', status_label: 'Active', status_color: '#000',
     created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
     asset: asset(), ...over,
   };
 }

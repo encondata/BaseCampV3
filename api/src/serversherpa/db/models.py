@@ -1615,6 +1615,9 @@ class Initiative(Base):
         ForeignKey("partners.id"))
     origin_vendor_involved: Mapped[bool | None]
     destination_vendor_involved: Mapped[bool | None]
+    # The move's remembered From-To column matches (0142), stripped columns by
+    # name only; NULL until a matched file is imported.
+    ft_matches: Mapped[dict | None] = mapped_column(JSONB)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id"))
     archived_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
@@ -1693,6 +1696,14 @@ class InitiativeAsset(Base):
     status_record_type: Mapped[str] = mapped_column(
         server_default=text("'asset'"))  # GENERATED column; never written
     status_at: Mapped[datetime | None]  # when the status became true (0138), as on assets
+    # The latest updated From-To that changed this row (0142); NULL until one
+    # does. `updated_at` can't say this: scans and manual edits set it too.
+    ft_updated_at: Mapped[datetime | None]
+    # Whether that update changed the destination; calculated by the importer.
+    ft_location_changed: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"))
+    # What it changed: {job_id, status (the row's at the time), fields}.
+    ft_changes: Mapped[dict | None] = mapped_column(JSONB)
     added_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("people.id"))
     created_at: Mapped[datetime] = mapped_column(server_default=text("now()"))
     updated_at: Mapped[datetime] = mapped_column(server_default=text("now()"))

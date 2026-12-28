@@ -2579,6 +2579,10 @@ class InitiativeAssetOut(BaseModel):
     status_color: str
     created_at: datetime
     updated_at: datetime
+    ft_updated_at: datetime | None = None
+    ft_location_changed: bool = False
+    ft_changes: dict | None = None
+    ft_flagged: bool = False
     asset: InitiativeAssetSummary
 
 

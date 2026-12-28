@@ -35,6 +35,7 @@ from serversherpa.db.models import (
 )
 from serversherpa.db.ordering import natural
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
+from serversherpa.imports.ft_record import is_flagged
 from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.parsing import (
     MAX_BYTES, build_template_csv, build_template_xlsx, template_columns,
@@ -1081,6 +1082,9 @@ async def _initiative_asset_rows(
             cable_info=ia.cable_info, vendor_involved=ia.vendor_involved,
             status=ia.status, status_label=s_label, status_color=s_color,
             created_at=ia.created_at, updated_at=ia.updated_at,
+            ft_updated_at=ia.ft_updated_at,
+            ft_location_changed=ia.ft_location_changed,
+            ft_changes=ia.ft_changes, ft_flagged=is_flagged(ia.ft_changes),
             asset=InitiativeAssetSummary(
                 id=asset.id, legacy_id=asset.legacy_id,
                 serial_number=asset.serial_number, name=asset.name,

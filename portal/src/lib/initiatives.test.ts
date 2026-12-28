@@ -214,6 +214,7 @@ function assetRow(overrides: Partial<InitiativeAssetRow> = {}): InitiativeAssetR
     cable_info: 'patched', vendor_involved: true,
     status: 'racked', status_label: 'Racked', status_color: '#273FF5',
     created_at: '2026-08-20T00:00:00Z', updated_at: '2026-08-21T00:00:00Z',
+    ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
     asset: {
       id: 'a1', legacy_id: 4021, serial_number: 'SN-001', name: 'Server A',
       rfid_tag: 'RFID-1', pod_number: null, model_make: 'Dell', model_name: 'R740',
