@@ -258,7 +258,8 @@ extras and drops the sensitive columns.
   column that was stripped is remembered as stripped (`stripped: true`). It stays
   out of every later version, even when its values or the title over it no longer
   look sensitive, until a person matches it. Skipped again after that, it is judged
-  afresh.
+  afresh. A version sent from Convert Raw F-T, which doesn't know what the move
+  remembers, doesn't clear it either.
 - **When saved:** with the upload that starts a check. The matches travel as a
   form field and are written in the same transaction as the job. Columns
   remembered earlier but absent from this version are kept.
@@ -276,9 +277,12 @@ extras and drops the sensitive columns.
   detected as today. They fit when the row has a column for every target in
   `last_targets`, or at least half of the saved columns **(call, added during the
   build)**.
-- When two or more sheets fit, such as an old tab kept beside the new one, the
-  match step opens and says so, even when nothing else is new: only a person can
-  say which one to import **(call, added during the build)**.
+- When two or more sheets could be the list, such as an old tab kept beside the
+  new one, the match step opens and says so, even when nothing else is new: only a
+  person can say which one to import. A sheet could be the list when it fits, or
+  when it has a column for Serial Number (for Asset Name, when the last version had
+  no serial numbers), since the new tab may have renamed columns **(call, added
+  during the build)**.
 - The match step is passed automatically, and the file goes to the check, when all
   of these hold: every column is remembered or spelled like ours, no two claim
   the same target, and every target in `last_targets` is still filled.

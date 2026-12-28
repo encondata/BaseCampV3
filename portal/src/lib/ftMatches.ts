@@ -186,13 +186,27 @@ export function pickHeaderRow(
 const sheetFits = (sheet: SheetData, template: MoveAssetTemplateColumn[], saved: FtMatches): boolean =>
   headerFits(sheet, pickHeaderRow(sheet, template, saved), template, saved);
 
-/** The sheets that read as the move's F-T, by name in the file's order. With
- *  two or more, such as an old tab kept beside the new one, only a person can
- *  say which to import. */
+/** Whether a sheet has a column that says which asset each row is: the serial
+ *  number or, when the last version had none, the asset name. */
+function listsAssets(sheet: SheetData, template: MoveAssetTemplateColumn[], saved: FtMatches): boolean {
+  const field = saved.last_targets?.includes('serial_number') ? 'serial_number' : 'asset_name';
+  const columns = sourceColumns(sheet, pickHeaderRow(sheet, template, saved), template);
+  const suggested = Object.values(suggestMapping(columns, template));      // one spelled like ours too
+  return columns.some((c) => saved.columns[keyOf(c)]?.target === field)
+    || template.some((t) => t.field === field && suggested.includes(t.header));
+}
+
+/** The sheets that could be the move's F-T, by name in the file's order: those
+ *  that read as it does, and any other list of assets, since the new tab can
+ *  have renamed columns while an old one beside it still fits. With two or
+ *  more, only a person can say which to import. */
 export function matchingSheets(
   sheets: SheetData[], template: MoveAssetTemplateColumn[], saved: FtMatches | null,
 ): string[] {
-  return saved ? sheets.filter((s) => sheetFits(s, template, saved)).map((s) => s.name) : [];
+  if (!saved) return [];
+  return sheets
+    .filter((s) => sheetFits(s, template, saved) || listsAssets(s, template, saved))
+    .map((s) => s.name);
 }
 
 /** The sheet to read: the remembered one if its header row fits, else the first with data. */

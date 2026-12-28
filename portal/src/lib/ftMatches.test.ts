@@ -49,9 +49,13 @@ function merge(saved: FtMatches | null, sent: FtMatches): FtMatches {
       && !(target && (listed.has(target) || filled.has(target)))
       && !(own && filled.has(own) && !listed.has(own));
   });
+  const added = Object.entries(sent.columns).map(([key, column]) => {
+    const before = Object.hasOwn(saved?.columns ?? {}, key) ? saved!.columns[key] : null;
+    return [key, column.target === null && before?.stripped ? { ...column, stripped: true } : column] as const;
+  });
   const latest = sent.last_targets === null ? saved : sent;
   return {
-    columns: { ...Object.fromEntries(kept), ...sent.columns },
+    columns: Object.fromEntries([...kept, ...added]),
     last_targets: latest?.last_targets ?? null,
     sheet: latest?.sheet ?? null,
     header_row: latest?.header_row ?? null,
@@ -549,6 +553,18 @@ describe('a column that was not saved last time', () => {
     expect(v4.saved.columns).toEqual({ console: { header: 'Console', target: null } });
   });
 
+  it('stays out after a version from Convert Raw F-T, which knows nothing of the move', () => {
+    const v1 = upload(null, consoles('10.1.2.3', '10.1.2.4', '10.1.2.5'), 1, SERIAL);
+    const half = consoles('10.1.2.3', '10.1.2.4', 'pending', 'pending');
+    const converted = sourceColumns(half, 0, TEMPLATE);
+    const sent = buildMatches(converted, picked(converted, SERIAL), TEMPLATE, 'F-T', 1, false);
+    expect(sent.columns).toEqual({ console: { header: 'Console', target: null } });
+
+    const v3 = upload(merge(v1.saved, sent), half, 1);
+    expect(v3.applied.complete).toBe(true);
+    expect(v3.text).not.toMatch(/10\.1\.2|pending|Console/);
+  });
+
   it('keeps out one of ours that a person skips in a file in our own template', () => {
     const headers = ['Serial Number', 'Owner', 'Data 1'];
     const raw = upload(null, sheetOf([headers, ['SN1', '10.1.2.3', 'sw1:1']]), 1, SERIAL);
@@ -678,6 +694,59 @@ describe('pickHeaderRow, pickSheet and matchingSheets', () => {
       const lastTime = { ...saved, sheet: 'F-T v1' };
       expect(matchingSheets([cover, v2, empty, v1], TEMPLATE, lastTime)).toEqual(['F-T v2', 'F-T v1']);
       expect(pickSheet([cover, v2, empty, v1], TEMPLATE, lastTime)).toBe(v1);
+      // most of the saved columns will do, without a serial number
+      expect(matchingSheets([sheetOf(listOf(HEADER.slice(1)), 'No serials'), v1], TEMPLATE, lastTime))
+        .toEqual(['No serials', 'F-T v1']);
+    });
+
+    describe('when a new tab has renamed columns, beside the old one', () => {
+      const saveTab = (before: FtMatches | null, headers: string[], picks: Record<string, string>) => {
+        const sheet = sheetOf([headers, valuesFor(headers)], 'Old');
+        const theirs = sourceColumns(sheet, 0, TEMPLATE);
+        return merge(before, buildMatches(theirs, picked(theirs, picks), TEMPLATE, 'Old', 1, false));
+      };
+      const tab = (name: string, ...headers: string[]) => sheetOf([headers, valuesFor(headers)], name);
+      const summary = tab('Summary', 'Rack', 'Total');
+
+      it.each([1, 3, 6])('names both after %i weeks of a list with new columns each week', (weeks) => {
+        const week = (n: number, rack: string) => ['Serial', rack, `Status wk${n}`, `Notes wk${n}`];
+        let before: FtMatches | null = null;
+        for (let n = 1; n <= weeks; n++) {
+          before = saveTab(before, week(n, 'Future Rack'), { Serial: 'Serial Number', 'Future Rack': 'Destination Rack' });
+        }
+        const sheets = [cover, tab('New', ...week(weeks + 1, 'New Rack')), tab('Old', ...week(weeks, 'Future Rack')), summary];
+        expect(matchingSheets(sheets, TEMPLATE, before)).toEqual(['New', 'Old']);
+        expect(pickSheet(sheets, TEMPLATE, before).name).toBe('Old');
+      });
+
+      it('names both when every location column is renamed', () => {
+        const before = saveTab(null, ['Serial', 'Current Rack', 'Future Rack'],
+          { Serial: 'Serial Number', 'Current Rack': 'Source Rack', 'Future Rack': 'Destination Rack' });
+        expect(matchingSheets([
+          tab('Old', 'Serial', 'Current Rack', 'Future Rack'), tab('New', 'Serial', 'Old Location', 'New Location'), summary,
+        ], TEMPLATE, before)).toEqual(['Old', 'New']);
+      });
+
+      it('knows the serial column by what it was matched to, too', () => {
+        const before = saveTab(null, ['Unit', 'Current Rack', 'Future Rack'],
+          { Unit: 'Serial Number', 'Current Rack': 'Source Rack', 'Future Rack': 'Destination Rack' });
+        expect(matchingSheets([tab('New', 'Unit', 'Old Location', 'New Location'), summary], TEMPLATE, before))
+          .toEqual(['New']);
+      });
+
+      it('goes by the asset name when the last version had no serial number', () => {
+        const before = saveTab(null, ['Hostname', 'Current Rack', 'Future Rack'],
+          { Hostname: 'Asset Name', 'Current Rack': 'Source Rack', 'Future Rack': 'Destination Rack' });
+        const sheets = [
+          tab('Old', 'Hostname', 'Current Rack', 'Future Rack'), tab('New', 'Host', 'Old Location', 'New Location'),
+          tab('Warranty', 'Serial', 'Expires'), summary,
+        ];
+        expect(matchingSheets(sheets, TEMPLATE, before)).toEqual(['Old', 'New']);
+        // with a serial number last time, a name alone won't do
+        const serials = saveTab(null, ['Serial', 'Hostname', 'Current Rack', 'Future Rack'],
+          { Serial: 'Serial Number', Hostname: 'Asset Name', 'Current Rack': 'Source Rack', 'Future Rack': 'Destination Rack' });
+        expect(matchingSheets(sheets.slice(1), TEMPLATE, serials)).toEqual(['Warranty']);
+      });
     });
 
     it('names the only one there is, and none when nothing is saved or nothing fits', () => {

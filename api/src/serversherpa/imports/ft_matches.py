@@ -50,18 +50,23 @@ def job_options(sent: FtUploadIn | None) -> dict:
 def merge(saved: dict | None, new: dict, *, person_id: uuid.UUID, now: datetime) -> dict:
     """The saved matches with a version's joined to them, as a new object.
 
-    The version's columns replace saved ones with the same key. The other saved
-    columns stay, for a later version that has them again, with two exceptions.
-    One whose target is another column's now is dropped: a column listed here,
-    or one spelled like ours, which shows only in last_targets. And one spelled
-    like ours is dropped when its own field is filled by no listed column: it
-    was set back to match itself. A file in our own template (last_targets
-    None) says nothing about the latest raw version, so that part stays."""
+    The version's columns replace saved ones with the same key, but a skipped
+    one stays "stripped" if it was: Convert Raw F-T sends its version without
+    knowing the saved matches. The other saved columns stay, for a later
+    version that has them again, with two exceptions. One whose target is
+    another column's now is dropped: a column listed here, or one spelled like
+    ours, which shows only in last_targets. And one spelled like ours is
+    dropped when its own field is filled by no listed column: it was set back
+    to match itself. A file in our own template (last_targets None) says
+    nothing about the latest raw version, so that part stays."""
     saved = saved or {}
-    columns = new["columns"]
+    before = saved.get("columns", {})
+    columns = {key: {**column, "stripped": True}
+               if column["target"] is None and before.get(key, {}).get("stripped") else column
+               for key, column in new["columns"].items()}
     listed = {column["target"] for column in columns.values() if column["target"]}
     filled = set(new["last_targets"] or ())
-    kept = {key: column for key, column in saved.get("columns", {}).items()
+    kept = {key: column for key, column in before.items()
             if key not in columns
             and column["target"] not in listed | filled
             and HEADER_MAP.get(key) not in filled - listed}

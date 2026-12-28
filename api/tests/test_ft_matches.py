@@ -133,6 +133,22 @@ def test_a_column_that_was_not_saved_is_kept_as_sent():
     assert matched["columns"] == {"console": {"header": "Console", "target": "owner"}}
 
 
+def test_a_skip_sent_without_the_mark_does_not_clear_it():
+    """Convert Raw F-T has no saved matches, so it can't know the column was
+    left out before. Only a match clears the mark."""
+    console = {"header": "Console", "target": None, "stripped": True}
+    first = merged(None, {**version({}), "columns": {"console": console}})
+    sent = version({"CONSOLE": None, "Notes": None})
+    before = copy.deepcopy(sent)
+    second = merged(first, sent)
+    assert second["columns"] == {"console": {**console, "header": "CONSOLE"},
+                                 "notes": {"header": "Notes", "target": None}}
+    assert sent == before
+    matched = merged(second, version({"Console": "owner"}, ["owner"]))
+    assert merged(matched, version({"Console": None}))["columns"]["console"] == {
+        "header": "Console", "target": None}
+
+
 def test_the_saved_matches_are_not_edited_in_place():
     before = copy.deepcopy(SAVED)
     merged(SAVED, version({"New Rack": "destination_rack", "Notes": "owner"}))
