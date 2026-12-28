@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.scope import roster_row_condition, scope_conditions
 from serversherpa.api.bulk_routes import bulk_http_error, require_bulk_rank
-from serversherpa.api.deps import AuthContext, DbSession, require_permission
+from serversherpa.api.deps import AuthContext, CurrentUser, DbSession, require_permission
 from serversherpa.api.schemas import (
     AssetTotalsOut, ImportCommitIn, ImportJobOut, InitiativeAssetOut, InitiativeAssetsAddIn,
     InitiativeAssetSummary, InitiativeAssetUpdateIn, InitiativeCreateIn,
@@ -35,6 +35,7 @@ from serversherpa.db.models import (
     InitiativeLink, InitiativePerson, Partner, Person, Site, StatusValue,
 )
 from serversherpa.db.ordering import natural
+from serversherpa.imports import ft_matches
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
 from serversherpa.imports.ft_record import is_flagged
 from serversherpa.imports.job_options import without_worker_keys
@@ -1365,6 +1366,7 @@ async def create_move_asset_import_job(
     file: UploadFile = File(...),
     make_model_mode: str = Form("fuzzy"),
     generate_serials: bool = Form(False),
+    ft: str | None = Form(None),
     actor: AuthContext = require_permission("initiatives", "change"),
 ) -> ImportJob:
     initiative = await _get_initiative(db, initiative_id, actor)
@@ -1383,6 +1385,7 @@ async def create_move_asset_import_job(
         raise _err(422, "empty_file")
     try:
         # before anything is stored: a raw F-T holds columns we never keep
+        sent = ft_matches.read_field(ft)
         await asyncio.to_thread(check_upload, filename, content)
     except ImportFileError as exc:
         raise _err(422, exc.code, **exc.extra) from None
@@ -1391,7 +1394,8 @@ async def create_move_asset_import_job(
         kind="move_assets", initiative_id=initiative_id,
         created_by=actor.person.id, filename=filename,
         options={"make_model_mode": make_model_mode,
-                 "generate_serials": generate_serials})
+                 "generate_serials": generate_serials,
+                 **ft_matches.job_options(sent)})
     db.add(job)
     await db.flush()
     # the key is ours, never the uploader's: a name like "../../x.csv"
@@ -1404,12 +1408,31 @@ async def create_move_asset_import_job(
     await put_object(key, content,
                      file.content_type or "application/octet-stream")
     job.file_key = key
+    if sent is not None and sent.matches is not None:
+        # not an edit of the move: updated_at stays
+        initiative.ft_matches = ft_matches.merge(
+            initiative.ft_matches, sent.matches.model_dump(),
+            person_id=actor.person.id, now=datetime.now(UTC))
     audit(db, actor_id=actor.person.id, entity_type="initiative",
           entity_id=str(initiative_id), action="asset_import_job_create",
           changes={"job_id": {"from": None, "to": str(job.id)},
                    "filename": {"from": None, "to": filename}})
     await db.commit()
     return job
+
+
+@router.get("/{initiative_id}/assets/ft-matches")
+async def get_move_ft_matches(
+    initiative_id: uuid.UUID,
+    db: DbSession,
+    actor: AuthContext = require_permission("initiatives", "change"),
+) -> dict | None:
+    """The From-To column matches saved with the move's uploads, or null."""
+    initiative = await _get_initiative(db, initiative_id, actor)
+    _require_global(actor)
+    if initiative.initiative_type != "move":
+        raise _err(422, "not_a_move")
+    return initiative.ft_matches
 
 
 @router.get("/assets/import-jobs/{job_id}", response_model=ImportJobOut)
@@ -1543,9 +1566,13 @@ async def reprocess_move_asset_import_job(
 
 @router.get("/assets/import-template")
 async def move_asset_import_template(
+    actor: CurrentUser,
     format: str = "csv",
-    actor: AuthContext = require_permission("initiatives", "change"),
 ):
+    # Import assets needs initiatives:change, Create a move in steps only add
+    if not (actor.access.can("initiatives", "change")
+            or actor.access.can("initiatives", "add")):
+        raise _err(403, "forbidden")
     # not a write, but it exists only to feed the (now global-only) import
     # flow — keep the same anchor so the whole surface moves together
     _require_global(actor)

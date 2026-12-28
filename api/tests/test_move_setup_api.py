@@ -2,6 +2,7 @@
 ownership, validation, previews and clashes, skip, the asset check that has
 no move, create validation, delete."""
 
+import json
 import uuid
 from datetime import UTC, datetime
 
@@ -30,6 +31,15 @@ FT_CSV = b"Serial Number,Asset Name\nSN-M1,web-01\nSN-M2,web-02\n"
 CRATES = {"convention": "CRT-SJC-DAL-xxx", "count": 3, "start": 1,
           "container_type": "pallet", "tags": {"priority": 1}}
 TRUCKS = {"convention": "TRK-SJC-DAL-xxx", "count": 2, "start": 1}
+FT = {
+    "header_row": 3,
+    "names": {"Serial Number": "S/N", "Asset Name": "Hostname"},
+    "matches": {"columns": {"s/n": {"header": "S/N", "target": "serial_number"},
+                            "hostname": {"header": "Hostname", "target": "asset_name"},
+                            "notes": {"header": "Notes", "target": None}},
+                "last_targets": ["serial_number", "asset_name"], "sheet": "Sheet1",
+                "header_row": 3},
+}
 
 
 async def admin_login(db, client, email: str, first: str = "Ada") -> dict:
@@ -61,10 +71,10 @@ async def new_draft(client, hdrs, origin, destination, **over) -> dict:
     return resp.json()
 
 
-async def upload_assets(client, hdrs, draft_id, content=FT_CSV, filename="ft.csv"):
+async def upload_assets(client, hdrs, draft_id, content=FT_CSV, filename="ft.csv", **form):
     return await client.post(
         f"{BASE}/{draft_id}/assets", headers=hdrs,
-        data={"make_model_mode": "fuzzy", "generate_serials": "false"},
+        data={"make_model_mode": "fuzzy", "generate_serials": "false", **form},
         files={"file": (filename, content, "text/csv")})
 
 
@@ -282,6 +292,75 @@ async def test_a_raw_file_is_refused_before_it_is_stored(
     assert got["payload"].get("assets") is None
 
 
+async def draft_matches(client, hdrs, draft_id) -> dict | None:
+    resp = await client.get(f"{BASE}/{draft_id}", headers=hdrs)
+    return resp.json()["payload"].get("ft_matches")
+
+
+async def test_the_draft_keeps_the_matches_through_its_edits(client, db, admin_hdrs):
+    origin, destination = await make_sites(db)
+    draft = await new_draft(client, admin_hdrs, origin, destination)
+    assert await draft_matches(client, admin_hdrs, draft["id"]) is None
+    check = await upload_assets(client, admin_hdrs, draft["id"], ft=json.dumps(FT))
+    assert check.status_code == 201, check.text
+    assert (check.json()["options"]["header_row"],
+            check.json()["options"]["ft_names"]) == (3, FT["names"])
+    saved = await draft_matches(client, admin_hdrs, draft["id"])
+    owner = (await reload(draft["id"])).created_by
+    assert saved == {**FT["matches"], "saved_at": saved["saved_at"], "saved_by": str(owner)}
+
+    # a file in our own template, then no file at all
+    assert (await upload_assets(client, admin_hdrs, draft["id"],
+                                filename="ft2.csv")).status_code == 201
+    assert await draft_matches(client, admin_hdrs, draft["id"]) == saved
+    skipped = await client.patch(f"{BASE}/{draft['id']}", headers=admin_hdrs,
+                                 json={"skip": ["assets"]})
+    assert skipped.json()["payload"]["assets"] is None
+    assert skipped.json()["payload"]["ft_matches"] == saved
+
+    # the next version joins them
+    renamed = {**FT, "matches": {**FT["matches"], "columns": {
+        "device": {"header": "Device", "target": "asset_name"}}}}
+    await upload_assets(client, admin_hdrs, draft["id"], ft=json.dumps(renamed))
+    columns = (await draft_matches(client, admin_hdrs, draft["id"]))["columns"]
+    assert {k: c["target"] for k, c in columns.items()} == {
+        "device": "asset_name", "notes": None}
+
+
+async def test_a_draft_from_before_matches_can_save_them(client, db, admin_hdrs):
+    origin, destination = await make_sites(db)
+    draft = await new_draft(client, admin_hdrs, origin, destination)
+    job = await db.get(ImportJob, uuid.UUID(draft["id"]))
+    job.payload = {k: v for k, v in job.payload.items() if k != "ft_matches"}
+    await db.commit()
+    assert (await upload_assets(client, admin_hdrs, draft["id"],
+                                ft=json.dumps(FT))).status_code == 201
+    saved = await draft_matches(client, admin_hdrs, draft["id"])
+    assert saved["columns"] == FT["matches"]["columns"]
+
+
+@pytest.mark.parametrize("content,ft,code", [
+    (b"Serial Number,IDRAC IP\nSN-1,10.0.0.1\n", FT, "sensitive_columns"),
+    (FT_CSV, {**FT, "header_row": 0}, "invalid_ft"),
+])
+async def test_a_refused_upload_leaves_the_draft_as_it_was(
+        client, db, admin_hdrs, monkeypatch, content, ft, code):
+    origin, destination = await make_sites(db)
+    draft = await new_draft(client, admin_hdrs, origin, destination)
+    stored = []
+
+    async def put(*args):
+        stored.append(args)
+
+    monkeypatch.setattr("serversherpa.api.routes.move_setup.put_object", put)
+    resp = await upload_assets(client, admin_hdrs, draft["id"], content=content,
+                               ft=json.dumps(ft))
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"]["code"] == code
+    assert stored == []
+    assert (await reload(draft["id"])).payload == draft["payload"]
+
+
 async def test_a_new_upload_replaces_the_previous_check(client, db, admin_hdrs):
     origin, destination = await make_sites(db)
     draft = await new_draft(client, admin_hdrs, origin, destination)
@@ -320,13 +399,16 @@ async def test_recheck_queues_a_new_check_over_the_same_file(client, db, admin_h
     none_yet = await client.post(url, headers=admin_hdrs)
     assert none_yet.status_code == 409
     assert none_yet.json()["detail"]["code"] == "no_asset_file"
-    first = (await upload_assets(client, admin_hdrs, draft["id"])).json()
+    first = (await upload_assets(client, admin_hdrs, draft["id"], ft=json.dumps(FT))).json()
     assert await run_once(get_sessionmaker()) is True
+    matches = await draft_matches(client, admin_hdrs, draft["id"])
     again = await client.post(url, headers=admin_hdrs)
     assert again.status_code == 201, again.text
     new = again.json()
     assert new["id"] != first["id"] and new["status"] == "queued"
     assert new["options"]["move_setup_id"] == draft["id"]
+    assert (new["options"]["header_row"], new["options"]["ft_names"]) == (3, FT["names"])
+    assert await draft_matches(client, admin_hdrs, draft["id"]) == matches is not None
     assert await reload(first["id"]) is None
     assert await get_object((await reload(new["id"])).file_key) == FT_CSV
 

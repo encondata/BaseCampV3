@@ -2,6 +2,7 @@
 transaction, progress through a second session, failures that leave nothing
 behind and keep the draft for a retry, and the 24-hour sweep."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -24,8 +25,10 @@ from serversherpa.imports.worker import run_once
 from tests.test_move_setup_api import (
     BASE,
     CRATES,
+    FT,
     TRUCKS,
     admin_login,
+    draft_matches,
     make_sites,
     move_body,
     new_draft,
@@ -43,10 +46,10 @@ async def count(db, model) -> int:
     return await db.scalar(select(func.count()).select_from(model))
 
 
-async def full_draft(client, db, hdrs, *, crates=CRATES, trucks=TRUCKS):
+async def full_draft(client, db, hdrs, *, crates=CRATES, trucks=TRUCKS, **form):
     origin, destination = await make_sites(db)
     draft = await new_draft(client, hdrs, origin, destination, scheduled_start="2026-10-01")
-    assert (await upload_assets(client, hdrs, draft["id"])).status_code == 201
+    assert (await upload_assets(client, hdrs, draft["id"], **form)).status_code == 201
     assert await run_once(get_sessionmaker()) is True          # the From-To check
     resp = await client.patch(f"{BASE}/{draft['id']}", headers=hdrs,
                               json={"crates": crates, "trucks": trucks})
@@ -373,16 +376,41 @@ async def test_sweep_leaves_old_bulk_updates_that_are_past_preview(db):
 
 
 async def test_create_keeps_the_clients_column_names(client, db, admin_hdrs):
-    draft, _, _ = await full_draft(client, db, admin_hdrs)
-    check = await db.scalar(select(ImportJob).where(ImportJob.kind == "move_assets"))
-    check.options = {**check.options, "header_row": 4,
-                     "ft_names": {"Serial Number": "S/N"}}
-    await db.commit()
+    draft, _, _ = await full_draft(client, db, admin_hdrs, ft=json.dumps(FT))
     await queue(client, admin_hdrs, draft["id"])
     assert await run_once(get_sessionmaker()) is True
     done = await reload(draft["id"])
     assert done.status == "completed"
-    assert [d["row"] for d in done.results["assets"]["details"]] == [5, 6]
+    assert [d["row"] for d in done.results["assets"]["details"]] == [4, 5]
     assocs = (await db.scalars(select(InitiativeAsset))).all()
-    assert assocs and all("S/N" in a.raw_ft and "Serial Number" not in a.raw_ft
-                          for a in assocs)
+    assert {tuple(sorted(a.raw_ft)) for a in assocs} == {("Hostname", "S/N")}
+
+
+@pytest.mark.parametrize("skipped", [False, True])
+async def test_the_new_move_gets_the_drafts_matches(client, db, admin_hdrs, skipped):
+    draft, _, _ = await full_draft(client, db, admin_hdrs, ft=json.dumps(FT))
+    saved = await draft_matches(client, admin_hdrs, draft["id"])
+    if skipped:
+        await client.patch(f"{BASE}/{draft['id']}", headers=admin_hdrs,
+                           json={"skip": ["assets"]})
+    await queue(client, admin_hdrs, draft["id"])
+    assert await run_once(get_sessionmaker()) is True
+    done = await reload(draft["id"])
+    assert (done.status, done.results["assets"] is None) == ("completed", skipped)
+    ini = await db.get(Initiative, done.initiative_id)
+    assert ini.ft_matches == saved                  # who saved them, and when, included
+    assert saved["columns"] == FT["matches"]["columns"]
+
+
+async def test_a_draft_without_matches_leaves_the_move_without(client, db, admin_hdrs):
+    draft, _, _ = await full_draft(client, db, admin_hdrs)
+    job = await db.get(ImportJob, uuid.UUID(draft["id"]))
+    await db.refresh(job)
+    # as a draft saved before matches existed
+    job.payload = {k: v for k, v in job.payload.items() if k != "ft_matches"}
+    await db.commit()
+    await queue(client, admin_hdrs, draft["id"])
+    assert await run_once(get_sessionmaker()) is True
+    assert (await reload(draft["id"])).status == "completed"
+    assert await db.scalar(select(func.count()).select_from(Initiative).where(
+        Initiative.ft_matches.is_(None))) == 1

@@ -8,7 +8,13 @@ every step:
      "assets": {"check_job_id": uuid, "filename": str} | None,
      "crates": {"convention", "count", "start", "container_type",
                 "tags": {tag: n}} | None,
-     "trucks": {"convention", "count", "start"} | None}
+     "trucks": {"convention", "count", "start"} | None,
+     "ft_matches": {...} | None}
+
+ft_matches holds the From-To's column matches (imports/ft_matches.py). It is
+beside the asset step, not in it, so uploading another file or skipping the
+step keeps them, and the new move gets them as they were saved. A draft made
+before 2026-12-28 has no such key.
 
 The asset step is an ordinary move_assets job with no move
 (options.move_setup_id = the draft id) that the import worker validates
@@ -81,7 +87,8 @@ CONFLICT_MESSAGE = ("Another change landed while the move was being created. Not
 
 
 def empty_payload(move: dict) -> dict:
-    return {"move": move, "assets": None, "crates": None, "trucks": None}
+    return {"move": move, "assets": None, "crates": None, "trucks": None,
+            "ft_matches": None}
 
 
 def typed_move(move: dict) -> dict:
@@ -306,6 +313,7 @@ class Plan:
     make_model_mode: str
     filename: str
     crates: dict | None
+    ft_matches: dict | None = None
     client_choices: dict[str, dict] = field(default_factory=dict)
     crate_names: list[str] = field(default_factory=list)
     truck_names: list[str] = field(default_factory=list)
@@ -340,6 +348,7 @@ async def prepare(db: AsyncSession, job: ImportJob) -> Plan:
     crates, trucks = payload.get("crates"), payload.get("trucks")
     return Plan(move=typed_move(payload["move"]), rows=rows, make_model_mode=mode,
                 filename=filename, crates=crates, client_choices=choices,
+                ft_matches=payload.get("ft_matches"),
                 crate_names=crate_names(crates) if crates else [],
                 truck_names=truck_names(trucks) if trucks else [])
 
@@ -360,10 +369,11 @@ async def _fail(db: AsyncSession, job: ImportJob, code: str, reasons: list[str])
 
 async def apply_job(db: AsyncSession, job: ImportJob, plan: Plan, *,
                     progress: Callable[[int], Awaitable[None]] | None = None) -> None:
-    """Create everything in ONE transaction: the move (and its create
-    audit), the From-To rows (run_import with commit=False — rows needing
-    review are left out, as always), the crates at the origin, the trucks
-    origin → destination, and one bulk_import audit. Commits on success.
+    """Create everything in ONE transaction: the move (with its create audit
+    and the draft's From-To matches), the From-To rows (run_import with
+    commit=False — rows needing review are left out, as always), the crates
+    at the origin, the trucks origin → destination, and one bulk_import
+    audit. Commits on success.
     Any failure rolls all of it back and marks the job failed with a
     sentence code; the caller commits that. Nothing here touches the job
     row until the end, so `progress` (its own session) never waits on us."""
@@ -375,6 +385,8 @@ async def apply_job(db: AsyncSession, job: ImportJob, plan: Plan, *,
 
     try:
         initiative = await create_initiative_row(db, plan.move, owner)
+        if plan.ft_matches is not None:
+            initiative.ft_matches = plan.ft_matches
         n_assets = len(plan.rows or [])
         imported = None
         if plan.rows is not None:
