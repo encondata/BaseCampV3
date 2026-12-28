@@ -33,13 +33,16 @@ const inOrder = (rows: DeliveryLogEntry[]) =>
   [...rows].sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id);
 
 /** "Email to ada@example.com (contact email)", from the trail's outbox row and
- *  the queued entry's address source; null when no email was queued. */
+ *  the queued entry's address source; null when no email was queued. The
+ *  outbox keeps the real address, so an email the test inbox took says so. */
 function emailTo(rows: DeliveryLogEntry[]): string | null {
   const address = rows.find((r) => r.to_address)?.to_address;
   if (!address) return null;
   const via = rows.find((r) => r.event === 'email_queued')?.detail?.via;
   const source = typeof via === 'string' ? ADDRESS_SOURCE_LABELS[via] ?? via : null;
-  return `Email to ${address}${source ? ` (${source})` : ''}`;
+  const redirected = rows.some((r) => r.event === 'email_sent' && r.detail?.test_inbox === true);
+  return `Email to ${address}${source ? ` (${source})` : ''}`
+    + (redirected ? ', sent to the test inbox instead' : '');
 }
 
 /** A trail row's Detail. On a summary email's trail (found by outbox id, not

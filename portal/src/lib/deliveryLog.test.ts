@@ -300,6 +300,12 @@ describe('describeEntry', () => {
       .toBe('Sent on attempt 1');
   });
 
+  it('a sent email that went to the test inbox says so', () => {
+    expect(describeEntry(entry({ event: 'email_sent', channel: 'email', detail: { attempt: 1, test_inbox: true } })))
+      .toBe('Sent to the test inbox on attempt 1');
+    expect(REASON_LABELS.test_inbox_no_address).toBe('Test inbox is on but has no address');
+  });
+
   it('a drop, a not-emailed and a suppressed inbox row read as their reason', () => {
     expect(describeEntry(entry({ event: 'email_skipped', channel: 'email', reason: 'read' })))
       .toBe('Already read in the portal');

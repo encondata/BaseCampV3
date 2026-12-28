@@ -396,6 +396,26 @@ it('expanding a row requests its trail by notificationId and shows it oldest fir
     .toBe('/reports?tab=history&run=r1');
 });
 
+it('the trail foot says when the email went to the test inbox instead', async () => {
+  const user = userEvent.setup();
+  api.getDeliveryLogPage.mockImplementation(async (q: { notificationId?: string }) => (q.notificationId === 'n1'
+    ? page([
+      { ...SENT, detail: { attempt: 1, test_inbox: true } },
+      entry(39, {
+        event: 'email_queued', channel: 'email', outbox_id: 'o1', to_address: 'ada@example.com',
+        detail: { via: 'contact' },
+      }),
+    ])
+    : page([SENT])));
+  renderTab();
+  await user.click(await screen.findByText('NAP11 move report is ready'));
+
+  const trail = await screen.findByRole('table', { name: 'Delivery trail' });
+  expect(within(trail).getByText('Sent to the test inbox on attempt 1')).toBeTruthy();
+  expect(within(rowOf('NAP11 move report is ready')).getByText(/^Email to/).textContent)
+    .toBe('Email to ada@example.com (contact email), sent to the test inbox instead');
+});
+
 /** n5's whole trail, newest first as the API sends it: inbox, held, then in a summary. */
 const TRAIL_HELD = [
   entry(52, {

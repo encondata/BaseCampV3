@@ -1,0 +1,113 @@
+/** Email tab: one switch that sends every outgoing email to a test inbox
+ *  instead of the real person, and that inbox's address. The switch saves at
+ *  once; the status line reads only what is saved. */
+
+import { useEffect, useState } from 'react';
+
+import { ApiError, getEmailConfig, putEmailConfig, type EmailConfig } from '../../lib/api';
+import { serverFieldErrors } from '../../lib/systemConfig';
+import { Switch } from '../Switch';
+import '../../styles/settings.css';   // .switch
+
+const SWITCH_LABEL = 'Send all email to a test inbox';
+
+export default function EmailTab() {
+  const [saved, setSaved] = useState<EmailConfig | null>(null);
+  const [address, setAddress] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const loaded = await getEmailConfig();
+        if (cancelled) return;
+        setSaved(loaded);
+        setAddress(loaded.test_inbox_address);
+      } catch {
+        if (!cancelled) setLoadError('Could not load the email settings.');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  /** Saves and answers the stored values, or null after showing why not. */
+  const save = async (cfg: EmailConfig): Promise<EmailConfig | null> => {
+    setBusy(true);
+    setError('');
+    try {
+      const updated = await putEmailConfig(cfg);
+      setSaved(updated);
+      return updated;
+    } catch (e) {
+      const readOnly = e instanceof ApiError && e.code === 'read_only_mode';
+      setError(serverFieldErrors(e).test_inbox_address
+        ?? (readOnly ? e.message : 'Could not save the email settings.'));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loadError) {
+    return <div className="dir-empty" style={{ marginTop: 16 }}><b>{loadError}</b></div>;
+  }
+
+  if (!saved) {
+    return <p className="page-hint">Loading…</p>;
+  }
+
+  const saveAddress = async (enabled: boolean) => {
+    const updated = await save({ test_inbox_enabled: enabled, test_inbox_address: address });
+    if (updated) setAddress(updated.test_inbox_address);
+  };
+
+  const toggle = (on: boolean) => {
+    if (!on) {
+      // The saved address, so a bad typed one never blocks turning it off.
+      void save({ test_inbox_enabled: false, test_inbox_address: saved.test_inbox_address });
+    } else if (!address.trim()) {
+      setError('Enter an address first.');
+    } else {
+      void saveAddress(true);
+    }
+  };
+
+  return (
+    <div className="sysconf-tab-body">
+      <div className="init-panel sysconf-card">
+        <div className="sysconf-card-head">
+          <p className="eyebrow-sm">Test inbox</p>
+          <p className="sysconf-card-desc">
+            Send every email from this environment to one address instead of the real person.
+          </p>
+        </div>
+        <div className="sysconf-inline">
+          <Switch label={SWITCH_LABEL} checked={saved.test_inbox_enabled} disabled={busy}
+                  onChange={toggle} />
+          <span className="sysconf-label">{SWITCH_LABEL}</span>
+        </div>
+        <div className="sysconf-field">
+          <label className="sysconf-label" htmlFor="sc-test-inbox">Test inbox address</label>
+          <div className="sysconf-inline">
+            <input id="sc-test-inbox" type="email" maxLength={254} value={address} disabled={busy}
+                   onChange={(e) => { setAddress(e.target.value); setError(''); }} />
+            <button type="button" className="mini-btn"
+                    disabled={busy || address === saved.test_inbox_address}
+                    onClick={() => void saveAddress(saved.test_inbox_enabled)}>
+              Save address
+            </button>
+          </div>
+          {error && <p className="pf-error" role="alert">{error}</p>}
+        </div>
+        <p className="sysconf-hint" role="status">
+          {saved.test_inbox_enabled
+            ? `On: every email goes to ${saved.test_inbox_address}. Nobody else receives email from this environment.`
+            : 'Off: email goes to the real people.'}
+        </p>
+      </div>
+    </div>
+  );
+}

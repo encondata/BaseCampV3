@@ -79,6 +79,8 @@ export const REASON_LABELS: Record<string, string> = {
   category_inbox_only: 'Category set to inbox only',
   recipient_inactive: 'Person archived or account disabled',
   no_address: 'No email address',
+  // the test inbox switch is on with no address, so nobody is emailed (email_skipped)
+  test_inbox_no_address: 'Test inbox is on but has no address',
   // dropped just before sending, or when its summary came (email_skipped)
   notification_gone: 'Inbox item no longer exists',
   hidden: 'Hidden in the portal',
@@ -304,7 +306,10 @@ export function describeEntry(e: DeliveryLogEntry): string {
     }
     case 'email_sent': {
       const attempt = count(d.attempt);
-      return attempt !== null ? `Sent on attempt ${attempt}` : '';
+      // test_inbox: the switch in System Config redirected it away from the real person
+      const to = d.test_inbox === true ? ' to the test inbox' : '';
+      if (attempt !== null) return `Sent${to} on attempt ${attempt}`;
+      return to ? `Sent${to}` : '';
     }
     case 'email_retry': {
       const attempt = count(d.attempt);

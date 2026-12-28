@@ -4826,6 +4826,31 @@ export async function testLoggingConfig(): Promise<{
   return resp.json();
 }
 
+// ── system config: email section ────────────────────────────────────
+
+/** While enabled, every outgoing email goes to the test inbox and nobody else. */
+export interface EmailConfig {
+  test_inbox_enabled: boolean;
+  test_inbox_address: string;
+}
+
+export async function getEmailConfig(): Promise<EmailConfig> {
+  const resp = await apiFetch('/system/config/email');
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
+/** Both keys are required; a bad address answers 422 `invalid_email_config`. */
+export async function putEmailConfig(cfg: EmailConfig): Promise<EmailConfig> {
+  const resp = await apiFetch('/system/config/email', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
+  });
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
 // ── system config: env tab ──────────────────────────────────────────
 
 /** One row of the repo .env, DB/Spaces keys hidden server-side. Secrets
