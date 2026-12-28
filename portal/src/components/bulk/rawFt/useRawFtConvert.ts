@@ -216,6 +216,8 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
   const serialHeader = template.find((t) => t.field === 'serial_number')?.header;
   const serialMatched = !!serialHeader && Object.values(mapping).includes(serialHeader);
   const usedHeaders = new Set(Object.values(mapping).filter(Boolean));
+  const autoMatched = list !== null && list.ready !== 'as-is' && !list.needsMatch;
+  const isUnchanged = columns.every((c) => (mapping[c.index] ?? '') === (applied.mapping[c.index] ?? ''));
   const previewColumns = !conversion ? [] : template
     .filter((t) => conversion.names[t.header] != null)        // null: the Serial Number column we add
     .map((t) => ({ t, position: conversion.header.indexOf(t.header) }));
@@ -269,7 +271,10 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
      *  a file, sheet or header row is loaded, not again as the person edits. */
     needsMatch: list?.needsMatch ?? false,
     /** It was all matched the way it was last time, with nothing to ask. */
-    autoMatched: list !== null && list.ready !== 'as-is' && !list.needsMatch,
+    autoMatched,
+    /** For "Matched the same way as last time": when the matches it was loaded with were saved.
+     *  Null when it isn't matched that way: a person had to look at it, or changed a match. */
+    savedAt: autoMatched && isUnchanged ? list.saved?.saved_at ?? null : null,
     /** The client's names of the columns that are left out of the file. */
     stripped: conversion?.stripped ?? [],
     matched, serialMatched, usedHeaders, previewColumns,

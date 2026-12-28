@@ -588,7 +588,7 @@
 }
 
 /* ── move-assets import page (/initiatives/:id/import-assets) — a real
-   three-step flow (Upload / Review / Import) instead of one flat card with
+   four-step flow (Upload / Match / Review / Import) instead of one flat card with
    a native file input. Tokens all come from directory.css/portal-theme.css
    (--surface, --surface-2, --paper-line, --amber/--accent, --text-dark,
    --text-mute, --c-*), same as the rest of this stylesheet — nothing here
@@ -614,6 +614,26 @@
 }
 .imp-card-foot .page-hint { margin: 0; }
 
+/* the match card's buttons stay at the bottom of the view while its table,
+   as long as the client has columns, scrolls behind them */
+.imp-match-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 12px -18px -16px;
+  padding: 12px 18px;
+  background: var(--surface);
+  border-top: 1px solid var(--paper-line);
+  border-radius: 0 0 12px 12px;
+}
+.imp-match-foot .pf-error { margin-top: 0; }
+/* takes focus when the card opens; not a control, so no ring */
+.imp-match-title:focus { outline: none; }
+
+/* how the file's columns were matched, with Change matches beside it */
+.imp-match-lines { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0; }
+.imp-match-lines .page-hint { margin: 0; }
+
 /* quiet inline text action — template downloads, "Start over", "Back to
    move" — the link-style counterpart to .mini-btn's bordered button. */
 .imp-template-links {
@@ -637,7 +657,7 @@
 .imp-link-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* ── stepper — numbered dots joined by hairlines; active step accented,
-   done steps checked. Purely a readout of `currentStep(job)`, no state of
+   done steps checked. Purely a readout of `currentStep`, no state of
    its own. ─────────────────────────────────────────────────────────── */
 .imp-stepper {
   display: flex;

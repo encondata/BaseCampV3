@@ -10,16 +10,18 @@
  * AuthContext / lib/api mocks).
  */
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 
-import type { FtUpload, ImportJobOut, InitiativeDetail } from '../lib/api';
+import { ApiError, type FtMatches, type FtUpload, type ImportJobOut, type InitiativeDetail } from '../lib/api';
+import { longDate } from '../lib/format';
 import type { ImportReportFile } from '../lib/importReport';
 import { clearHandedOffImportFile, handOffImportFile, peekHandedOffImportFile } from '../lib/importHandoff';
 import { LIST_FIT } from '../lib/listTools';
+import { FT_TEMPLATE, rowsOf, sheetFile, xlsxFile } from '../test/rawFt';
 import ImportMoveAssets from './ImportMoveAssets';
 
 const state = vi.hoisted(() => ({ id: 'i1' }));
@@ -55,6 +57,8 @@ const api = vi.hoisted(() => ({
   createMoveAssetImportJob: vi.fn(),
   downloadMoveAssetTemplate: vi.fn(),
   reprocessImportJob: vi.fn(),
+  getMoveAssetTemplateColumns: vi.fn(),
+  getFtMatches: vi.fn(),
 }));
 
 vi.mock('../lib/api', async (importActual) => ({
@@ -62,13 +66,29 @@ vi.mock('../lib/api', async (importActual) => ({
   ...api,
 }));
 
+beforeEach(() => {
+  api.getMoveAssetTemplateColumns.mockResolvedValue(FT_TEMPLATE);
+  api.getFtMatches.mockResolvedValue(null);
+});
+
 afterEach(() => {
   cleanup();
   clearHandedOffImportFile('i1');
   clearHandedOffImportFile('i2');
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   auth.can = () => true;
 });
+
+const fileInput = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+
+/** Drop a file once the page takes one. */
+async function drop(file: File) {
+  await waitFor(() => expect(fileInput().disabled).toBe(false));
+  await userEvent.upload(fileInput(), file);
+}
+
+/** A file in our own template. */
+const ourFile = () => sheetFile([['Serial Number', 'Asset Name'], ['SN1', 'web-01']], 'assets.xlsx');
 
 const INITIATIVE: InitiativeDetail = {
   id: 'i1', name: 'NAP11 Move', initiative_type: 'move',
@@ -114,9 +134,7 @@ it('groups review rows into a missing-make/models card', async () => {
 
   // Drive the page into the completed-job view via drop-in file + validate,
   // matching how a real user reaches this screen.
-  const file = new File(['a,b'], 'assets.csv', { type: 'text/csv' });
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, file);
+  await drop(ourFile());
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
 
   await screen.findByText('1 missing make/model');
@@ -140,9 +158,7 @@ it('reprocess swaps the polled job for the child job and shows its banner', { ti
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
 
-  const file = new File(['a,b'], 'assets.csv', { type: 'text/csv' });
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, file);
+  await drop(ourFile());
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
 
   const reprocessBtn = await screen.findByRole('button', { name: 'Reprocess 2 flagged' });
@@ -166,9 +182,7 @@ it('read-only users see a hint instead of fix actions', async () => {
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
 
-  const file = new File(['a,b'], 'assets.csv', { type: 'text/csv' });
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, file);
+  await drop(ourFile());
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
 
   await screen.findByText('1 missing make/model');
@@ -185,9 +199,7 @@ it('report list: column floors, shared template + minimum, sideways-scroll card'
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
 
-  const file = new File(['a,b'], 'assets.csv', { type: 'text/csv' });
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, file);
+  await drop(ourFile());
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
 
   const row = (await screen.findByText('SN1')).closest('.dir-row') as HTMLElement;
@@ -217,8 +229,7 @@ async function showJob(next: ImportJobOut) {
   api.getImportJob.mockResolvedValue(next);
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, new File(['a,b'], 'assets.csv', { type: 'text/csv' }));
+  await drop(ourFile());
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
 }
 
@@ -296,9 +307,7 @@ it('Generate serial numbers is on by default, with the gnrtd copy, and the check
   api.createMoveAssetImportJob.mockResolvedValue(commitJob({ phase: 'validate' }));
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
-  const file = new File(['a,b'], 'assets.csv', { type: 'text/csv' });
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, file);
+  await drop(ourFile());
 
   const box = screen.getByRole('checkbox', { name: /Generate serial numbers/ }) as HTMLInputElement;
   expect(box.checked).toBe(true);
@@ -308,7 +317,7 @@ it('Generate serial numbers is on by default, with the gnrtd copy, and the check
 
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
   await waitFor(() => expect(api.createMoveAssetImportJob).toHaveBeenCalledWith(
-    'i1', file, { makeModelMode: 'fuzzy', generateSerials: true }));
+    'i1', expect.any(File), expect.objectContaining({ makeModelMode: 'fuzzy', generateSerials: true })));
 });
 
 // ── File handed off from Convert Raw F-T ─────────────────────────────
@@ -329,7 +338,8 @@ it('loads a handed-off file, shows the note, clears the handoff, and validates i
   expect(note.previousElementSibling?.classList.contains('imp-dropzone')).toBe(true);
   expect(peekHandedOffImportFile('i1')).toBeNull();      // consumed by the mount effect
 
-  await userEvent.click(screen.getByRole('button', { name: /Validate file/ }));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Validate file' }) as HTMLButtonElement).disabled).toBe(false));
+  await userEvent.click(screen.getByRole('button', { name: 'Validate file' }));
   await waitFor(() => expect(api.createMoveAssetImportJob).toHaveBeenCalledWith(
     'i1', handed, { makeModelMode: 'fuzzy', generateSerials: true, ft: FT }));
 });
@@ -358,11 +368,646 @@ it('drops the note and the ft once a different file is picked', async () => {
   handOffImportFile('i1', new File(['a,b'], 'acme.xlsx'), FT);
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
-  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  const mine = new File(['c,d'], 'mine.csv', { type: 'text/csv' });
-  await userEvent.upload(input, mine);
+  await drop(ourFile());
   expect(screen.queryByText('This file came from Convert Raw F-T.')).toBeNull();
-  await userEvent.click(screen.getByRole('button', { name: /Validate file/ }));
-  await waitFor(() => expect(api.createMoveAssetImportJob).toHaveBeenCalledWith(
-    'i1', mine, { makeModelMode: 'fuzzy', generateSerials: true }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Validate file' }));
+  await waitFor(() => expect(api.createMoveAssetImportJob).toHaveBeenCalledTimes(1));
+  const [, sent, options] = api.createMoveAssetImportJob.mock.calls[0];
+  expect(await rowsOf(sent)).toEqual([['Serial Number', 'Asset Name'], ['SN1', 'web-01']]);
+  expect(options.ft).not.toBe(FT);
+});
+
+// ── A client's raw F-T ───────────────────────────────────────────────
+
+const LOAD_FAILED = "Couldn't load the column matches. Reload the page to try again.";
+const NO_SERIAL = "Serial Number isn't matched. With Generate serial numbers on, every row is added as a new asset. "
+  + 'With it off, the rows are rejected.';
+const SAVED_AT = '2026-12-01T15:00:00Z';
+const NOW = '2026-12-28T15:00:00Z';
+const lastTime = (at: string) => `Matched the same way as last time (${longDate(at)})`;
+
+/** A client's list, with a column of ports and one of addresses. */
+const RAW = [
+  ['Acme move list'],
+  ['Hostname', 'S/N', 'Future Rack', 'Notes', 'DATA 1', 'iDRAC IP'],
+  ['web-01', 'SN1', 'R1', 'keep-1', 'gi1/0/1', '10.0.0.1'],
+  ['web-02', 'SN2', 'R2', 'keep-2', 'gi1/0/2', '10.0.0.2'],
+];
+const NOT_SAVED = 'Not saved: DATA 1, iDRAC IP';
+const SECRET = /DATA 1|iDRAC|gi1\/0|10\.0\.0/;
+/** What the move remembers once RAW was matched as suggested. */
+const SAVED: FtMatches = {
+  columns: {
+    hostname: { header: 'Hostname', target: 'asset_name' },
+    's/n': { header: 'S/N', target: 'serial_number' },
+    'future rack': { header: 'Future Rack', target: 'destination_rack' },
+    notes: { header: 'Notes', target: null },
+    'data 1': { header: 'DATA 1', target: null, stripped: true },
+    'idrac ip': { header: 'iDRAC IP', target: null, stripped: true },
+  },
+  last_targets: ['serial_number', 'asset_name', 'destination_rack'],
+  sheet: 'Sheet1', header_row: 2, saved_at: SAVED_AT,
+};
+
+/** A promise to settle later. */
+function later<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((ok, no) => { resolve = ok; reject = no; });
+  return { promise, resolve, reject };
+}
+
+/** The jobs answer at once, and the move remembers what is uploaded, as the
+ *  server does. `status` is how the check ends. */
+function serve(saved: FtMatches | null = null, status: ImportJobOut['status'] = 'completed') {
+  let remembered = saved;
+  let n = 0;
+  api.getInitiative.mockResolvedValue(INITIATIVE);
+  api.getFtMatches.mockImplementation(async () => remembered);
+  api.createMoveAssetImportJob.mockImplementation(async (_id: string, _file: File, opts: { ft?: FtUpload | null }) => {
+    if (opts.ft?.matches) remembered = { ...opts.ft.matches, saved_at: NOW };
+    n += 1;
+    return commitJob({ id: `job-${n}`, phase: 'validate', status });
+  });
+  api.commitImportJob.mockImplementation(async (id: string) => commitJob({ id }));
+}
+
+async function openPage() {
+  render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
+  await screen.findByText('NAP11 Move');
+}
+
+/** Drop a file and wait until it is read. */
+async function read(file: File) {
+  await drop(file);
+  await waitFor(() => expect(screen.queryByText('Reading the file…')).toBeNull());
+}
+
+const button = (name: string) => screen.getByRole('button', { name }) as HTMLButtonElement;
+const press = (name: string) => userEvent.click(button(name));
+const step = () => document.querySelector('.imp-stepper-label.active')!.textContent;
+const cards = () => [...document.querySelectorAll('.imp-card')] as HTMLElement[];
+const cardOf = (text: string) => screen.getByText(text).closest('.imp-card') as HTMLElement;
+const matchTable = () => screen.queryByRole('table', { name: 'Column matches' });
+const comboOf = (header: string) => screen.getByLabelText(`Our column for ${header}`) as HTMLInputElement;
+function pick(header: string, target: string) {
+  fireEvent.focus(comboOf(header));
+  fireEvent.mouseDown(within(document.querySelector('.combo-menu') as HTMLElement).getByText(target));
+}
+
+/** What went to the server with the nth upload. */
+async function sent(n = 0) {
+  await waitFor(() => expect(api.createMoveAssetImportJob.mock.calls.length).toBeGreaterThan(n));
+  const [, file, opts] = api.createMoveAssetImportJob.mock.calls[n] as [string, File, { ft: FtUpload }];
+  return { file, ft: opts.ft, rows: await rowsOf(file) };
+}
+
+describe('before anything can be uploaded', () => {
+  it.each(['getMoveAssetTemplateColumns', 'getFtMatches'] as const)('waits for %s', async (last) => {
+    serve();
+    const answer = later<unknown>();
+    api[last].mockReturnValue(answer.promise);
+    await openPage();
+    await act(async () => {});
+    expect(fileInput().disabled).toBe(true);
+    await act(async () => { answer.resolve(last === 'getFtMatches' ? null : FT_TEMPLATE); });
+    expect(fileInput().disabled).toBe(false);
+  });
+
+  it.each(['getMoveAssetTemplateColumns', 'getFtMatches'] as const)('takes no file when %s fails', async (failing) => {
+    serve();
+    api[failing].mockRejectedValue(new ApiError(500, 'x'));
+    await openPage();
+    const error = await screen.findByText(LOAD_FAILED);
+    expect(error.closest('.imp-card')).toBe(cardOf('Generate serial numbers'));
+    expect(fileInput().disabled).toBe(true);
+    fireEvent.drop(document.querySelector('.imp-dropzone')!, { dataTransfer: { files: [sheetFile(RAW)] } });
+    await act(async () => {});
+    expect(screen.queryByText('Acme FT.xlsx')).toBeNull();
+    expect(button('Validate file').disabled).toBe(true);
+    expect(screen.getByText(LOAD_FAILED)).toBeTruthy();
+  });
+
+  it('holds a handed-off file back until both are there, and for good when one fails', async () => {
+    serve();
+    const answer = later<FtMatches | null>();
+    api.getFtMatches.mockReturnValue(answer.promise);
+    handOffImportFile('i1', new File(['a,b'], 'acme.xlsx'), FT);
+    await openPage();
+    await act(async () => {});
+    expect(button('Validate file').disabled).toBe(true);
+    await act(async () => { answer.resolve(null); });
+    expect(button('Validate file').disabled).toBe(false);
+
+    cleanup();
+    api.getFtMatches.mockRejectedValue(new ApiError(500, 'x'));
+    handOffImportFile('i1', new File(['a,b'], 'acme.xlsx'), FT);
+    await openPage();
+    await screen.findByText(LOAD_FAILED);
+    expect(button('Validate file').disabled).toBe(true);
+  });
+});
+
+describe('what goes to the server', () => {
+  it("is never the client's file: a raw F-T goes up cleaned, with its matches", async () => {
+    serve();
+    await openPage();
+    const dropped = sheetFile(RAW);
+    await read(dropped);
+    await press('Match columns');
+    await press('Validate file');
+    const { file, ft, rows } = await sent();
+    expect(file).not.toBe(dropped);
+    expect(file.name).toBe('Acme FT.xlsx');
+    expect(rows).toEqual([
+      ['Serial Number', 'Asset Name', 'Destination Rack', 'Notes'],
+      ['SN1', 'web-01', 'R1', 'keep-1'],
+      ['SN2', 'web-02', 'R2', 'keep-2'],
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(SECRET);
+    expect(ft.header_row).toBe(2);
+    expect(ft.matches).toEqual({ ...SAVED, saved_at: undefined });
+    expect(JSON.stringify(ft)).not.toMatch(/gi1\/0|10\.0\.0/);
+  });
+
+  it('has a port column only while a person has it matched', async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    pick('DATA 1', 'Data 1');
+    await press('Back');
+    await press('Match columns');
+    pick('DATA 1', 'Skip');
+    await press('Validate file');
+    expect(JSON.stringify((await sent()).rows)).not.toMatch(SECRET);
+
+    await press('Change matches');
+    pick('DATA 1', 'Data 1');
+    await press('Validate file');
+    const { rows } = await sent(1);
+    expect(rows.flat()).toContain('gi1/0/1');
+    expect(rows.flat()).not.toContain('10.0.0.1');
+  });
+
+  it('is a file in our template rebuilt, with the same cells and nothing hidden, and no match card', async () => {
+    serve();
+    await openPage();
+    const cells = [['Serial Number', 'Asset Name', 'Owner'], ['SN1', 'web-01', 'Bob'], ['SN2', 'web-02', 'Ann']];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(cells);
+    ws.B2.c = [{ a: 'Client', t: 'iDRAC 10.1.2.3' }];
+    ws.B2.l = { Target: 'https://10.1.2.3/' };
+    XLSX.utils.book_append_sheet(wb, ws, 'Move Assets');
+    wb.Props = { Title: 'Racks at 10.1.2.3' };
+    const dropped = xlsxFile(wb, 'Ours.xlsx');
+    const everything = async (f: File) => JSON.stringify(XLSX.read(await f.arrayBuffer(), { type: 'array', bookFiles: true }));
+    expect(await everything(dropped)).toContain('10.1.2.3');
+
+    await read(dropped);
+    await press('Validate file');
+    const { file, ft, rows } = await sent();
+    expect(file).not.toBe(dropped);
+    expect(rows).toEqual(cells);
+    expect(await everything(file)).not.toContain('10.1.2.3');
+    expect(ft).toEqual({ header_row: 1, names: { 'Serial Number': 'Serial Number', 'Asset Name': 'Asset Name', Owner: 'Owner' }, matches: null });
+    await screen.findByText('Start over');
+    expect(step()).toBe('Review');
+    expect(screen.queryByText(/Matched the same way|Not saved/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+  });
+
+  it('is a handed-off file as it came, not read again and with nothing to say about it', async () => {
+    serve();
+    const handed = sheetFile(RAW, 'acme.xlsx');
+    const reads = vi.spyOn(handed, 'arrayBuffer');
+    handOffImportFile('i1', handed, { ...FT, matches: SAVED });
+    await openPage();
+    await waitFor(() => expect(button('Validate file').disabled).toBe(false));
+    await press('Validate file');
+    await screen.findByText('Start over');
+    const [, file, opts] = api.createMoveAssetImportJob.mock.calls[0];
+    expect(file).toBe(handed);
+    expect(opts.ft.matches).toBe(SAVED);
+    expect(reads).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Matched the same way|Not saved|isn't matched/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+    await waitFor(() => expect(api.getFtMatches).toHaveBeenCalledTimes(2));
+  });
+
+  it('is nothing when the file cannot be read or is empty', async () => {
+    serve();
+    await openPage();
+    const broken = sheetFile(RAW, 'broken.xlsx');
+    const answer = later<ArrayBuffer>();
+    Object.defineProperty(broken, 'arrayBuffer', { value: () => answer.promise });
+    await drop(broken);
+    expect(screen.getByText('Reading the file…').closest('.imp-card')).toBe(cards()[0]);
+    expect(fileInput().disabled).toBe(true);
+    expect(button('Validate file').disabled).toBe(true);
+    await act(async () => { answer.reject(new Error('no')); });
+    expect(screen.getByText('That file could not be read.').closest('.imp-card')).toBe(cards()[0]);
+    expect(button('Validate file').disabled).toBe(true);
+
+    await read(sheetFile([], 'empty.xlsx'));
+    expect(screen.getByText('That file has no data.')).toBeTruthy();
+    expect(screen.queryByText('That file could not be read.')).toBeNull();
+    expect(button('Validate file').disabled).toBe(true);
+    expect(api.createMoveAssetImportJob).not.toHaveBeenCalled();
+  });
+});
+
+describe('the match card', () => {
+  it("takes the Upload card's place, and Back keeps the file and the matches", async () => {
+    serve();
+    await openPage();
+    expect(step()).toBe('Upload');
+    await read(sheetFile(RAW));
+    expect(step()).toBe('Upload');
+    expect(screen.queryByRole('button', { name: 'Validate file' })).toBeNull();
+    await press('Match columns');
+    expect(step()).toBe('Match');
+    expect(cards()).toHaveLength(1);
+    expect(fileInput()).toBeNull();
+    expect(comboOf('Future Rack').value).toBe('Destination Rack');
+    pick('Notes', 'Owner');
+
+    await press('Back');
+    expect(step()).toBe('Upload');
+    expect(matchTable()).toBeNull();
+    expect(screen.getByText('Acme FT.xlsx')).toBeTruthy();
+    expect(api.createMoveAssetImportJob).not.toHaveBeenCalled();
+    await press('Match columns');
+    expect(comboOf('Notes').value).toBe('Owner');
+    await press('Validate file');
+    expect((await sent()).rows[0]).toContain('Owner');
+    await screen.findByText('Start over');
+    expect(matchTable()).toBeNull();
+    expect(step()).toBe('Review');
+  });
+
+  it('is passed by a list the move remembers, with a line that says so', async () => {
+    serve(SAVED);
+    await openPage();
+    await read(sheetFile([...RAW, ['web-03', 'SN3', 'R3', 'keep-3', 'gi1/0/3', '10.0.0.3']]));
+    expect(screen.getByText(lastTime(SAVED_AT))).toBeTruthy();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    await press('Validate file');
+    expect(matchTable()).toBeNull();
+    const { rows } = await sent();
+    expect(rows.flat()).toContain('web-03');
+    expect(JSON.stringify(rows)).not.toMatch(SECRET);
+  });
+
+  it('stays while a person picks another header row, though nothing needs a look at that one', async () => {
+    serve({ ...SAVED, header_row: 3 });
+    await openPage();
+    // the headers of two versions, one below the other: the old ones are read first
+    await read(sheetFile([['Host', 'Tag no', 'Rack', 'Remarks', 'x', 'y'], ...RAW.slice(1)]));
+    await press('Match columns');
+    fireEvent.change(screen.getByLabelText('Header row'), { target: { value: '2' } });
+    expect(comboOf('Future Rack').value).toBe('Destination Rack');
+    expect(matchTable()).toBeTruthy();
+    expect(step()).toBe('Match');
+    await press('Back');
+    expect(button('Validate file').disabled).toBe(false);
+    expect(screen.getByText(lastTime(SAVED_AT))).toBeTruthy();
+  });
+
+  it('stays open with the error when the upload is refused', async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    pick('Notes', 'Owner');
+    api.createMoveAssetImportJob.mockRejectedValueOnce(new ApiError(422, 'file_too_large'));
+    await press('Validate file');
+    const error = await waitFor(() => {
+      const el = document.querySelector('.pf-error');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(document.querySelectorAll('.pf-error')).toHaveLength(1);
+    expect(error.closest('.imp-card')).toBe(matchTable()!.closest('.imp-card'));
+    expect(comboOf('Notes').value).toBe('Owner');
+    expect(step()).toBe('Match');
+    expect(api.getFtMatches).toHaveBeenCalledTimes(1);
+    await press('Back');
+    expect(document.querySelector('.pf-error')).toBeNull();
+    await press('Match columns');
+    await press('Validate file');
+    await screen.findByText('Start over');
+    expect(document.querySelector('.pf-error')).toBeNull();
+  });
+
+  it("doesn't send the file with the second click of a double-click on Match columns", async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    fireEvent.click(button('Validate file'), { detail: 2 });
+    await act(async () => {});
+    expect(api.createMoveAssetImportJob).not.toHaveBeenCalled();
+    expect(matchTable()).toBeTruthy();
+  });
+});
+
+describe('the lines about how it was matched', () => {
+  it('are under the file until it is checked, and at the top of Review from then on', async () => {
+    serve(SAVED);
+    await openPage();
+    await read(sheetFile(RAW));
+    expect(screen.getByText(lastTime(SAVED_AT)).closest('.imp-card')).toBe(cards()[0]);
+    await press('Validate file');
+    const review = (await screen.findByText('Start over')).closest('.imp-card') as HTMLElement;
+    expect(review).not.toBe(cards()[0]);
+    // the date is of the matches this file was matched by, not of those just saved
+    await waitFor(() => expect(api.getFtMatches).toHaveBeenCalledTimes(2));
+    for (const line of [lastTime(SAVED_AT), NOT_SAVED]) {
+      expect(screen.getAllByText(line)).toHaveLength(1);
+      expect(within(review).getByText(line)).toBeTruthy();
+    }
+    expect(screen.queryByText(lastTime(NOW))).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Change matches' })).toHaveLength(1);
+
+    await press('Import 1 rows');
+    await screen.findByText('Import complete');
+    expect(step()).toBe('Import');
+    expect(screen.queryByText(/Matched the same way|Not saved/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+  });
+
+  it("don't say it was matched as last time when a person had to match it, or changed a match", async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(screen.queryByText(/Matched the same way/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+    await press('Match columns');
+    await press('Validate file');
+    await screen.findByText('Start over');
+    expect(screen.queryByText(/Matched the same way/)).toBeNull();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Change matches')).toBeTruthy();
+
+    cleanup();
+    serve(SAVED);
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Change matches');
+    pick('DATA 1', 'Data 1');
+    await press('Back');
+    expect(screen.queryByText(/Matched the same way/)).toBeNull();
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    await press('Validate file');
+    await screen.findByText('Start over');
+    expect(screen.queryByText(/Matched the same way/)).toBeNull();
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+  });
+
+  it.each(['failed', 'cancelled'] as const)('are back under the file when its check has %s', async (status) => {
+    serve(SAVED, status);
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Validate file');
+    await waitFor(() => expect(cards()).toHaveLength(2));
+    expect(step()).toBe('Upload');
+    expect(within(cards()[0]).getByText(lastTime(SAVED_AT))).toBeTruthy();
+    expect(within(cards()[0]).getByRole('button', { name: 'Change matches' })).toBeTruthy();
+    expect(within(cards()[1]).queryByText(/Matched the same way|Not saved/)).toBeNull();
+  });
+
+  it('are not there for the flagged rows checked again', async () => {
+    serve(SAVED);
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Validate file');
+    api.reprocessImportJob.mockResolvedValue(commitJob({
+      id: 'job-9', phase: 'validate', options: { make_model_mode: 'fuzzy', generate_serials: true, reprocess_of: 'job-1', only_rows: [2, 3] },
+    } as Partial<ImportJobOut>));
+    await userEvent.click(await screen.findByRole('button', { name: 'Reprocess 2 flagged' }));
+    await screen.findByText('Reprocessing 2 flagged rows from the earlier run.');
+    expect(step()).toBe('Review');
+    expect(screen.queryByText(/Matched the same way|Not saved/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+  });
+
+  it('are about the file they stand with, when another one is dropped beside a Review', async () => {
+    serve(SAVED);
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Validate file');
+    await screen.findByText('Start over');
+    await read(sheetFile([['Hostname', 'S/N', 'Console'], ['web-07', 'SN7', '10.7.0.1'], ['web-08', 'SN8', '10.7.0.2']], 'Other.xlsx'));
+    const [upload, review] = cards();
+    expect(within(upload).getByText('Not saved: Console')).toBeTruthy();
+    expect(within(upload).queryByText(/Matched the same way/)).toBeNull();
+    expect(within(review).getByText(NOT_SAVED)).toBeTruthy();
+    expect(within(review).getByText(lastTime(SAVED_AT))).toBeTruthy();
+    // the first file is gone, so there is nothing to match again
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+    await press('Match columns');
+    expect(cards()).toHaveLength(1);
+    expect(comboOf('Console')).toBeTruthy();
+  });
+});
+
+describe('Change matches in Review', () => {
+  it('opens the match card with the same file, and drops the check from the page only', async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    pick('Notes', 'Owner');
+    await press('Validate file');
+    await screen.findByText('Start over');
+    await press('Change matches');
+    expect(cards()).toHaveLength(1);
+    expect(step()).toBe('Match');
+    expect(comboOf('Notes').value).toBe('Owner');
+    expect(api.cancelImportJob).not.toHaveBeenCalled();
+    pick('Notes', 'Disposition');
+    await press('Validate file');
+    expect((await sent(1)).rows[0]).toEqual(['Serial Number', 'Asset Name', 'Disposition', 'Destination Rack']);
+    await screen.findByText('Start over');
+    await press('Import 1 rows');
+    expect(api.commitImportJob).toHaveBeenCalledWith('job-2', undefined);
+  });
+});
+
+describe('the matches just saved', () => {
+  it('match the next file of the same visit, which cannot be dropped before they are in', async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    pick('Notes', 'Owner');
+    const answer = later<FtMatches>();
+    api.getFtMatches.mockReturnValueOnce(answer.promise);
+    await press('Validate file');
+    const { ft } = await sent();
+    await screen.findByText('Start over');
+    expect(fileInput().disabled).toBe(true);
+    await act(async () => { answer.resolve({ ...ft.matches!, saved_at: NOW }); });
+    await press('Import 1 rows');
+    await press('Import another file');
+
+    await read(sheetFile([RAW[1], ['web-09', 'SN9', 'R9', 'Zoe', 'gi1/0/9', '10.0.0.9']], 'v2.xlsx'));
+    expect(screen.getByText(lastTime(NOW))).toBeTruthy();
+    await press('Validate file');
+    const second = await sent(1);
+    expect(second.rows).toEqual([
+      ['Serial Number', 'Asset Name', 'Owner', 'Destination Rack'], ['SN9', 'web-09', 'Zoe', 'R9'],
+    ]);
+  });
+
+  it.each<[string, (first: ReturnType<typeof later<FtMatches | null>>) => void]>([
+    ['answer', (first) => first.resolve({ ...SAVED, saved_at: NOW })],
+    ['failure', (first) => first.reject(new ApiError(500, 'x'))],
+  ])('are the last ones asked for: an earlier %s that comes late is not used', async (_, settle) => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    const [first, second] = [later<FtMatches | null>(), later<FtMatches | null>()];
+    api.getFtMatches.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await press('Validate file');
+    await screen.findByText('Start over');
+    await press('Change matches');
+    pick('Notes', 'Owner');
+    await press('Validate file');
+    const { ft } = await sent(1);
+    await screen.findByText('Start over');
+    await act(async () => { settle(first); });
+    expect(fileInput().disabled).toBe(true);
+    expect(screen.queryByText(LOAD_FAILED)).toBeNull();
+    await act(async () => { second.resolve({ ...ft.matches!, saved_at: NOW }); });
+    await read(sheetFile(RAW, 'v2.xlsx'));
+    await press('Change matches');
+    expect(comboOf('Notes').value).toBe('Owner');
+  });
+
+  it("stop another file from being dropped when they can't be read, but not this one's Review and import", async () => {
+    // Notes was held back last time, though it looks harmless now
+    serve({ ...SAVED, columns: { ...SAVED.columns, notes: { header: 'Notes', target: null, stripped: true } } });
+    await openPage();
+    await read(sheetFile(RAW));
+    api.getFtMatches.mockRejectedValue(new ApiError(500, 'x'));
+    await press('Validate file');
+    const error = await screen.findByText(LOAD_FAILED);
+    expect(error.closest('.imp-card')).toBe(cards()[0]);
+    expect(fileInput().disabled).toBe(true);
+
+    // another header row and back is matched by what was read before, not by nothing
+    await press('Change matches');
+    fireEvent.change(screen.getByLabelText('Header row'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Header row'), { target: { value: '2' } });
+    await press('Validate file');
+    expect(JSON.stringify((await sent(1)).rows)).not.toContain('keep-1');
+    await screen.findByText('Start over');
+    await press('Import 1 rows');
+    await screen.findByText('Import complete');
+    expect(screen.getByText(LOAD_FAILED)).toBeTruthy();
+    await press('Import another file');
+    expect(fileInput().disabled).toBe(true);
+    expect(screen.getByText(LOAD_FAILED)).toBeTruthy();
+  });
+});
+
+describe('starting over', () => {
+  it.each([
+    ['Start over', []], ['Import another file', ['Import 1 rows']],
+  ])('%s forgets the file and what was matched', async (last, before) => {
+    serve(SAVED);
+    await openPage();
+    const file = sheetFile(RAW);
+    await read(file);
+    await press('Change matches');
+    pick('Notes', 'Owner');
+    await press('Validate file');
+    await screen.findByText('Start over');
+    for (const name of before) await press(name);
+    await userEvent.click(await screen.findByRole('button', { name: last }));
+    expect(cards()).toHaveLength(1);
+    expect(step()).toBe('Upload');
+    expect(screen.queryByText('Acme FT.xlsx')).toBeNull();
+    expect(screen.queryByText(/Matched the same way|Not saved/)).toBeNull();
+    expect(button('Validate file').disabled).toBe(true);
+    expect(fileInput().value).toBe('');
+    await read(file);                        // the same one again
+    expect(screen.getByText(lastTime(NOW))).toBeTruthy();
+  });
+
+  it('forgets a handed-off file', async () => {
+    serve();
+    handOffImportFile('i1', new File(['a,b'], 'acme.xlsx'), FT);
+    await openPage();
+    await waitFor(() => expect(button('Validate file').disabled).toBe(false));
+    await press('Validate file');
+    await userEvent.click(await screen.findByText('Start over'));
+    expect(screen.queryByText('acme.xlsx')).toBeNull();
+    expect(screen.queryByText('This file came from Convert Raw F-T.')).toBeNull();
+    expect(button('Validate file').disabled).toBe(true);
+  });
+
+  it("isn't undone by an answer about the check that comes late", async () => {
+    serve(null, 'running');
+    const late = later<ImportJobOut>();
+    const checked = commitJob({ phase: 'validate' });
+    api.getImportJob.mockReturnValueOnce(late.promise).mockResolvedValue(checked);
+    await openPage();
+    await read(ourFile());
+    await press('Validate file');
+    await userEvent.click(await screen.findByText('Start over', {}, { timeout: 6000 }));
+    await act(async () => { late.resolve(checked); });
+    expect(cards()).toHaveLength(1);
+    expect(step()).toBe('Upload');
+  }, 10000);
+});
+
+describe('the steps', () => {
+  const steps = () => [...document.querySelectorAll('.imp-stepper-item')].map((item) =>
+    `${item.querySelector('.imp-stepper-label')!.textContent}${item.querySelector('.done') ? ' ✓' : item.querySelector('.active') ? ' *' : ''}`);
+
+  it('are Upload, Match, Review and Import, with Match passed by a file that needs none', async () => {
+    serve();
+    api.createMoveAssetImportJob.mockResolvedValue(commitJob({ phase: 'validate', status: 'running', results: null }));
+    api.commitImportJob.mockResolvedValue(commitJob({ status: 'running', results: null }));
+    await openPage();
+    expect(steps()).toEqual(['Upload *', 'Match', 'Review', 'Import']);
+    await read(ourFile());
+    api.getImportJob.mockResolvedValue(commitJob({ phase: 'validate' }));
+    await press('Validate file');
+    await screen.findByText('Checking the file…');
+    expect(steps()).toEqual(['Upload ✓', 'Match ✓', 'Review *', 'Import']);
+    await screen.findByText('Start over', {}, { timeout: 4000 });
+    expect(steps()).toEqual(['Upload ✓', 'Match ✓', 'Review *', 'Import']);
+    await press('Import 1 rows');
+    await screen.findByText('Importing rows…');
+    expect(steps()).toEqual(['Upload ✓', 'Match ✓', 'Review ✓', 'Import *']);
+  }, 10000);
+});
+
+describe('a file with no serial numbers', () => {
+  const NAMES = [['Hostname', 'Future Rack', 'Notes'], ['web-01', 'R1', 'n1'], ['web-02', 'R2', 'n2']];
+
+  it('says what the import will do, in the match card and under a file that needs none', async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(NAMES));
+    expect(screen.queryByText(NO_SERIAL)).toBeNull();
+    await press('Match columns');
+    expect(screen.getByText(NO_SERIAL).closest('.imp-card')).toBe(matchTable()!.closest('.imp-card'));
+    pick('Notes', 'Serial Number');
+    expect(screen.queryByText(NO_SERIAL)).toBeNull();
+    pick('Notes', 'Skip');
+    await press('Validate file');
+    await screen.findByText('Start over');
+    expect(screen.queryByText(NO_SERIAL)).toBeNull();
+    await press('Start over');
+    await read(sheetFile(NAMES, 'v2.xlsx'));
+    expect(screen.getByText(lastTime(NOW))).toBeTruthy();
+    expect(screen.getByText(NO_SERIAL).closest('.imp-card')).toBe(cards()[0]);
+  });
 });

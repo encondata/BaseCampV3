@@ -60,7 +60,7 @@
 /* ── /bulk/convert-raw-ft steps ───────────────────────────────── */
 
 /* Sheet + Header row: two fields at a field's width, not the form's full grid */
-.ftc-setup { grid-template-columns: repeat(auto-fit, minmax(160px, 240px)); }
+.pf-form.ftc-setup { grid-template-columns: repeat(auto-fit, minmax(160px, 240px)); }
 /* the match counts and the preview counts sit inline with their buttons */
 .ftc-pane .set-note { padding: 0; margin: 0; }
 /* a table cell's ComboBox (or the word Stripped) with its markers beside it */

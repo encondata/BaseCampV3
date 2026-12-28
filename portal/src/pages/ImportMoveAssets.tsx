@@ -1,24 +1,29 @@
-/** Move-assets bulk import: upload -> validate report -> commit -> results.
- *  All state renders from the polled import job, so a refresh mid-import
- *  loses nothing. The heavy lifting happens in the separate API worker.
+/** Move-assets bulk import: upload -> match -> validate report -> commit ->
+ *  results. The heavy lifting happens in the separate API worker, and the
+ *  check and the import render from the polled import job.
  *
- *  The page reads as a true three-step sequence — Upload, Review, Import —
- *  and the stepper at the top plus every card below it are driven purely
- *  by the polled `job`, never by separate "which screen am I on" UI state
- *  (see `currentStep` below). */
+ *  The page reads as a true four-step sequence: Upload, Match, Review, Import
+ *  (see `currentStep` below). A client's raw F-T is read and matched in this
+ *  browser (useRawFtConvert), and only a cleaned copy is uploaded; the move
+ *  remembers the matches, so the client's next version goes through without
+ *  asking. A file in our own template has nothing to match.
+ *  Spec: docs/superpowers/specs/2026-12-28-raw-ft-in-imports-design.md */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { useAuth } from '../auth/AuthContext';
+import { useRawFtConvert } from '../components/bulk/rawFt/useRawFtConvert';
+import FtMatchCard, { NO_SERIAL_NOTE } from '../components/imports/FtMatchCard';
+import FtMatchLines from '../components/imports/FtMatchLines';
 import ImportProgress from '../components/imports/ImportProgress';
 import ImportReport from '../components/imports/ImportReport';
 import ImportUploadFields, { ImportTemplateLinks } from '../components/imports/ImportUploadFields';
 import FixMakeModelDialog from '../components/initiatives/FixMakeModelDialog';
 import {
-  cancelImportJob, commitImportJob, createMoveAssetImportJob,
-  getImportJob, getInitiative, reprocessImportJob,
-  type ClientChoice, type ImportJobOut, type InitiativeDetail,
+  cancelImportJob, commitImportJob, createMoveAssetImportJob, getFtMatches,
+  getImportJob, getInitiative, getMoveAssetTemplateColumns, reprocessImportJob,
+  type ClientChoice, type FtMatches, type ImportJobOut, type InitiativeDetail, type MoveAssetTemplateColumn,
 } from '../lib/api';
 import {
   CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure, jobIsActive,
@@ -30,30 +35,34 @@ import '../styles/initiatives.css';
 import '../styles/profile.css';
 
 const POLL_MS = 2000;
+const FT_SETUP_FAILED = "Couldn't load the column matches. Reload the page to try again.";
 
-const STEPS: { n: 1 | 2 | 3; label: string }[] = [
+type Step = 1 | 2 | 3 | 4;
+
+const STEPS: { n: Step; label: string }[] = [
   { n: 1, label: 'Upload' },
-  { n: 2, label: 'Review' },
-  { n: 3, label: 'Import' },
+  { n: 2, label: 'Match' },
+  { n: 3, label: 'Review' },
+  { n: 4, label: 'Import' },
 ];
 
-/** Which of the three steps is current, derived purely from the polled
- *  job — never separate UI state, so a page refresh mid-import shows the
- *  right step immediately.
- *  - no job, or the validate phase hasn't finished successfully yet
- *    (queued/running/failed/cancelled): step 1 — there's nothing usable to
- *    review until validation actually completes.
- *  - validate completed: step 2, the report card is showing.
+/** Which of the four steps is current. `matching` is whether the match card is
+ *  open, which it never is with a job on the page; the rest is by the polled job.
+ *  - no job, or a check that failed or was cancelled: step 1, there is
+ *    nothing to review.
+ *  - a check that is running or done: step 3, a file that needs no
+ *    matching has passed step 2.
  *  - any commit-phase status (queued/running/completed/failed/cancelled):
- *    step 3 — once a commit job exists the user has moved on to
+ *    step 4 — once a commit job exists the user has moved on to
  *    importing, whether it's still running, finished, or ended badly. */
-function currentStep(job: ImportJobOut | null): 1 | 2 | 3 {
+function currentStep(job: ImportJobOut | null, matching: boolean): Step {
+  if (matching) return 2;
   if (!job) return 1;
-  if (job.phase === 'commit') return 3;
-  return job.status === 'completed' ? 2 : 1;
+  if (job.phase === 'commit') return 4;
+  return jobIsActive(job) || job.status === 'completed' ? 3 : 1;
 }
 
-function ImportStepper({ step }: { step: 1 | 2 | 3 }) {
+function ImportStepper({ step }: { step: Step }) {
   return (
     <div className="imp-stepper">
       {STEPS.map((s, i) => (
@@ -77,6 +86,45 @@ function ImportStepper({ step }: { step: 1 | 2 | 3 }) {
   );
 }
 
+const NO_COLUMNS: MoveAssetTemplateColumn[] = [];
+
+/** What a file is matched by: our template's columns, and the matches the move
+ *  remembers. `ready` is false until both are there, and again from `readSaved`,
+ *  for after an upload that saved its own, until the new ones are. `saved` keeps
+ *  the earlier ones meanwhile, for the file that is on the page: with none at
+ *  all, a column that was held back last time would be sent. */
+function useFtSetup(moveId: string | undefined) {
+  const [template, setTemplate] = useState<MoveAssetTemplateColumn[] | null>(null);
+  const [templateFailed, setTemplateFailed] = useState(false);
+  const [saved, setSaved] = useState<FtMatches | null>(null);
+  const [savedIs, setSavedIs] = useState<'loading' | 'current' | 'failed'>('loading');
+  const lastRead = useRef(0);
+
+  useEffect(() => {
+    getMoveAssetTemplateColumns().then(setTemplate).catch(() => setTemplateFailed(true));
+  }, []);
+
+  const readSaved = useCallback(() => {
+    if (!moveId) return;
+    const token = ++lastRead.current;                         // an earlier answer can come later
+    setSavedIs('loading');
+    getFtMatches(moveId)
+      .then((matches) => {
+        if (token !== lastRead.current) return;
+        setSaved(matches);
+        setSavedIs('current');
+      })
+      .catch(() => { if (token === lastRead.current) setSavedIs('failed'); });
+  }, [moveId]);
+  useEffect(readSaved, [readSaved]);
+
+  return {
+    template: template ?? NO_COLUMNS, saved, readSaved,
+    ready: template !== null && savedIs === 'current',
+    failed: templateFailed || savedIs === 'failed',
+  };
+}
+
 export default function ImportMoveAssets() {
   const { id } = useParams<{ id: string }>();
   const { can, person } = useAuth();
@@ -85,9 +133,17 @@ export default function ImportMoveAssets() {
   const [initiative, setInitiative] = useState<InitiativeDetail | null>(null);
   // A file Convert Raw F-T handed off for this move: peeked (not consumed) so a
   // StrictMode double-init sees it, then cleared in the mount effect below.
-  const [handedOff] = useState(() => peekHandedOffImportFile(id));
-  const [file, setFile] = useState<File | null>(() => handedOff?.file ?? null);
+  // It is cleaned and matched already: it goes up as it came, until another
+  // file is picked.
+  const [handedOff, setHandedOff] = useState(() => peekHandedOffImportFile(id));
   useEffect(() => { clearHandedOffImportFile(id); }, [id]);
+  const ftSetup = useFtSetup(id);
+  const convert = useRawFtConvert(ftSetup.template, ftSetup.saved);
+  const [matching, setMatching] = useState(false);            // the match card is open
+  // The job that checks an upload, the client's file it is of, and how that
+  // file was matched then; null for one with nothing to say about that.
+  const [checked, setChecked] = useState<
+    { jobId: string; file: File | null; lines: { savedAt: string | null; notSaved: string[] } | null } | null>(null);
   const [mode, setMode] = useState('fuzzy');
   const [generateSerials, setGenerateSerials] = useState(true);
   const [job, setJob] = useState<ImportJobOut | null>(null);
@@ -95,7 +151,6 @@ export default function ImportMoveAssets() {
   const [busy, setBusy] = useState(false);
   const samplesRef = useRef<SpeedSample[]>([]);
   const [speed, setSpeed] = useState(0);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Which unmatched make/model strings have been fixed (created/mapped) this
   // session, keyed lowercase — flips a group's card entry to "ready to
@@ -129,7 +184,8 @@ export default function ImportMoveAssets() {
     if (!job || !jobIsActive(job)) return undefined;
     const timer = setInterval(() => {
       void getImportJob(job.id).then((next) => {
-        setJob(next);
+        // not one that was taken off the page while this was on its way
+        setJob((current) => (current?.id === next.id ? next : current));
         samplesRef.current = [...samplesRef.current.slice(-5),
           { at: Date.now(), processed: next.processed_rows }];
         setSpeed(rowsPerSecond(samplesRef.current));
@@ -138,14 +194,19 @@ export default function ImportMoveAssets() {
     return () => clearInterval(timer);
   }, [job]);
 
-  const run = useCallback(async (fn: () => Promise<ImportJobOut>) => {
+  /** Start a job and show it. `fn` gives null when there is nothing to start one with. */
+  const run = useCallback(async (
+    fn: () => Promise<ImportJobOut> | null, onStarted?: (next: ImportJobOut) => void,
+  ) => {
     setBusy(true);
     setError(null);
     try {
       const next = await fn();
+      if (!next) return;
       samplesRef.current = [];
       setSpeed(0);
       setJob(next);
+      onStarted?.(next);
     } catch (e) {
       setError(importErrorMessage(e));
     } finally {
@@ -153,21 +214,56 @@ export default function ImportMoveAssets() {
     }
   }, []);
 
-  // Clears the file-input's DOM value along with the file/job state — a
-  // browser won't re-fire onChange for the same path unless the element's
-  // value is cleared first, so re-picking the exact same file after
-  // "Import another file" / "Start over" would otherwise silently no-op.
-  const resetImport = useCallback(() => {
+  // convert.reset clears the file-input's DOM value too — a browser won't
+  // re-fire onChange for the same path unless the element's value is cleared
+  // first, so re-picking the exact same file after "Import another file" /
+  // "Start over" would otherwise silently no-op.
+  const resetImport = () => {
     setJob(null);
-    setFile(null);
     setError(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  }, []);
+    setHandedOff(null);
+    setMatching(false);
+    convert.reset();
+  };
+
+  /** Match the file that is on the page. A check that is there, of this file or
+   *  an earlier one, leaves the page as with Start over. */
+  const openMatch = () => {
+    setJob(null);
+    setError(null);
+    setMatching(true);
+  };
+
+  // A file in our own template has nothing to say about how it was matched, and
+  // a handed-off one was matched on the page it came from.
+  const lines = convert.sheet && convert.ready !== 'as-is'
+    ? { savedAt: convert.savedAt, notSaved: convert.stripped } : null;
+
+  /** Send the file to be checked: the cleaned copy, never the client's own. */
+  const validate = () => void run(
+    () => {
+      const cleaned = handedOff ?? convert.upload();
+      return id && cleaned
+        ? createMoveAssetImportJob(id, cleaned.file, { makeModelMode: mode, generateSerials, ft: cleaned.ft })
+        : null;
+    },
+    (next) => {
+      setChecked({ jobId: next.id, file: convert.file, lines });
+      setMatching(false);
+      ftSetup.readSaved();
+    });
 
   const isMove = !initiative || initiative.initiative_type === 'move';
   const active = job !== null && jobIsActive(job);
   const eta = job && active ? etaSeconds(job, speed) : null;
-  const step = currentStep(job);
+  const step = currentStep(job, matching);
+
+  // The lines about the matches stand under the file, and move to Review with
+  // its check; a check that failed or was cancelled has no Review.
+  const checkEndedEarly = step === 1 && job?.id === checked?.jobId;
+  const isChecked = job !== null && checked?.file === convert.file && !checkEndedEarly;
+  const fileLines = isChecked ? null : lines;
+  const reviewLines = job?.phase === 'validate' && job.id === checked?.jobId ? checked.lines : null;
 
   return (
     <div className="portal-page">
@@ -198,36 +294,50 @@ export default function ImportMoveAssets() {
             </p>
           )}
 
-          {error && <p className="pf-error" style={{ marginTop: -6, marginBottom: 16 }}>{error}</p>}
+          {error && !matching && <p className="pf-error" style={{ marginTop: -6, marginBottom: 16 }}>{error}</p>}
 
-          {!active && (
+          {matching && (
+            <FtMatchCard convert={convert} template={ftSetup.template} busy={busy} error={error}
+                         submitLabel={busy ? 'Validating…' : 'Validate file'}
+                         onBack={() => { setMatching(false); setError(null); }} onSubmit={validate} />
+          )}
+
+          {!active && !matching && (
             <div className="init-panel imp-card">
               <div className="imp-card-head">
                 <p className="eyebrow-sm">Upload</p>
                 <ImportTemplateLinks busy={busy} />
               </div>
 
-              <ImportUploadFields file={file} onFile={setFile} mode={mode} onMode={setMode}
+              <ImportUploadFields file={handedOff?.file ?? convert.file}
+                                  onFile={(f) => { setHandedOff(null); void convert.onFile(f); }}
+                                  mode={mode} onMode={setMode}
                                   generateSerials={generateSerials}
                                   onGenerateSerials={setGenerateSerials}
-                                  busy={busy} inputRef={fileInputRef}
-                                  fileNote={handedOff && file === handedOff.file && (
-                                    <p className="page-hint">This file came from Convert Raw F-T.</p>
+                                  busy={busy} dropDisabled={!ftSetup.ready || convert.busy}
+                                  inputRef={convert.inputRef}
+                                  fileNote={(
+                                    <>
+                                      {handedOff && <p className="page-hint">This file came from Convert Raw F-T.</p>}
+                                      {convert.busy && <p className="page-hint">Reading the file…</p>}
+                                      {convert.error && <p className="pf-error">{convert.error}</p>}
+                                      {ftSetup.failed && <p className="pf-error">{FT_SETUP_FAILED}</p>}
+                                      {fileLines && (
+                                        <FtMatchLines {...fileLines} disabled={busy}
+                                                      onChange={convert.needsMatch ? undefined : openMatch} />
+                                      )}
+                                      {fileLines && !convert.needsMatch && !convert.serialMatched && (
+                                        <p className="page-hint">{NO_SERIAL_NOTE}</p>
+                                      )}
+                                    </>
                                   )} />
 
               <div className="imp-card-foot">
+                {/* a file that was read here was matched by what was there then; one handed off has to wait for it */}
                 <button className="btn-solid" type="button"
-                        disabled={busy || !file}
-                        onClick={() => {
-                          if (!id || !file) return;
-                          void run(() => createMoveAssetImportJob(
-                            id, file, {
-                              makeModelMode: mode,
-                              generateSerials,
-                              ft: file === handedOff?.file ? handedOff.ft : undefined,
-                            }));
-                        }}>
-                  {busy ? 'Validating…' : 'Validate file'}
+                        disabled={busy || !(handedOff ? ftSetup.ready : convert.sheet)}
+                        onClick={convert.needsMatch ? openMatch : validate}>
+                  {busy ? 'Validating…' : convert.needsMatch ? 'Match columns' : 'Validate file'}
                 </button>
               </div>
             </div>
@@ -307,6 +417,10 @@ export default function ImportMoveAssets() {
                         )}
                       </span>
                     </div>
+                    {reviewLines && (
+                      <FtMatchLines {...reviewLines} disabled={busy}
+                                    onChange={checked?.file === convert.file ? openMatch : undefined} />
+                    )}
                     <h2 className="imp-report-headline">{headline}</h2>
 
                     <ImportReport job={job} fixedTexts={fixedTexts} onFix={setFixTarget}

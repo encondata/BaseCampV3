@@ -520,6 +520,39 @@ describe('with what the move remembers', () => {
     expect(result.current.autoMatched).toBe(true);
   });
 
+  describe('savedAt, for "Matched the same way as last time"', () => {
+    const DEC_21 = '2026-12-21T15:00:00Z';
+    const saved = async (sheets: Sheets) => ({ ...(await savedFrom(sheets)), saved_at: DEC_21 });
+
+    it('is when the matches were saved that the file was loaded with', async () => {
+      const matches = await saved({ Sheet1: MAIN });
+      const { result, rerender } = renderHook((props: { saved: FtMatches }) => useRawFtConvert(TEMPLATE, props.saved),
+        { initialProps: { saved: matches } });
+      expect(result.current.savedAt).toBeNull();
+      await act(async () => { await result.current.onFile(workbookFile({ Sheet1: MAIN })); });
+      expect(result.current.savedAt).toBe(DEC_21);
+      rerender({ saved: { ...matches, saved_at: '2026-12-28T15:00:00Z' } });    // its own, once it is uploaded
+      expect(result.current.savedAt).toBe(DEC_21);
+    });
+
+    it('is null from when a person changes a match', async () => {
+      const { result } = await loaded({ Sheet1: MAIN }, await saved({ Sheet1: MAIN }));
+      act(() => result.current.setTarget(3, 'Owner'));
+      expect(result.current.savedAt).toBeNull();
+      act(() => result.current.useSuggestions());
+      expect(result.current.savedAt).toBe(DEC_21);
+      act(() => result.current.clearAll());
+      expect(result.current.savedAt).toBeNull();
+    });
+
+    it('is null for a file with a new column, more than one list, or our own columns', async () => {
+      const matches = await saved({ Sheet1: MAIN });
+      const files: Sheets[] = [
+        { Sheet1: MAIN.map((r, i) => [...r, i ? 'x' : 'Shelf']) }, { New: MAIN, Old: MAIN }, { Sheet1: ours({ Owner: 'Bob' }) }];
+      for (const sheets of files) expect((await loaded(sheets, matches)).result.current.savedAt).toBeNull();
+    });
+  });
+
   it('keeps a column out that was not saved last time, though it looks harmless now', async () => {
     const v1 = [['Hostname', 'S/N', 'Access'], ['web-01', 'SN1', '10.0.0.1'], ['web-02', 'SN2', '10.0.0.2']];
     const v2 = [v1[0], ['web-01', 'SN1', 'secret-a'], ['web-02', 'SN2', 'secret-b']];
