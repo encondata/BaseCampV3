@@ -41,7 +41,7 @@ export function sensitiveKind(header: string): 'ip' | 'data' | 'mgmt' | null {
 }
 
 const BARE_WORD =
-  /^(\d+|ports?|network|cables?|cabling|connections?|switch(es)?|address(es)?|interfaces?|nics?|info|details)$/;
+  /^(\d+|ports?|network|cables?|cabling|connections?|switch(es)?|address(es)?|interfaces?|nics?|info|details|side|[a-z])$/;
 
 /** Sensitive text that names only the kind of column ("MGMT", "Data Ports"),
  *  as a group's title does, and nothing else ("IP Migration 2026"). */

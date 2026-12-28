@@ -20,8 +20,8 @@ const TEMPLATE: MoveAssetTemplateColumn[] = HEADERS.map((header, i) => ({
 }));
 TEMPLATE[8].aliases.push('pod', 'pod #');           // the import's lone-pod aliases
 
-const columnsOf = (rows: string[][], headerIndex: number) =>
-  sourceColumns({ name: 'S', rows, merges: [] }, headerIndex, TEMPLATE);
+const sheetOf = (rows: string[][]) => ({ name: 'S', rows, merges: [] });
+const columnsOf = (rows: string[][], headerIndex: number) => sourceColumns(sheetOf(rows), headerIndex, TEMPLATE);
 
 function xlsxBuffer(sheets: Record<string, unknown[][]>): ArrayBuffer {
   const wb = XLSX.utils.book_new();
@@ -349,7 +349,7 @@ describe('suggestMapping', () => {
     const rows = [headers, headers.map((_, i) => `https://10.20.30.${i}/ui`)];
     const cols = columnsOf(rows, 0);
     expect(suggestMapping(cols, TEMPLATE)).toEqual({});
-    const conv = convertRows(rows, 0, cols, suggestMapping(cols, TEMPLATE), TEMPLATE);
+    const conv = convertRows(sheetOf(rows), 0, cols, suggestMapping(cols, TEMPLATE), TEMPLATE);
     expect(conv.stripped).toEqual(headers);
     expect(JSON.stringify(conv)).not.toContain('10.20');
   });
@@ -478,7 +478,7 @@ function convert(rows: string[][], over: Record<string, string> = {}, headerInde
   const columns = columnsOf(rows, headerIndex);
   const mapping: ColumnMapping = suggestMapping(columns, TEMPLATE);
   for (const c of columns) if (c.header in over) mapping[c.index] = over[c.header];
-  return convertRows(rows, headerIndex, columns, mapping, TEMPLATE);
+  return convertRows(sheetOf(rows), headerIndex, columns, mapping, TEMPLATE);
 }
 
 const written = (conv: ReturnType<typeof convert>) => readWorkbook(
@@ -595,7 +595,7 @@ function fromFile(rows: string[][], merges: string[], as: 'xlsx' | 'csv') {
   const headerIndex = detectHeaderRow(sheet.rows);
   const columns = sourceColumns(sheet, headerIndex, TEMPLATE);
   const mapping = suggestMapping(columns, TEMPLATE);
-  const conv = convertRows(sheet.rows, headerIndex, columns, mapping, TEMPLATE);
+  const conv = convertRows(sheet, headerIndex, columns, mapping, TEMPLATE);
   return { sheet, columns, mapping, conv, flagged: columns.filter((c) => c.underSensitive).map((c) => c.header) };
 }
 
@@ -634,7 +634,7 @@ describe('columns under a DATA, MGMT or IP title', () => {
 
   it('saves one that a person matched', () => {
     const { sheet, columns } = fromFile(GROUPS, ['C1:D1', 'E1:F1'], 'xlsx');
-    const conv = convertRows(sheet.rows, 1, columns, { 0: 'Serial Number', 3: 'Data 1' }, TEMPLATE);
+    const conv = convertRows(sheet, 1, columns, { 0: 'Serial Number', 3: 'Data 1' }, TEMPLATE);
     expect(conv.header).toEqual(['Serial Number', 'Data 1', 'Host']);
     expect(conv.rows).toEqual([['SN1', 'eth7', 'web-01']]);
   });
@@ -676,15 +676,17 @@ describe('columns under a DATA, MGMT or IP title', () => {
 
   it.each([['merged', ['A1:B1']], ['not merged', []]])(
     'does not take a lone group title over the leftmost columns for the sheet title (%s)', (_, merges) => {
-      const { conv, flagged } = fromFile([
-        ['MGMT', '', '', ''],
-        ['Switch', 'Port', 'Serial Number', 'Asset Name'],
-        ['sw1', 'gi0/3', 'SN1', 'web-01'],
-      ], merges, 'xlsx');
-      expect(flagged).toEqual(['Switch', 'Port']);
-      expect(conv.stripped).toEqual(['Switch', 'Port']);
-      expect(conv.rows).toEqual([['SN1', 'web-01']]);
-      expect(JSON.stringify([conv, written(conv)])).not.toMatch(PORTS);
+      for (const title of ['MGMT', 'MGMT side A']) {
+        const { conv, flagged } = fromFile([
+          [title, '', '', ''],
+          ['Switch', 'Port', 'Serial Number', 'Asset Name'],
+          ['sw1', 'gi0/3', 'SN1', 'web-01'],
+        ], merges, 'xlsx');
+        expect(flagged).toEqual(['Switch', 'Port']);
+        expect(conv.stripped).toEqual(['Switch', 'Port']);
+        expect(conv.rows).toEqual([['SN1', 'web-01']]);
+        expect(JSON.stringify([conv, written(conv)])).not.toMatch(PORTS);
+      }
     });
 
   it('takes any title merged over the whole table for the sheet title', () => {
@@ -776,6 +778,7 @@ describe('a second table below the first', () => {
     ['one label and a port column', [['Device Name', 'Vlan', 'MGMT Port', ''], ['web-01', '7', 'gi0/3', '']]],
     ['no label, but addresses', [['Box', 'OOB IP', '', ''], ['web-01', 'N/A', '', ''], ['web-02', '10.0.0.2', '', '']]],
     ['our own headers', [['Serial Number', 'Owner', '', ''], ['SN1', 'ann', '', '']]],
+    ['a host and two port columns', [['Host', 'DATA 1', 'MGMT 1', ''], ['web-01', 'sw1:1', 'sw2:1', '']]],
   ])('knows one with %s', (_, second) => {
     expect(convert([...FIRST, ...second]).secondTableRow).toBe(4);
   });
@@ -794,11 +797,35 @@ describe('a second table below the first', () => {
     ['Management as an owner', [['S/N', 'Name', 'Owner'], ['SN1', 'web-01', 'Management']]],
     ['data hosts of a data team', [['Name', 'Owner', 'S/N'], ['data-lake-01', 'Data Platform', 'SN1']]],
     ['a lone label', [['S/N', 'Name'], ['Rack', ''], ['SN1', 'web-01']]],
+    ['Rack as a form factor', [['Hostname', 'S/N', 'Form Factor', 'MGMT'], ['web-01', 'SN1', 'Rack', 'mgmt-sw1:1']]],
+    ['Host as a type', [['Name', 'S/N', 'Type', 'DATA 1'], ['esx-01', 'SN1', 'Host', 'data-sw1:1']]],
+    ['both of them', [['Name', 'S/N', 'Type', 'Form Factor'], ['esx-01', 'SN1', 'Host', 'Rack']]],
+    ['an iLO column of names and addresses', [['Hostname', 'S/N', 'iLO'],
+      ['web-01', 'SN1', 'web-01-ilo'], ['web-02', 'SN2', '10.0.0.2']]],
+    ['the same with a run-together header', [['Hostname', 'S/N', 'HostIP'],
+      ['web-01', 'SN1', 'web-01-ilo'], ['web-02', 'SN2', '10.0.0.2']]],
+    ['a column of addresses with a name in it', [['Hostname', 'S/N', 'Console'],
+      ['web-01', 'SN1', '10.0.0.1'], ['web-02', 'SN2', 'web-02-ilo'], ['web-03', 'SN3', '10.0.0.3']]],
+    ['switches in a headerless column beside DATA', [['Hostname', 'Type', 'DATA 1', ''], ['web-01', 'Rack', 'eth1', 'data-sw1']]],
   ])('does not take a row of values for one: %s', (_, rows) => {
     const conv = convert(rows);
     expect(conv.secondTableRow).toBeNull();
     expect(conv.rows).toHaveLength(rows.length - 1);
     expect(conv.blankRows).toBe(0);
+  });
+
+  it('does not take switch names under a group title for one', () => {
+    const { conv } = fromFile([
+      ['', '', '', 'DATA', ''], ['Hostname', 'S/N', 'Form Factor', 'A', 'B'],
+      ['web-01', 'SN1', 'Rack', 'data-sw1:1', 'data-sw2:1'],
+    ], ['D1:E1'], 'xlsx');
+    expect(conv.secondTableRow).toBeNull();
+    expect(conv.rows).toEqual([['SN1', 'web-01', 'Rack']]);
+  });
+
+  it('knows one by a sensitive name in a column of the same kind, when the main header has it too', () => {
+    const conv = convert([['Hostname', 'DATA 1', 'DATA 2'], ['web-01', 'sw1:1', 'sw1:2'], ['Host', 'Zone', 'DATA 1'], ['web-02', 'z', 'sw1:3']]);
+    expect(conv.secondTableRow).toBe(3);
   });
 
   it('reads on past the same header repeated, with every row at its own number', () => {

@@ -150,11 +150,14 @@ function freeName(name: string, taken: Set<string>): string {
   return free;
 }
 
-/** What a second header row is told by: text that labels a column and never
- *  fills one. Sensitive words won't do, because values have them too (switch
- *  mgmt-sw1, host web-01-ilo). */
+/** What a second header row is told by: text that labels a column and hardly
+ *  ever fills one. Sensitive words alone won't do, because values have them too
+ *  (switch mgmt-sw1, host web-01-ilo). */
 const LABELS = ['host', 'hostname', 'host name', 'server name', 'device name', 'name', 'serial', 'serial no',
   's n', 'sn', 'service tag', 'make', 'manufacturer', 'model', 'rack', 'ru'];
+
+/** Labels that are values too: a type of Host, a form factor of Rack. */
+const WEAK_LABELS = ['host', 'rack'];
 
 interface TableBody {
   rows: string[][];
@@ -166,21 +169,34 @@ interface TableBody {
 /** The rows of the table under a header: up to the header of a second table on
  *  the sheet, whose values would land under the wrong columns. The same header
  *  repeated counts as a blank row. */
-function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTemplateColumn[]): TableBody {
+function tableBody(sheet: SheetData, headerIndex: number, template: MoveAssetTemplateColumn[]): TableBody {
+  const { rows } = sheet;
   const ours = template.filter((t) => !isCableHeader(t.header)).flatMap((t) => [t.header, ...t.aliases]);
   const labels = new Set([...LABELS, ...ours.map(normalize)]);
-  const header = (rows[headerIndex] ?? []).map((v) => v.toLowerCase());
+  const typed = rows[headerIndex] ?? [];
+  const header = typed.map((v) => v.toLowerCase());
   // no label has a digit in it, so most cells need no closer look
   const isLabel = (text: string) => text !== '' && !/\d/.test(text) && labels.has(normalize(text));
-  const isAddressHeader = (text: string, r: number, c: number) => sensitiveKind(text) === 'ip'
-    && hasIp(rows.slice(r + 1).find((row) => !isPlaceholder(row[c] ?? ''))?.[c] ?? '');
+  const reached = columnsUnderSensitive(sheet, headerIndex, []);   // the rows below aren't known yet
+  const body: string[][] = [];
+  /** A column that has sensitive values anyway, as far as it has been read. */
+  const expects = (kind: string, c: number) => sensitiveGroup(typed[c] ?? '') === kind
+    || (reached.has(c) && !ourField(typed[c] ?? '', template))
+    || mostlyIps(body.map((row) => row[c] ?? ''));
+  /** Sensitive text that is out of place as a value of its column. */
+  const isSensitiveName = (text: string, c: number) => {
+    const kind = sensitiveGroup(text);
+    return kind !== null && (header.includes(text.toLowerCase()) || !expects(kind, c));
+  };
+  const hasAddressBelow = (r: number, c: number) =>
+    hasIp(rows.slice(r + 1).find((row) => !isPlaceholder(row[c] ?? ''))?.[c] ?? '');
   const isHeader = (row: string[], r: number) => {
-    const count = row.filter(isLabel).length;
-    return count >= 2 || (count === 1 && row.some((v) => sensitiveKind(v)))
-      || row.some((v, c) => isAddressHeader(v, r, c));
+    const found = row.filter(isLabel).map(normalize);
+    if (found.length >= 2 && found.some((v) => !WEAK_LABELS.includes(v))) return true;
+    return row.some((v, c) => isSensitiveName(v, c)
+      && (found.length > 0 || (sensitiveKind(v) === 'ip' && hasAddressBelow(r, c))));
   };
 
-  const body: string[][] = [];
   let repeatsHeader = false;
   for (let r = headerIndex + 1; r < rows.length; r++) {
     const row = rows[r];
@@ -192,6 +208,12 @@ function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTem
     else body.push(row);
   }
   return { rows: body, secondTableRow: null, repeatsHeader };
+}
+
+/** DATA and MGMT count as one kind: a cable of either can be in a column of the other. */
+function sensitiveGroup(text: string): 'ip' | 'cable' | null {
+  const kind = sensitiveKind(text);
+  return kind === 'data' || kind === 'mgmt' ? 'cable' : kind;
 }
 
 const isBlankRow = (row: string[]) => row.every((v) => v === '');
@@ -226,12 +248,13 @@ function columnsUnderSensitive(
     return merge ? merge.e.c >= lastUsed : !isBareSensitiveLabel(row[firstUsed]);
   };
 
+  const width = rows.reduce((most, row) => Math.max(most, row.length), 0);
   const reached = new Set<number>();
   top.forEach((row, r) => {
     const isHeader = r === headerIndex;
     if (!isHeader && isSheetTitle(row, r)) return;
     let open = false;                                         // a sensitive title reaches this far
-    for (let c = 0; c <= lastUsed; c++) {
+    for (let c = 0; c < width; c++) {
       if (row[c]) {
         const merge = mergeOf(r, c);
         const sensitive = sensitiveKind(row[c]) !== null;
@@ -249,7 +272,7 @@ export function sourceColumns(
 ): SourceColumn[] {
   const { rows } = sheet;
   const header = rows[headerIndex] ?? [];
-  const body = tableBody(rows, headerIndex, template).rows;
+  const body = tableBody(sheet, headerIndex, template).rows;
   let width = header.length;
   for (const r of body) if (r.length > width) width = r.length;
   const reached = columnsUnderSensitive(sheet, headerIndex, body);
@@ -318,7 +341,7 @@ export function readyForImport(
   const fields = columns.map((c) => ourField(c.header, template));
   if (fields.includes(null) || !fields.includes('serial_number')) return null;
   if (new Set(fields).size < fields.length) return null;     // the importer would keep only the last
-  const table = tableBody(first.rows, 0, template);
+  const table = tableBody(first, 0, template);
   if (table.secondTableRow !== null || table.repeatsHeader) return null;
   return columns.some((c) => sensitiveKind(c.header) && c.samples.length) ? 'cables' : 'as-is';
 }
@@ -409,7 +432,7 @@ export function suggestMapping(columns: SourceColumn[], template: MoveAssetTempl
  *  columns in template order, then the client's other columns in theirs. A
  *  second column with the same target counts as skipped. */
 export function convertRows(
-  rows: string[][], headerIndex: number, columns: SourceColumn[],
+  sheet: SheetData, headerIndex: number, columns: SourceColumn[],
   mapping: ColumnMapping, template: MoveAssetTemplateColumn[],
 ): Conversion {
   const ours = new Set(template.map((t) => t.header));
@@ -437,7 +460,7 @@ export function convertRows(
     });
   }
 
-  const table = tableBody(rows, headerIndex, template);
+  const table = tableBody(sheet, headerIndex, template);
   let blankRows = 0;
   const out = table.rows.map((r) => {
     if (columns.every((c) => (r[c.index] ?? '') === '')) { blankRows++; return []; }

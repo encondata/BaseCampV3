@@ -189,7 +189,10 @@ Anything else is a raw F-T and goes through the match step.
 first: nothing from its header row on is read, and the row's number is kept so the
 page can say so. A header row is told by its labels (`Host`, `S/N`, our own
 headers): two of them, or one beside a DATA, MGMT or IP name. An IP name with an
-address below it is enough. The table's own header repeated is read as a blank row.
+address below it is enough. Values can read the same way, so `Host` and `Rack` by
+themselves are not enough, and a sensitive name doesn't count in a column that has
+such values anyway (`mgmt-sw1:1` under MGMT). The table's own header repeated is
+read as a blank row.
 A file with either is a raw F-T, even in our template.
 
 ### 4. The cleaned file

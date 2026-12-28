@@ -34,8 +34,8 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
   const headerIndex = headerRow - 1;
   const columns = useMemo(() => (sheet ? sourceColumns(sheet, headerIndex, template) : []),
     [sheet, headerIndex, template]);
-  const conversion = useMemo(() => (sheet ? convertRows(rows, headerIndex, columns, mapping, template) : null),
-    [sheet, rows, headerIndex, columns, mapping, template]);
+  const conversion = useMemo(() => (sheet ? convertRows(sheet, headerIndex, columns, mapping, template) : null),
+    [sheet, headerIndex, columns, mapping, template]);
 
   /** (Re)read the columns of a sheet at a header row and reset the matches to the suggestions. */
   const loadSheet = (s: SheetData, row: number) => {
