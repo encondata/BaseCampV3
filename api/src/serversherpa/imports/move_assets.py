@@ -367,7 +367,10 @@ async def run_import(
     file are compared and written, a blank cell clearing its column, and its
     status is never written. What changed is told in the row's message and
     recorded on the roster row (ft_record.py; job_id says whose record it is).
-    A row with nothing to change is `unchanged`; only its raw_ft is replaced.
+    A new RFID tag, or the move's client set on the asset, makes the row
+    `updated` too, but is not part of that record: it is ours, not the client's
+    change. A row with nothing to change is `unchanged`; only its raw_ft is
+    replaced.
 
     commit=False leaves every commit to the caller (the move-setup worker
     runs the whole create in one transaction); progress still fires at each
@@ -492,7 +495,7 @@ async def run_import(
                 rfid_to_write = None
 
         asset = assets.get(serial)
-        moved_from = None
+        moved_from = client_note = None
         if (client_id is not None and asset is not None
                 and asset.client_id is not None and asset.client_id != client_id):
             # The serial belongs to another client: the same physical device.
@@ -534,10 +537,11 @@ async def run_import(
                            "job_id": str(job_id) if job_id else None})
             moved += 1
             moved_from = current
-        elif (client_id is not None and asset is not None
-                and asset.client_id is None and write):
+            client_note = f"Moved from {current['name']}"
+        elif client_id is not None and asset is not None and asset.client_id is None:
             asset.client_id = client_id
             asset.updated_at = now
+            client_note = f"Client set to {_client_ref(client_id)['name']}"
         asset_created = tag_changed = False
         # the model the row ends up with (crate estimate); None = unknown
         model_id = getattr(asset, "model_id", None)
@@ -650,7 +654,7 @@ async def run_import(
         if added:
             created += 1
             status, message = "created", "Asset added to move"
-        elif changes or tag_changed or moved_from is not None:
+        elif changes or tag_changed or client_note is not None:
             updated += 1
             status, message = "updated", "Asset updated in move"
             if tag_changed:
@@ -661,8 +665,8 @@ async def run_import(
             unchanged += 1
             status, message = "unchanged", "No changes"
 
-        if moved_from is not None:
-            notes.insert(0, f"Moved from {moved_from['name']}")
+        if client_note is not None:
+            notes.insert(0, client_note)
         if notes:
             message = f"{message}. " + "; ".join(notes)
         detail = {

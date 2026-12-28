@@ -504,6 +504,44 @@ async def test_a_row_moved_from_another_client_is_updated(db):
     assert _record((await _one(move))[0]) == NO_RECORD
 
 
+async def test_an_import_that_sets_the_client_says_so(db):
+    """The first list came in before the move had a client."""
+    move = await _move(db)
+    await _import(db, move, _srv())
+    await _set(db, move, status="on_truck")
+    client = Client(name="Acme")
+    db.add_all([client, Asset(serial_number="sn-2")])
+    await db.flush()
+    (await db.get(Initiative, move.id)).client_id = client.id
+    await db.commit()
+
+    # SN-1 is listed twice; SN-2 exists but is new to the move; SN-3 is new
+    sheet = [_srv(), _srv(), {"Serial Number": "SN-2"}, {"Serial Number": "SN-3"}]
+    told = [("updated", "Asset updated in move. Client set to Acme"),
+            ("unchanged", "No changes"),
+            ("created", "Asset added to move. Client set to Acme"),
+            ("created", "Asset added to move")]
+    assert _said(await _import(db, move, *sheet, write=False)) == told
+    assert not db.dirty and not db.new
+    assert (await _one(move))[1].client_id is None
+
+    db.expunge_all()
+    start = datetime.now(UTC)
+    result = await _import(db, move, *sheet, job_id=uuid.uuid4())
+    assert _said(result) == told
+    assert (result["summary"]["updated"], result["summary"]["unchanged"]) == (1, 1)
+    stored = await _stored(move)
+    assert {asset.client_id for _, asset in stored.values()} == {client.id}
+    row, asset = stored["sn-1"]
+    assert start <= asset.updated_at <= datetime.now(UTC)
+    # ours, not something the client's list changed
+    assert _record(row) == NO_RECORD
+    assert (row.status, row.updated_at) == ("on_truck", LONG_AGO)
+
+    again = await _import(db, move, *sheet)
+    assert _said(again) == [("unchanged", "No changes")] * 4
+
+
 # ── the check ────────────────────────────────────────────────────────
 
 async def test_the_check_reports_the_same_result_without_writing(db):
