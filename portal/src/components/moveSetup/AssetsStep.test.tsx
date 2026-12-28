@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { useState, type Dispatch, type SetStateAction } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -33,7 +33,7 @@ const DONE = job({ status: 'completed', processed_rows: 2, results: { summary: {
 
 function Harness({ onNext = vi.fn(), onSkip = vi.fn(async () => {}), start = null, setJob: given }: {
   onNext?: () => void; onSkip?: () => Promise<void>;
-  start?: ImportJobOut | null; setJob?: (job: ImportJobOut | null) => void;
+  start?: ImportJobOut | null; setJob?: Dispatch<SetStateAction<ImportJobOut | null>>;
 }) {
   const [current, setJob] = useState<ImportJobOut | null>(start);
   const [draft, setDraft] = useState<MoveSetupDraft | null>(DRAFT);

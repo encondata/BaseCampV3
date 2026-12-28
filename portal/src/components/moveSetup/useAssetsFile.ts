@@ -3,15 +3,34 @@
  * it, so that Back and Next keep the file with its matches and options, and
  * what was said of the one that was checked. The client's own file never
  * leaves the browser: `send` uploads the cleaned copy.
+ *
+ * An upload can get no answer and still be taken, and the draft has its check
+ * then. So the server is asked which check the draft has, and while that gets
+ * no answer either, `isLost` says that the page's own may be an old one.
  */
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
 
 import {
-  getMoveSetup, uploadMoveSetupAssets, type FtMatches, type ImportJobOut, type MoveSetupDraft,
+  ApiError, getMoveSetup, getMoveSetupCheck, uploadMoveSetupAssets,
+  type FtMatches, type FtUpload, type ImportJobOut, type MoveSetupDraft,
 } from '../../lib/api';
+import { compareOrdinal } from '../../lib/naturalSort';
 import { useRawFtConvert } from '../bulk/rawFt/useRawFtConvert';
 import { matchLines, type MatchLines } from '../imports/FtFileNotes';
 import { useFtSetup } from '../imports/useFtSetup';
+
+/** A file that was sent: how it was matched, and its options. */
+interface SentFile {
+  lines: MatchLines | null;
+  mode: string;
+  generateSerials: boolean;
+  names: FtUpload['names'];
+}
+
+/** What a file was sent with, to tell which one a check is for. The server keeps the names in
+ *  an order of its own. */
+const optionsKey = (mode?: string, generateSerials?: boolean, names: FtUpload['names'] = {}) =>
+  JSON.stringify([mode, generateSerials, Object.entries(names).sort(([a], [b]) => compareOrdinal(a, b))]);
 
 /** `isOpen` is whether the assets step is the one on the page. */
 export function useAssetsFile(
@@ -27,10 +46,11 @@ export function useAssetsFile(
   const convert = useRawFtConvert(setup.template, draft?.payload?.ft_matches ?? null);
   const [mode, setMode] = useState('fuzzy');
   const [generateSerials, setGenerateSerials] = useState(true);
-  // The file of the draft's check: how it was matched, and its options.
-  // `isHere` is whether that file is still the one in the page.
-  const [checked, setChecked] = useState<
-    { lines: MatchLines | null; mode: string; generateSerials: boolean; isHere: boolean } | null>(null);
+  // The file of the draft's check. `isHere` is whether it is still the one in the page.
+  const [checked, setChecked] = useState<(SentFile & { isHere: boolean }) | null>(null);
+  // Uploads that got no answer, the last one first, while there is no telling whether the
+  // server took one. `error` is what to say if it did not.
+  const [lost, setLost] = useState<{ files: SentFile[]; error: unknown } | null>(null);
 
   const lines = matchLines(convert);
 
@@ -39,18 +59,54 @@ export function useAssetsFile(
     void convert.onFile(file);
   };
 
-  /** Null when there is no file to send. */
-  const send = (): Promise<ImportJobOut> | null => {
-    const cleaned = convert.upload();
-    return draftId && cleaned
-      ? uploadMoveSetupAssets(draftId, cleaned.file, { makeModelMode: mode, generateSerials, ft: cleaned.ft }) : null;
-  };
-
-  /** The server accepted the file that this render had. */
-  const onSent = () => {
-    setChecked({ lines, mode, generateSerials, isHere: true });
+  const onTaken = (sent: SentFile) => {
+    setLost(null);
+    setChecked({ ...sent, isHere: convert.file !== null });
     setup.readSaved();
   };
+
+  /** Ask which check the draft has, after uploads without an answer. One that isn't the page's
+   *  (`checkId`) is for one of `files`, and is given. Without one, or without an answer to
+   *  this either, it fails with the upload's own error. */
+  const settle = async (files: SentFile[], error: unknown, checkId?: string): Promise<ImportJobOut> => {
+    let check: ImportJobOut | null;
+    try {
+      check = await getMoveSetupCheck(draftId!).catch((err) => {
+        if (err instanceof ApiError && err.code === 'no_asset_check') return null;
+        throw err;
+      });
+    } catch {
+      setLost({ files, error });
+      throw error;
+    }
+    if (!check || check.id === checkId) {
+      setLost(null);
+      throw error;
+    }
+    const { make_model_mode, generate_serials, ft_names } = check.options;
+    const key = optionsKey(make_model_mode, generate_serials, ft_names);
+    onTaken(files.find((f) => optionsKey(f.mode, f.generateSerials, f.names) === key) ?? files[0]!);
+    return check;
+  };
+
+  /** Gives the file's check, or null when there is no file to send. `checkId` is the check the page has. */
+  const send = async (checkId?: string): Promise<ImportJobOut | null> => {
+    const cleaned = convert.upload();
+    if (!draftId || !cleaned) return null;
+    const sent = { lines, mode, generateSerials, names: cleaned.ft.names };
+    let check: ImportJobOut;
+    try {
+      check = await uploadMoveSetupAssets(draftId, cleaned.file, { makeModelMode: mode, generateSerials, ft: cleaned.ft });
+    } catch (err) {
+      if (err instanceof ApiError) throw err;             // the server's own answer: not taken
+      return settle([sent, ...(lost?.files ?? [])], err, checkId);
+    }
+    onTaken(sent);
+    return check;
+  };
+
+  /** Ask again about the uploads without an answer; as `send`. */
+  const askAgain = async (checkId?: string) => (lost ? settle(lost.files, lost.error, checkId) : null);
 
   /** To send the checked file again with other matches: with the options it had. */
   const restoreOptions = () => {
@@ -62,6 +118,7 @@ export function useAssetsFile(
   /** The step is skipped: the file goes, and the draft keeps its matches. */
   const drop = () => {
     setChecked(null);
+    setLost(null);
     convert.reset();
   };
 
@@ -71,6 +128,8 @@ export function useAssetsFile(
     checkedLines: checked?.lines ?? null,
     /** The file in the page is the one that was checked. */
     isCheckedHere: checked?.isHere ?? false,
-    onFile, send, onSent, restoreOptions, drop,
+    /** An upload may have been taken, so the check the page has may not be the draft's. */
+    isLost: lost !== null,
+    onFile, send, askAgain, restoreOptions, drop,
   };
 }

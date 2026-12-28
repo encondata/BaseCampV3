@@ -4,7 +4,7 @@
  * however many columns the client has.
  * Spec: docs/superpowers/specs/2026-12-28-raw-ft-in-imports-design.md, section 7
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 
 import type { MoveAssetTemplateColumn } from '../../lib/api';
 import type { useRawFtConvert } from '../bulk/rawFt/useRawFtConvert';
@@ -14,26 +14,31 @@ import '../../styles/initiatives.css';
 export const NO_SERIAL_NOTE = "Serial Number isn't matched. With Generate serial numbers on, every row is added "
   + 'as a new asset. With it off, the rows are rejected.';
 
-export default function FtMatchCard({ convert, template, submitLabel, busy, error, onBack, onSubmit }: {
+/** Go to the title of a card that took the place of the one that had the
+ *  button: that one went with it, and the page may have been scrolled. */
+export function goToTitle(title: HTMLElement | null) {
+  title?.scrollIntoView?.({ block: 'nearest' });
+  title?.focus({ preventScroll: true });
+}
+
+export default function FtMatchCard({ convert, template, submitLabel, busy, error, note, onBack, onSubmit }: {
   convert: ReturnType<typeof useRawFtConvert>;
   template: MoveAssetTemplateColumn[];
   submitLabel: string;
   busy: boolean;
   error: string | null;
+  /** What else there is to say beside the buttons. */
+  note?: ReactNode;
   onBack: () => void;
   onSubmit: () => void;
 }) {
-  // the button that opened the card went with the card it was on, which may have been scrolled
   const titleRef = useRef<HTMLParagraphElement>(null);
-  useEffect(() => {
-    titleRef.current?.scrollIntoView?.({ block: 'nearest' });
-    titleRef.current?.focus({ preventScroll: true });
-  }, []);
+  useEffect(() => goToTitle(titleRef.current), []);
 
   return (
     <div className="init-panel imp-card">
       <div className="imp-card-head">
-        <p className="eyebrow-sm imp-match-title" ref={titleRef} tabIndex={-1}>Match columns</p>
+        <p className="eyebrow-sm imp-card-title" ref={titleRef} tabIndex={-1}>Match columns</p>
       </div>
       <div className="bulk-import ftc-pane">
         {!convert.serialMatched && <p className="set-note">{NO_SERIAL_NOTE}</p>}
@@ -47,6 +52,7 @@ export default function FtMatchCard({ convert, template, submitLabel, busy, erro
         </button>
         <button className="mini-btn" type="button" disabled={busy} onClick={onBack}>Back</button>
         {error && <span className="pf-error">{error}</span>}
+        {note}
       </div>
     </div>
   );

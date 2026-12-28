@@ -2,11 +2,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  ApiError, type CrateEstimate, type FtMatches, type ImportJobOut, type MoveSetupDraft, type MoveSetupPatch, type SiteItem,
-  type StatusValue,
+  ApiError, type ClientChoice, type CrateEstimate, type FtMatches, type ImportJobOut, type ImportRowDetail,
+  type MoveAssetUploadOptions, type MoveSetupDraft, type MoveSetupPatch, type SiteItem, type StatusValue,
 } from '../lib/api';
 import { longDate } from '../lib/format';
 import { FT_TEMPLATE, later, ourFile, RAW_FT, RAW_FT_SAVED, rowsOf, sheetFile } from '../test/rawFt';
@@ -26,6 +26,7 @@ const api = vi.hoisted(() => ({
   getNextInitiativeColor: vi.fn(), createMoveSetup: vi.fn(), patchMoveSetup: vi.fn(),
   getMoveSetup: vi.fn(), deleteMoveSetup: vi.fn(), createMoveFromSetup: vi.fn(),
   uploadMoveSetupAssets: vi.fn(), getMoveSetupCheck: vi.fn(), getMoveAssetTemplateColumns: vi.fn(),
+  recheckMoveSetupAssets: vi.fn(), putMoveSetupChoices: vi.fn(),
 }));
 vi.mock('../lib/api', async (importActual) => ({
   ...(await importActual<typeof import('../lib/api')>()), ...api,
@@ -357,24 +358,60 @@ function pick(header: string, target: string) {
   fireEvent.mouseDown(within(document.querySelector('.combo-menu') as HTMLElement).getByText(target));
 }
 
-/** The draft as the server has it: every call works on it, and answers with a copy. */
+const LOST = new TypeError('Failed to fetch');
+
+/** The draft and its check as the server has them: every call works on them.
+ *  `loses` is what goes missing of an upload, and `offline` fails what is read. */
 function serveDraft(ft_matches: FtMatches | null = null) {
   let stored = draft();
   stored = { ...stored, payload: { ...stored.payload!, ft_matches } };
+  let n = 0;
+  const server = {
+    stored: () => stored, check: null as ImportJobOut | null, details: [] as ImportRowDetail[],
+    loses: null as 'upload' | 'answer' | null, offline: false,
+  };
   const put = (payload: Partial<MoveSetupDraft['payload']>) => {
     stored = { ...stored, payload: { ...stored.payload!, ...payload } };
     return stored;
   };
+  const start = (filename: string, options: Record<string, unknown>) => {
+    n += 1;
+    const job = checked(4);
+    server.check = { ...job, id: `check-${n}`, filename, options, results: { ...job.results!, details: server.details } };
+    put({ assets: { check_job_id: server.check.id, filename } });
+    return server.check;
+  };
+  const read = async <T,>(value: () => T) => {
+    if (server.offline) throw LOST;
+    return value();
+  };
   api.createMoveSetup.mockImplementation(async () => stored);
-  api.getMoveSetup.mockImplementation(async () => stored);
-  api.patchMoveSetup.mockImplementation(async (_id: string, { skip = [], ...body }: MoveSetupPatch) =>
-    put({ ...body, ...Object.fromEntries(skip.map((s) => [s, null])) } as Partial<MoveSetupDraft['payload']>));
-  api.uploadMoveSetupAssets.mockImplementation(async (_id: string, file: File, opts: { ft: { matches: FtMatches | null } }) => {
-    put({ assets: { check_job_id: 'c4', filename: file.name } });
-    if (opts.ft.matches) put({ ft_matches: { ...opts.ft.matches, saved_at: NOW } });
-    return checked(4);
+  api.getMoveSetup.mockImplementation(() => read(() => stored));
+  api.getMoveSetupCheck.mockImplementation(() => read(() => {
+    if (!server.check) throw new ApiError(404, 'no_asset_check');
+    return server.check;
+  }));
+  api.patchMoveSetup.mockImplementation(async (_id: string, { skip = [], ...body }: MoveSetupPatch) => {
+    if (skip.includes('assets')) server.check = null;
+    return put({ ...body, ...Object.fromEntries(skip.map((section) => [section, null])) } as Partial<MoveSetupDraft['payload']>);
   });
-  return { stored: () => stored };
+  api.uploadMoveSetupAssets.mockImplementation(async (_id: string, file: File, opts: MoveAssetUploadOptions) => {
+    if (server.loses === 'upload') throw LOST;
+    // jsonb keeps an object's keys in an order of its own
+    const ft_names = Object.fromEntries(Object.entries(opts.ft!.names).reverse());
+    const job = start(file.name, {
+      make_model_mode: opts.makeModelMode, generate_serials: opts.generateSerials, header_row: opts.ft!.header_row, ft_names });
+    if (opts.ft!.matches) put({ ft_matches: { ...opts.ft!.matches, saved_at: NOW } });
+    if (server.loses === 'answer') throw LOST;
+    return job;
+  });
+  api.recheckMoveSetupAssets.mockImplementation(async () => start(server.check!.filename, server.check!.options));
+  api.putMoveSetupChoices.mockImplementation(async (_id: string, choices: Record<string, ClientChoice>) => {
+    const client_choices = Object.fromEntries(Object.entries(choices).map(([k, choice]) => [k, { choice, from_client_id: 'c9' }]));
+    server.check = { ...server.check!, options: { ...server.check!.options, client_choices } };
+    return server.check;
+  });
+  return server;
 }
 
 async function toAssets(user: ReturnType<typeof userEvent.setup>) {
@@ -515,8 +552,413 @@ it('Try again after a failed read leaves the setup as it was', async () => {
   await drop(user, ourFile());
   await user.click(button('Check file'));
   await screen.findByRole('button', { name: 'Upload a different file' });
-  expect(server.stored().payload!.assets).toEqual({ check_job_id: 'c4', filename: 'assets.xlsx' });
+  expect(server.stored().payload!.assets).toEqual({ check_job_id: 'check-1', filename: 'assets.xlsx' });
   expect(api.createMoveSetup).toHaveBeenCalledTimes(1);
   await back(user, 'Step 1 of 5 · The move');
   expect((screen.getAllByRole('textbox')[0] as HTMLInputElement).value).toBe('SJC to DAL');
+});
+
+// ── The check on the page is the one the draft has ───────────────────
+
+type User = ReturnType<typeof userEvent.setup>;
+const press = (user: User, name: string) => user.click(button(name));
+const inReview = () => screen.findByRole('button', { name: 'Upload a different file' });
+const matchCard = () => screen.queryByRole('table', { name: 'Column matches' })?.closest('.imp-card') ?? null;
+const UNKNOWN = /We couldn't tell whether the file was uploaded\./;
+const NETWORK_ERROR = /Network error/;
+const file = () => document.querySelector('input[type=file]') as HTMLInputElement;
+/** One asset that belongs to another client, to choose Continue or Skip for. */
+const FLAGGED = [{ row: 3, serial_number: 'sn1', status: 'conflict', message: 'x',
+  current_client: { id: 'c9', name: 'Initech' } }] as unknown as ImportRowDetail[];
+
+/** The assets step with RAW_FT checked: its ports and addresses are not saved. */
+async function toReviewOfFile(user: User) {
+  await toAssets(user);
+  await drop(user, sheetFile(RAW_FT));
+  await press(user, 'Check file');
+  await inReview();
+}
+
+describe('the second click of a double-click', () => {
+  it.each(['Upload', 'Review'])("on the match card's Back, opened from %s, does nothing", async (from) => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    if (from === 'Review') await toReviewOfFile(user);
+    else {
+      await toAssets(user);
+      await drop(user, sheetFile(RAW_FT));
+    }
+    await press(user, 'Change matches');
+    await press(user, 'Back');
+    const here = from === 'Review' ? ['Skip this step', 'Check again'] : ['Skip this step', 'Check file'];
+    for (const name of here) fireEvent.click(button(name), { detail: 2 });
+    await settle(20);
+    await heading('Step 2 of 5 · From-To assets');
+    expect(api.patchMoveSetup).not.toHaveBeenCalled();
+    expect(api.recheckMoveSetupAssets).not.toHaveBeenCalled();
+    expect(api.uploadMoveSetupAssets).toHaveBeenCalledTimes(from === 'Review' ? 1 : 0);
+    expect(server.check?.id).toBe(from === 'Review' ? 'check-1' : undefined);
+    await press(user, 'Skip this step');
+    await heading('Step 3 of 5 · Crates');
+  });
+});
+
+describe('an upload without an answer', () => {
+  /** Change matches in Review, so that the ports are saved, and send that. */
+  async function sendWithPorts(user: User) {
+    await press(user, 'Change matches');
+    pick('DATA 1', 'Data 1');
+    await press(user, 'Check file');
+  }
+
+  it('that the server took shows its check, with the lines of the file that was sent', async () => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    await toReviewOfFile(user);
+    server.loses = 'answer';
+    await sendWithPorts(user);
+    await inReview();
+    expect(server.check!.id).toBe('check-2');
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    expect(screen.queryByText(LAST_TIME)).toBeNull();
+    expect(screen.queryByText(NETWORK_ERROR)).toBeNull();
+    expect(button('Next').disabled).toBe(false);
+    expect(button('Change matches').disabled).toBe(false);
+    // the matches it saved are read again, as after an upload with an answer
+    await press(user, 'Upload a different file');
+    await drop(user, sheetFile(RAW_FT, 'v2.xlsx'));
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    expect(screen.getByText(`Matched the same way as last time (${longDate(NOW)})`)).toBeTruthy();
+  });
+
+  it('that the server did not take leaves everything as it was, with the error', async () => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    await toReviewOfFile(user);
+    server.loses = 'upload';
+    await sendWithPorts(user);
+    expect((await screen.findByText(NETWORK_ERROR)).closest('.imp-card')).toBe(matchCard());
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    await press(user, 'Back');
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+    expect(screen.queryByText(NETWORK_ERROR)).toBeNull();
+  });
+
+  it('that was the first one is told the same way: taken or not', async () => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    await toAssets(user);
+    await drop(user, sheetFile(RAW_FT));
+    server.loses = 'upload';
+    await press(user, 'Check file');
+    await screen.findByText(NETWORK_ERROR);
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Keep the current file' })).toBeNull();
+    server.loses = 'answer';
+    await press(user, 'Check file');
+    await inReview();
+    expect(screen.queryByText(NETWORK_ERROR)).toBeNull();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+  });
+
+  it('is not asked about when the server said no', async () => {
+    const user = userEvent.setup();
+    serveDraft(RAW_FT_SAVED);
+    await toReviewOfFile(user);
+    api.uploadMoveSetupAssets.mockRejectedValueOnce(new ApiError(422, 'file_too_large'));
+    await sendWithPorts(user);
+    await screen.findByText('File is too large (20 MB max).');
+    expect(api.getMoveSetupCheck).not.toHaveBeenCalled();
+  });
+
+  /** The file with its ports is sent, and neither that nor what the draft has now gets an answer. */
+  async function sendAndLoseSight(user: User, loses: 'upload' | 'answer') {
+    const server = serveDraft(RAW_FT_SAVED);
+    await toReviewOfFile(user);
+    server.loses = loses;
+    server.offline = true;
+    await sendWithPorts(user);
+    expect((await screen.findByText(UNKNOWN)).closest('.imp-card')).toBe(matchCard());
+    return server;
+  }
+
+  it.each(['upload', 'answer'] as const)('keeps the old check out of reach while there is no telling (the %s was lost)', async (loses) => {
+    const user = userEvent.setup();
+    const server = await sendAndLoseSight(user, loses);
+    const outOfReach = () => {
+      expect(screen.getByText(UNKNOWN)).toBeTruthy();
+      expect(screen.queryByText('Upload a different file')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Keep the current file' })).toBeNull();
+      expect(button('Next').disabled).toBe(true);
+      expect(screen.getByText('Acme FT.xlsx')).toBeTruthy();   // the file is there to send again
+      expect(file().disabled).toBe(true);                      // the matches for another one may be old
+      for (const name of ['Check file', 'Skip this step']) expect(button(name).disabled).toBe(false);
+    };
+    await press(user, 'Back');
+    outOfReach();
+    await back(user, 'Step 1 of 5 · The move');
+    await next(user, 'Step 2 of 5 · From-To assets');
+    outOfReach();
+    await press(user, 'Try again');                            // and that fails too
+    await waitFor(() => expect(button('Try again').disabled).toBe(false));
+    outOfReach();
+
+    server.offline = false;
+    await press(user, 'Try again');
+    await waitFor(() => expect(screen.queryByText(UNKNOWN)).toBeNull());
+    if (loses === 'answer') {
+      await inReview();
+      expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+      expect(screen.queryByText(NETWORK_ERROR)).toBeNull();
+      expect(button('Next').disabled).toBe(false);
+      expect(button('Change matches')).toBeTruthy();
+      return;
+    }
+    // nothing was taken: the file is still there to send, and the old check can be kept again
+    expect(screen.getByText(NETWORK_ERROR)).toBeTruthy();
+    expect(screen.getByText('Acme FT.xlsx')).toBeTruthy();
+    await press(user, 'Keep the current file');
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('is asked about from the match card too', async () => {
+    const user = userEvent.setup();
+    const server = await sendAndLoseSight(user, 'upload');
+    server.offline = false;
+    await press(user, 'Try again');
+    await waitFor(() => expect(screen.queryByText(UNKNOWN)).toBeNull());
+    expect(screen.getByText(NETWORK_ERROR).closest('.imp-card')).toBe(matchCard());
+    expect(comboOf('DATA 1').value).toBe('Data 1');
+    await press(user, 'Back');                                 // to the Review it was opened from
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('is over once another one is taken, and not when that is refused', async () => {
+    const user = userEvent.setup();
+    const server = await sendAndLoseSight(user, 'upload');
+    api.uploadMoveSetupAssets.mockRejectedValueOnce(new ApiError(422, 'file_too_large'));
+    await press(user, 'Check file');
+    await screen.findByText('File is too large (20 MB max).');
+    expect(screen.getByText(UNKNOWN)).toBeTruthy();
+    server.loses = null;
+    await press(user, 'Check file');
+    await inReview();
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('is over with Skip this step', async () => {
+    const user = userEvent.setup();
+    const server = await sendAndLoseSight(user, 'answer');
+    await press(user, 'Back');
+    await press(user, 'Skip this step');
+    await heading('Step 3 of 5 · Crates');
+    server.offline = false;
+    await back(user, 'Step 2 of 5 · From-To assets');
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    expect(screen.queryByText('Acme FT.xlsx')).toBeNull();
+    expect(file().disabled).toBe(false);
+  });
+
+  it('has the lines of the one that was taken, when two went without an answer', async () => {
+    const user = userEvent.setup();
+    const server = await sendAndLoseSight(user, 'answer');
+    server.loses = 'upload';
+    pick('DATA 1', 'Skip');
+    await press(user, 'Check file');                           // this one never arrives
+    await waitFor(() => expect(button('Try again').disabled).toBe(false));
+    server.offline = false;
+    await press(user, 'Try again');
+    await inReview();
+    expect(server.check!.id).toBe('check-2');
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    expect(screen.queryByText(NOT_SAVED)).toBeNull();
+  });
+});
+
+describe('an answer about choices that comes late', () => {
+  /** Skip is chosen for the flagged asset, and the answer is on its way. */
+  async function choose(user: User) {
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = FLAGGED;
+    await toReviewOfFile(user);
+    const answer = later<ImportJobOut>();
+    api.putMoveSetupChoices.mockReturnValueOnce(answer.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    const saved = { ...server.check!, options: {
+      ...server.check!.options, client_choices: { sn1: { choice: 'skip', from_client_id: 'c9' } } } } as ImportJobOut;
+    return { server, arrive: () => act(async () => { answer.resolve(saved); }) };
+  }
+
+  it.each(['before', 'after'])("%s the skip's own answer doesn't bring the check back", async (when) => {
+    const user = userEvent.setup();
+    const { server, arrive } = await choose(user);
+    const skipped = later<MoveSetupDraft>();
+    api.patchMoveSetup.mockReturnValueOnce(skipped.promise);
+    await press(user, 'Skip this step');
+    if (when === 'before') await arrive();
+    await act(async () => { skipped.resolve({ ...server.stored(), payload: { ...server.stored().payload!, assets: null } }); });
+    await heading('Step 3 of 5 · Crates');
+    if (when === 'after') await arrive();
+    await back(user, 'Step 2 of 5 · From-To assets');
+    expect(screen.queryByText('Upload a different file')).toBeNull();
+    expect(button('Next').disabled).toBe(true);
+  });
+
+  it.each(['before', 'after'])('%s the answer to a new upload leaves the new check', async (when) => {
+    const user = userEvent.setup();
+    const { server, arrive } = await choose(user);
+    await back(user, 'Step 1 of 5 · The move');
+    await next(user, 'Step 2 of 5 · From-To assets');
+    await press(user, 'Change matches');
+    server.details = [];
+    pick('DATA 1', 'Data 1');
+    const uploaded = later<ImportJobOut>();
+    api.uploadMoveSetupAssets.mockReturnValueOnce(uploaded.promise);
+    await press(user, 'Check file');
+    if (when === 'before') await arrive();
+    await act(async () => { uploaded.resolve({ ...checked(4), id: 'new', filename: 'new.xlsx' }); });
+    await inReview();
+    if (when === 'after') await arrive();
+    expect(screen.getByText('Review · new.xlsx')).toBeTruthy();
+    expect(screen.queryByLabelText('Choice for sn1')).toBeNull();
+    expect(button('Next').disabled).toBe(false);
+  });
+});
+
+it("a poll that answers together with a skip doesn't bring the check back", async () => {
+  const user = userEvent.setup();
+  const server = serveDraft(RAW_FT_SAVED);
+  await toAssets(user);
+  await drop(user, sheetFile(RAW_FT));
+  const running = { ...checked(4), id: 'check-1', status: 'running', results: null } as ImportJobOut;
+  api.uploadMoveSetupAssets.mockResolvedValueOnce(running);
+  const polled = later<ImportJobOut>();
+  api.getMoveSetupCheck.mockReturnValueOnce(polled.promise);
+  await press(user, 'Check file');
+  await waitFor(() => expect(api.getMoveSetupCheck).toHaveBeenCalled(), { timeout: 3000 });
+  const skipped = later<MoveSetupDraft>();
+  api.patchMoveSetup.mockReturnValueOnce(skipped.promise);
+  await press(user, 'Skip this step');
+  await act(async () => {
+    skipped.resolve(server.stored());
+    polled.resolve({ ...checked(4), id: 'check-1' });
+  });
+  await heading('Step 3 of 5 · Crates');
+  await back(user, 'Step 2 of 5 · From-To assets');
+  expect(screen.queryByText('Upload a different file')).toBeNull();
+  expect(button('Next').disabled).toBe(true);
+});
+
+describe('choices for the check on the page', () => {
+  const choice = () => screen.getByLabelText('Choice for sn1').querySelector('[aria-selected="true"]')?.textContent;
+  const answers = (server: ReturnType<typeof serveDraft>, picked: ClientChoice) => ({
+    ...server.check!, options: { ...server.check!.options, client_choices: { sn1: { choice: picked, from_client_id: 'c9' } } },
+  }) as ImportJobOut;
+  async function start(user: User) {
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = FLAGGED;
+    await toReviewOfFile(user);
+    return server;
+  }
+
+  it.each(['first', 'last'])('are the last ones made, when the answer to the ones before comes %s', async (when) => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    const [before, last] = [later<ImportJobOut>(), later<ImportJobOut>()];
+    api.putMoveSetupChoices.mockReturnValueOnce(before.promise).mockReturnValueOnce(last.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await user.click(screen.getByRole('tab', { name: /^Continue/ }));
+    const arrive = [() => before.resolve(answers(server, 'skip')), () => last.resolve(answers(server, 'continue'))];
+    for (const answer of when === 'first' ? arrive : arrive.reverse()) await act(async () => { answer(); });
+    expect(button('Next').disabled).toBe(false);
+    await back(user, 'Step 1 of 5 · The move');
+    await next(user, 'Step 2 of 5 · From-To assets');
+    expect(choice()).toMatch(/^Continue/);
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('are shown when they were saved while the step was left and opened again', async () => {
+    const user = userEvent.setup();
+    const server = await start(user);
+    const answer = later<ImportJobOut>();
+    api.putMoveSetupChoices.mockReturnValueOnce(answer.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await back(user, 'Step 1 of 5 · The move');
+    await next(user, 'Step 2 of 5 · From-To assets');
+    expect(button('Next').disabled).toBe(true);
+    await act(async () => { answer.resolve(answers(server, 'skip')); });
+    expect(choice()).toBe('Skip');
+    expect(button('Next').disabled).toBe(false);
+  });
+});
+
+it('Check again waits for a skip that is on its way', async () => {
+  const user = userEvent.setup();
+  serveDraft(RAW_FT_SAVED);
+  await toReviewOfFile(user);
+  const answer = later<MoveSetupDraft>();
+  api.patchMoveSetup.mockReturnValueOnce(answer.promise);
+  await press(user, 'Skip this step');
+  expect(button('Check again').disabled).toBe(true);
+  await act(async () => { answer.reject(new ApiError(500, 'x')); });
+  expect(button('Check again').disabled).toBe(false);
+});
+
+describe('choices that could not be saved', () => {
+  const FAILED = 'Something went wrong. Try again.';
+  async function fail(user: User) {
+    serveDraft(RAW_FT_SAVED).details = FLAGGED;
+    await toReviewOfFile(user);
+    const answer = later<ImportJobOut>();
+    api.putMoveSetupChoices.mockReturnValueOnce(answer.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    return () => act(async () => { answer.reject(new ApiError(500, 'x')); });
+  }
+
+  it.each(['before', 'while'])('are said in Review, and only there, when that comes %s the match card is open', async (when) => {
+    const user = userEvent.setup();
+    const arrive = await fail(user);
+    if (when === 'before') await arrive();
+    await press(user, 'Change matches');
+    if (when === 'while') await arrive();
+    expect(matchCard()).toBeTruthy();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    api.uploadMoveSetupAssets.mockRejectedValueOnce(new ApiError(422, 'file_too_large'));
+    await press(user, 'Check file');                           // the card's own error
+    expect((await screen.findByText('File is too large (20 MB max).')).closest('.imp-card')).toBe(matchCard());
+    await press(user, 'Back');
+    expect(screen.queryByText('File is too large (20 MB max).')).toBeNull();
+    expect(screen.getByText(FAILED)).toBeTruthy();
+    expect(button('Next').disabled).toBe(true);
+    await user.click(screen.getByRole('tab', { name: /^Continue/ }));      // saved this time
+    await waitFor(() => expect(button('Next').disabled).toBe(false));
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it('are still said after another file was tried and not kept', async () => {
+    const user = userEvent.setup();
+    await (await fail(user))();
+    await press(user, 'Upload a different file');
+    expect(screen.queryByText(FAILED)).toBeNull();
+    await drop(user, ourFile());
+    api.uploadMoveSetupAssets.mockRejectedValueOnce(new ApiError(422, 'file_too_large'));
+    await press(user, 'Check file');
+    await screen.findByText('File is too large (20 MB max).');
+    expect(screen.queryByText(FAILED)).toBeNull();
+    await press(user, 'Keep the current file');
+    expect(screen.getByText(FAILED)).toBeTruthy();
+  });
+
+  it('are not said of the check that replaced theirs', async () => {
+    const user = userEvent.setup();
+    await (await fail(user))();
+    await press(user, 'Check again');
+    await waitFor(() => expect(button('Check again').disabled).toBe(false));
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
 });

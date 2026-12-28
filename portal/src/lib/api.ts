@@ -3962,6 +3962,8 @@ export interface ImportJobOut {
     client_id?: string | null;
     // a committed import: the move's client its check ran against
     check_client_id?: string | null;
+    // the names that went up with a From-To file (FtUpload)
+    ft_names?: FtUpload['names'];
   };
   phase: ImportJobPhase;
   status: ImportJobStatus;

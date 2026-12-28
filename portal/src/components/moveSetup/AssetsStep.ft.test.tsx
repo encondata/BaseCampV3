@@ -635,3 +635,33 @@ describe('the matches just saved', () => {
     expect((await sent(1)).rows[0]).toContain('Owner');
   });
 });
+
+describe('closing the match card', () => {
+  const scrolled = vi.fn();
+  beforeEach(() => { Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled(this.textContent); }; });
+
+  it.each([
+    ['the Upload card', 'Upload', false], ['the Review', 'Review · Acme FT.xlsx', true],
+  ])('brings the title of %s into view, and gives it the focus', async (_, title, isChecked) => {
+    await open(serve(RAW_FT_SAVED));
+    expect(document.activeElement).toBe(document.body);                    // the step's heading gets it, on the page
+    await read(sheetFile(RAW_FT));
+    if (isChecked) {
+      await press('Check file');
+      await inReview();
+    }
+    await press('Change matches');
+    scrolled.mockClear();
+    await press('Back');
+    expect(document.activeElement?.textContent).toBe(title);
+    expect(scrolled).toHaveBeenCalledWith(title);
+  });
+
+  it('does so for the check it started', async () => {
+    await open(serve(RAW_FT_SAVED, 'running'));
+    await read(sheetFile(RAW_FT));
+    await press('Change matches');
+    await press('Check file');
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Checking the file…'));
+  });
+});

@@ -4,8 +4,9 @@
  *  background check that page runs (no move yet); the review matches that
  *  page — counts, per-row list, Fix make/model — and Check again re-checks
  *  the whole file. Rows that still need review are not imported.
- *  The file and its matches are the page's (useAssetsFile). */
-import { useEffect, useRef, useState } from 'react';
+ *  The file and its matches are the page's (useAssetsFile). While there is no
+ *  telling whether an upload was taken, the check the page has can't be used. */
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 
 import { useAuth } from '../../auth/AuthContext';
 import {
@@ -19,7 +20,7 @@ import {
 import { moveSetupError } from '../../lib/moveSetup';
 import WizardFooter from '../common/WizardFooter';
 import FtFileNotes from '../imports/FtFileNotes';
-import FtMatchCard from '../imports/FtMatchCard';
+import FtMatchCard, { goToTitle } from '../imports/FtMatchCard';
 import FtMatchLines from '../imports/FtMatchLines';
 import ImportProgress from '../imports/ImportProgress';
 import ImportReport, { type FixTarget } from '../imports/ImportReport';
@@ -29,13 +30,18 @@ import type { useAssetsFile } from './useAssetsFile';
 import { useSkip } from './useSkip';
 
 const POLL_MS = 1500;
+const UNKNOWN = "We couldn't tell whether the file was uploaded.";
+
+/** An answer about a check, which can come late: for the check the page has now, or for none. */
+const ifCurrent = (next: ImportJobOut) => (current: ImportJobOut | null) =>
+  (current?.id === next.id ? next : current);
 
 interface Props {
   draft: MoveSetupDraft;
   /** the move's client, resolved from the draft's client id */
   clientName?: string | null;
   job: ImportJobOut | null;
-  setJob: (job: ImportJobOut | null) => void;
+  setJob: Dispatch<SetStateAction<ImportJobOut | null>>;
   assetsFile: ReturnType<typeof useAssetsFile>;
   onBack: () => void;
   onSkip: () => Promise<void>;
@@ -46,9 +52,10 @@ export default function AssetsStep({
   draft, clientName, job, setJob, assetsFile, onBack, onSkip, onNext,
 }: Props) {
   const { can } = useAuth();
-  const { convert, setup } = assetsFile;
+  const { convert, setup, isLost } = assetsFile;
   const [matching, setMatching] = useState(false);            // the match card is open
-  const [replacing, setReplacing] = useState(false);
+  // the Upload card is shown over the Review: for another file, or to send the one in the page again
+  const [replacing, setReplacing] = useState<'other' | 'again' | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [fixedTexts, setFixedTexts] = useState<Set<string>>(new Set());
@@ -60,14 +67,22 @@ export default function AssetsStep({
   // Continue/Skip per serial that belongs to another client. Saved to the
   // draft once every flagged serial has a choice; Next waits for the save.
   const [choices, setChoices] = useState<Record<string, ClientChoice>>({});
-  const [saved, setSaved] = useState('');
+  const [choicesError, setChoicesError] = useState('');       // the last save failed
+  const lastSave = useRef(0);
+  const stored = choiceMap(job?.options?.client_choices);
+  const storedKey = choicesKey(stored);
   const jobKey = job ? `${job.id}:${job.finished_at ?? ''}` : '';
   useEffect(() => {
-    const stored = choiceMap(job?.options?.client_choices);
+    lastSave.current += 1;                                    // one for an earlier check is no longer ours
     setChoices(stored);
-    setSaved(choicesKey(stored));
+    setChoicesError('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobKey]);
+  // saved before this step was left and opened again, and answered since
+  useEffect(() => {
+    setChoices((current) => ({ ...stored, ...current }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedKey]);
 
   // poll the draft's check while it is running: one request at a time,
   // stopped on unmount; a network blip keeps polling, an API error stops.
@@ -84,7 +99,7 @@ export default function AssetsStep({
       try {
         const next = await getMoveSetupCheck(draft.id);
         if (stopped) return;
-        setJob(next);
+        setJob(ifCurrent(next));
         if (!jobIsActive(next)) return;
       } catch (err) {
         if (stopped) return;
@@ -96,17 +111,18 @@ export default function AssetsStep({
     return () => { stopped = true; clearTimeout(timer); };
   }, [active, draft.id, setJob]);
 
-  /** Start a check and show it. `fn` gives null when there is nothing to check. */
-  const run = async (fn: () => Promise<ImportJobOut> | null, onStarted?: () => void) => {
+  /** Get a check and show it. `fn` gives null when there is none to get. */
+  const run = async (fn: () => Promise<ImportJobOut | null>) => {
+    // the file on the Upload card stays there, if it turns out that it has to be sent again
+    if (isLost && !matching && job?.status === 'completed') setReplacing('again');
     setBusy(true);
     setError('');
     try {
       const next = await fn();
       if (!next) return;
       setJob(next);
-      setReplacing(false);
+      setReplacing(null);
       setMatching(false);
-      onStarted?.();
     } catch (err) {
       setError(moveSetupError(err));
     } finally {
@@ -114,16 +130,26 @@ export default function AssetsStep({
     }
   };
 
-  const checkFile = () => void run(assetsFile.send, assetsFile.onSent);
+  const checkFile = () => void run(() => assetsFile.send(job?.id));
   const openMatch = () => {
     setError('');
     setMatching(true);
   };
+  const closeMatch = () => {
+    setError('');
+    setMatching(false);
+  };
+  const titleRef = useRef<HTMLParagraphElement>(null);        // of the card that is shown
+  const wasMatching = useRef(false);
+  useEffect(() => {
+    if (wasMatching.current && !matching) goToTitle(titleRef.current);
+    wasMatching.current = matching;
+  }, [matching]);
 
-  const showUpload = !active && (job === null || replacing || job.status !== 'completed');
-  const checked = job?.status === 'completed' && !!job.results && !replacing;
+  const showUpload = !active && (job === null || replacing !== null || isLost || job.status !== 'completed');
+  const checked = job?.status === 'completed' && !!job.results && !replacing && !isLost;
   // a different file is asked for: the one that was checked stays with its Review
-  const isEmpty = replacing && assetsFile.isCheckedHere;
+  const isEmpty = replacing === 'other' && assetsFile.isCheckedHere;
   const needsMatch = !isEmpty && convert.needsMatch;
   const canGoOn = !isEmpty && convert.sheet !== null && (needsMatch || convert.matched > 0);
   const counts = checked ? countDetails(job.results!.details) : null;
@@ -135,47 +161,53 @@ export default function AssetsStep({
   const flagged = checked ? conflictSerials(job!.results!.details) : [];
   const choicesDone = flagged.every((x) => choices[x]);
   const currentKey = choicesKey(choices);
-  const choicesSaved = flagged.length === 0 || (choicesDone && saved === currentKey);
+  const choicesSaved = flagged.length === 0 || (choicesDone && storedKey === currentKey);
   const continued = checked
     ? job!.results!.details.filter((d) => d.status === 'conflict'
         && choices[d.serial_number.toLowerCase()] === 'continue').length : 0;
   const importable = counts ? counts.created + counts.updated + continued : 0;
 
-  const jobIdRef = useRef(job?.id);
-  jobIdRef.current = job?.id;
-
   const changeChoices = async (next: Record<string, ClientChoice>) => {
+    lastSave.current += 1;
+    const save = lastSave.current;
     setChoices(next);
     if (!flagged.every((x) => next[x])) return;
     const payload = Object.fromEntries(flagged.map((x) => [x, next[x]]));
-    setError('');
-    const sentFor = job?.id;
     try {
       const updated = await putMoveSetupChoices(draft.id, payload);
-      if (jobIdRef.current !== sentFor) return;
-      // saved = what the server stored, not what was sent
-      setSaved(choicesKey(choiceMap(updated?.options?.client_choices)));
-      if (updated?.id === sentFor) setJob(updated);
+      if (save !== lastSave.current) return;
+      setJob(ifCurrent(updated));      // what counts as saved is what the server stored, not what was sent
+      setChoicesError('');
     } catch (err) {
-      if (jobIdRef.current === sentFor) setError(moveSetupError(err));
+      if (save === lastSave.current) setChoicesError(moveSetupError(err));
     }
   };
+
+  const unknown = isLost && (
+    <div className="imp-load-failed">
+      <p className="pf-error">{UNKNOWN}</p>
+      <button type="button" className="mini-btn" disabled={locked}
+              onClick={() => void run(() => assetsFile.askAgain(job?.id))}>
+        Try again
+      </button>
+    </div>
+  );
 
   return (
     <>
       {matching && (
-        <FtMatchCard convert={convert} template={setup.template} busy={busy} error={error}
+        <FtMatchCard convert={convert} template={setup.template} busy={busy} error={error} note={unknown}
                      submitLabel={busy ? 'Uploading…' : 'Check file'}
-                     onBack={() => { setMatching(false); setError(''); }} onSubmit={checkFile} />
+                     onBack={closeMatch} onSubmit={checkFile} />
       )}
 
       {showUpload && !matching && (
         <section className="init-panel imp-card">
           <div className="imp-card-head">
-            <p className="eyebrow-sm">Upload</p>
+            <p className="eyebrow-sm imp-card-title" ref={titleRef} tabIndex={-1}>Upload</p>
             <ImportTemplateLinks busy={busy} />
           </div>
-          {job && (job.status === 'failed' || job.status === 'cancelled') && !replacing && (
+          {job && (job.status === 'failed' || job.status === 'cancelled') && !replacing && !isLost && (
             <div className="dir-empty">
               <b>The check did not finish</b>
               {jobFailure(job.error, 'validate', 'Something went wrong. Upload the file again.')}
@@ -185,20 +217,24 @@ export default function AssetsStep({
                               mode={assetsFile.mode} onMode={assetsFile.setMode}
                               generateSerials={assetsFile.generateSerials}
                               onGenerateSerials={assetsFile.setGenerateSerials}
-                              busy={locked} dropDisabled={!setup.ready || convert.busy}
+                              busy={locked} dropDisabled={!setup.ready || convert.busy || isLost}
                               inputRef={convert.inputRef}
                               fileNote={(
-                                <FtFileNotes convert={convert} setup={setup} lines={isEmpty ? null : assetsFile.lines}
-                                             disabled={locked} onChange={openMatch} canTryAgain />
+                                <>
+                                  {unknown}
+                                  <FtFileNotes convert={convert} setup={setup} lines={isEmpty ? null : assetsFile.lines}
+                                               disabled={locked} onChange={openMatch} canTryAgain />
+                                </>
                               )} />
           <div className="imp-card-foot">
+            {/* as in the match card: the second click of a double-click on its Back can land here */}
             <button className="btn-solid" type="button" disabled={locked || !canGoOn}
-                    onClick={needsMatch ? openMatch : checkFile}>
+                    onClick={(e) => { if (e.detail < 2) (needsMatch ? openMatch : checkFile)(); }}>
               {busy ? 'Uploading…' : needsMatch ? 'Match columns' : 'Check file'}
             </button>
-            {replacing && (
+            {replacing && !isLost && (
               <button className="mini-btn" type="button" disabled={busy}
-                      onClick={() => setReplacing(false)}>
+                      onClick={() => { setReplacing(null); setError(''); }}>
                 Keep the current file
               </button>
             )}
@@ -208,7 +244,7 @@ export default function AssetsStep({
 
       {job && active && (
         <section className="init-panel imp-card">
-          <p className="eyebrow-sm">Checking the file…</p>
+          <p className="eyebrow-sm imp-card-title" ref={titleRef} tabIndex={-1}>Checking the file…</p>
           <ImportProgress job={job} speed={0} eta={null} />
         </section>
       )}
@@ -216,8 +252,8 @@ export default function AssetsStep({
       {checked && counts && job && !matching && (
         <section className="init-panel imp-card">
           <div className="imp-card-head">
-            <p className="eyebrow-sm">Review · {job.filename}</p>
-            <button type="button" className="imp-link-btn" onClick={() => setReplacing(true)}>
+            <p className="eyebrow-sm imp-card-title" ref={titleRef} tabIndex={-1}>Review · {job.filename}</p>
+            <button type="button" className="imp-link-btn" onClick={() => setReplacing('other')}>
               Upload a different file
             </button>
           </div>
@@ -239,8 +275,8 @@ export default function AssetsStep({
                         onChoicesChange={stale ? undefined : (c) => void changeChoices(c)}
                         clientId={draftClient} clientName={clientName} />
           <div className="imp-card-foot">
-            <button className="mini-btn" type="button" disabled={busy}
-                    onClick={() => void run(() => recheckMoveSetupAssets(draft.id))}>
+            <button className="mini-btn" type="button" disabled={locked}
+                    onClick={(e) => { if (e.detail < 2) void run(() => recheckMoveSetupAssets(draft.id)); }}>
               {busy ? 'Checking…' : 'Check again'}
             </button>
             {counts.review + counts.error > 0 && (
@@ -255,8 +291,8 @@ export default function AssetsStep({
       {!matching && (
         <WizardFooter onBack={onBack} onSkip={skip} onNext={onNext}
                       nextDisabled={!checked || stale || !choicesSaved}
-                      busy={locked} error={error}
-                      note={job === null || replacing
+                      busy={locked} error={error || (checked && !choicesSaved ? choicesError : '')}
+                      note={job === null || replacing || isLost
                         ? 'Upload a From-To file, or skip this step.'
                         : stale ? IMPORT_ERRORS.check_stale_client
                           : checked && !choicesSaved ? CHOICES_HINT : undefined} />
