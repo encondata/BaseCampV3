@@ -59,6 +59,9 @@ DEFAULTS: dict[str, dict] = {
     # System settings › Labels: whether editing an asset's source or
     # destination location queues a new label for it.
     "labels": {"auto_generate_on_location_update": False},
+    # Developer › System Config › Email: while the switch is on, every outgoing
+    # email goes to this one address instead (mail/test_inbox.py).
+    "email": {"test_inbox_enabled": False, "test_inbox_address": ""},
     # Wiki-wide settings, edited by wiki administrators (wiki/statement.py).
     "wiki": {"confidentiality_statement": DEFAULT_CONFIDENTIALITY_STATEMENT},
     # The company staff ID badges name and show (labels/people_badge.py):

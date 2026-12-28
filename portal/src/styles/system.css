@@ -113,7 +113,13 @@
 .sysconf-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .sysconf-label { font-size: 12.5px; font-weight: 500; color: var(--text-mute); }
 .sysconf-hint { color: var(--text-mute); font-size: 12px; }
+.sysconf-card p.sysconf-hint { margin: 0; }   /* the card's gap spaces it */
 .sysconf-card .sysconf-row .pf-error { margin-top: 0; }
+/* one line: a switch and its words, or a text field and its button */
+.sysconf-inline { display: flex; align-items: center; gap: 12px; }
+.sysconf-inline input { min-width: 0; }
+.sysconf-inline .mini-btn { flex: none; }
+.sysconf-card .sysconf-inline + .pf-error { margin: 0; }
 /* text-like fields only — radio/checkbox inputs belong to the imp-radio
    cards and must keep their natural size. Scoped to .sysconf-card (the
    Logging tab's group cards) so it does NOT reach the ENV tab's toolbar

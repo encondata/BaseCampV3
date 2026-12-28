@@ -4826,6 +4826,32 @@ export async function testLoggingConfig(): Promise<{
   return resp.json();
 }
 
+// ── system config: email section ────────────────────────────────────
+
+/** While enabled, every outgoing email goes to the test inbox and nobody else. */
+export interface EmailConfig {
+  test_inbox_enabled: boolean;
+  test_inbox_address: string;
+}
+
+export async function getEmailConfig(): Promise<EmailConfig> {
+  const resp = await apiFetch('/system/config/email');
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
+/** Only the sent keys change. A bad address, or on without one, answers 422
+ *  `invalid_email_config`. */
+export async function putEmailConfig(cfg: Partial<EmailConfig>): Promise<EmailConfig> {
+  const resp = await apiFetch('/system/config/email', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
+  });
+  if (!resp.ok) throw await errorFrom(resp);
+  return resp.json();
+}
+
 // ── system config: env tab ──────────────────────────────────────────
 
 /** One row of the repo .env, DB/Spaces keys hidden server-side. Secrets
@@ -6945,8 +6971,8 @@ export type DeliveryLogEvent =
  *  inactive_day) → summary_at; email_summarized → nothing (its `outbox_id`
  *  is the summary email); email_sent → attempt; email_retry → attempt, error
  *  (exception class), smtp_code, next_attempt_at; email_failed → attempts,
- *  error, smtp_code. `to_address` and `outbox_status` come from the outbox
- *  row. */
+ *  error, smtp_code; those three also carry test_inbox when true.
+ *  `to_address` and `outbox_status` come from the outbox row. */
 export interface DeliveryLogEntry {
   id: number;
   at: string;

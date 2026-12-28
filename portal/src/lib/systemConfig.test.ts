@@ -72,6 +72,11 @@ describe('serverFieldErrors', () => {
       { code: 'invalid_logging_config', fields: { 'loki.url': 'bad' } });
     expect(serverFieldErrors(err)).toEqual({ 'loki.url': 'bad' });
   });
+  it('reads the email settings 422 too', () => {
+    const err = new ApiError(422, 'invalid_email_config',
+      { code: 'invalid_email_config', fields: { test_inbox_address: 'bad' } });
+    expect(serverFieldErrors(err)).toEqual({ test_inbox_address: 'bad' });
+  });
   it('empty for anything else', () => {
     expect(serverFieldErrors(new Error('x'))).toEqual({});
     expect(serverFieldErrors(new ApiError(500, 'boom'))).toEqual({});

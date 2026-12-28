@@ -3,6 +3,7 @@
 
 import { useState } from 'react';
 
+import EmailTab from '../components/system/EmailTab';
 import EnvTab from '../components/system/EnvTab';
 import LoggingTab from '../components/system/LoggingTab';
 import SpecLookupTab from '../components/system/SpecLookupTab';
@@ -12,6 +13,7 @@ const TABS = [
   { key: 'logging', label: 'Logging', component: LoggingTab },
   { key: 'env', label: 'Environment', component: EnvTab },
   { key: 'spec-lookup', label: 'Spec lookup', component: SpecLookupTab },
+  { key: 'email', label: 'Email', component: EmailTab },
 ] as const;
 
 export default function SystemConfig() {

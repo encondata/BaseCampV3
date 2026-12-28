@@ -1,6 +1,7 @@
 """System surface: process registry (super_admin+) and per-process logs
 (developer-only): paged reads, a 1 s-tailing WebSocket stream, and an
-audited clear. Also: logging/env config, the admin controls (read-only
+audited clear. Also: logging/env config, the test inbox switch for
+outgoing email, the admin controls (read-only
 maintenance mode, worker pause, broadcast banner) — a public status
 endpoint plus a settings:change-gated get/put — Branding (the company
 name and logo staff ID badges show), and the policy sections other
@@ -17,6 +18,7 @@ from typing import Annotated
 from fastapi import (
     APIRouter, Body, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect,
 )
+from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import update, delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -29,6 +31,7 @@ from serversherpa.api.schemas import (
     RevokeAllSessionsOut, SecurityConfigIn, SecurityConfigOut,
     AiLookupConfigIn, AiLookupConfigOut,
     LabelSettingsIn, LabelSettingsOut,
+    EmailConfigIn, EmailConfigOut,
     AdminConfigIn, AdminConfigOut, AppsStatusOut, BackgroundStatusOut, LogEntryOut, LogPageOut, SystemProcessOut,
     SystemStatusOut,
 )
@@ -39,6 +42,7 @@ from serversherpa.config import get_settings
 from serversherpa.learning.access import require_manager
 from serversherpa.learning.settings import SECTION as LEARNING_SECTION
 from serversherpa.mail import email_enabled
+from serversherpa.mail.test_inbox import SECTION as EMAIL_SECTION, read_test_inbox
 from serversherpa.notifications.push import push_enabled
 from serversherpa.db.engine import get_sessionmaker
 from serversherpa.db.models import (
@@ -803,6 +807,65 @@ async def test_logging_config(
         except Exception as exc:
             error = str(exc)
     return {"logged": True, "forwarded": forwarded, "error": error}
+
+
+# ── test inbox switch (System Config Email tab) ────────────────────
+# Developers only: the test inbox receives everyone's password reset links.
+
+_email_address = TypeAdapter(EmailStr)
+
+
+@router.get("/config/email", response_model=EmailConfigOut)
+async def get_email_config(
+    db: DbSession,
+    actor: AuthContext = require_permission("devtools", "change"),
+) -> EmailConfigOut:
+    inbox = await read_test_inbox(db)
+    return EmailConfigOut(test_inbox_enabled=inbox.enabled, test_inbox_address=inbox.address)
+
+
+@router.put("/config/email", response_model=EmailConfigOut)
+async def put_email_config(
+    body: EmailConfigIn,
+    db: DbSession,
+    actor: AuthContext = require_permission("devtools", "change"),
+) -> EmailConfigOut:
+    """Partial update. 422 `invalid_email_config` with `fields` for a sent
+    address that is not one, or when the result would be on with no address."""
+    def refuse(error: str) -> HTTPException:
+        return _err(422, "invalid_email_config", fields={"test_inbox_address": error})
+
+    sent = body.model_dump(exclude_none=True)    # a null counts as not sent
+    if "test_inbox_address" in sent:
+        # only a sent one: a bad stored address must not block turning it off
+        address = sent["test_inbox_address"].strip()
+        try:
+            sent["test_inbox_address"] = address and _email_address.validate_python(address)
+        except ValidationError:
+            raise refuse("Enter a valid email address.") from None
+
+    # created if missing and locked before it is read, so two partial saves
+    # never undo each other
+    await db.execute(pg_insert(SystemConfig).values(section=EMAIL_SECTION, data={})
+                     .on_conflict_do_nothing(index_elements=[SystemConfig.section]))
+    row = await db.get(SystemConfig, EMAIL_SECTION, with_for_update=True,
+                       populate_existing=True)
+    inbox = await read_test_inbox(db)
+    stored = {"test_inbox_enabled": inbox.enabled, "test_inbox_address": inbox.address}
+    data = {**stored, **sent}
+    if data["test_inbox_enabled"] and not data["test_inbox_address"]:
+        raise refuse("Enter an address first.")
+    changes = {key: {"from": stored[key], "to": data[key]}
+               for key in data if stored[key] != data[key]}
+    if changes:    # otherwise the session closes without a commit, which undoes the insert
+        row.data = {**row.data, **data}
+        row.updated_at = datetime.now(UTC)
+        row.updated_by = actor.person.id
+        audit(db, actor_id=actor.person.id, entity_type="system",
+              entity_id=EMAIL_SECTION, action="email_config_update",
+              changes=changes)
+        await db.commit()
+    return EmailConfigOut(**data)
 
 
 # ── environment file (System Config ENV tab) ───────────────────────
