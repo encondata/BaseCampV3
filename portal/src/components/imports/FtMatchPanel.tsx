@@ -117,7 +117,7 @@ export default function FtMatchPanel({ convert, template }: {
                     ]}
                   />
                 )}
-                {newColumns.includes(col.index) && <span className="chip c-amber">New</span>}
+                {newColumns.includes(col.index) && !isRemembered(col, convert) && <span className="chip c-amber">New</span>}
                 {marker && <span className={`chip ${marker.tone}`}>{marker.text}</span>}
               </div>,
             ],

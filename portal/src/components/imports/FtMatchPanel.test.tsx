@@ -359,6 +359,36 @@ describe('a second table', () => {
     ]);
   });
 
+  it('shows a column that is only in those rows as it was matched last time', async () => {
+    const v1 = [['Hostname', 'S/N', 'Notes', ''], ['web-01', 'SN1', 'n1', 'Ann'], ['web-02', 'SN2', 'n2', 'Bo']];
+    const saved = await remember(v1, { 'Column D': 'Owner' });
+    const v2 = [v1[0], ['web-01', 'SN1', 'n1', ''], ['Device Name', 'Serial', 'Rack', ''], ['core-01', 'SN3', 'n3', 'Cy']];
+    await open(v2, saved);
+    expect(lines()).toContain("Column D was matched to Owner last time and isn't in this file.");
+    click('Row 3 is part of this list');
+    expect(lines()).toEqual(["Column D has no heading in the file. Check that it's still Owner."]);
+    expect(shown()).toEqual(['Column D', 'Hostname', 'S/N', 'Notes']);
+    expect(comboOf('Column D').value).toBe('Owner');
+    expect(chipsOf('Column D')).toEqual(['Remembered']);
+
+    // Owner given to another column first
+    await open(v2, saved);
+    pick('Notes', 'Owner');
+    click('Row 3 is part of this list');
+    expect(lines()).toEqual([]);
+    expect(comboOf('Notes').value).toBe('Owner');
+    expect(chipsOf('Column D')).toEqual(['New', 'Kept as extra']);
+    click('Use suggestions');
+    expect(chipsOf('Notes')).toEqual(['Kept as extra']);
+    expect(chipsOf('Column D')).toEqual(['Remembered']);
+
+    // one that nobody has seen before
+    await open(v2, await remember(v1.map((r) => r.slice(0, 3))));
+    click('Row 3 is part of this list');
+    expect(chipsOf('Column D')).toEqual(['New', 'Kept as extra']);
+    expect(shown()[0]).toBe('Column D');
+  });
+
   it("doesn't confirm the next one with a double-click", async () => {
     const again = ['Device Name', 'Serial', 'Rack'];
     await open([...LIST, again, ['core-01', 'SN3', 'R3'], put(again, 0, 'Host name'), ['core-02', 'SN4', 'R4']]);

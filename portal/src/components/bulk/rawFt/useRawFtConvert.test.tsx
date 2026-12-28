@@ -451,6 +451,63 @@ describe('with what the move remembers', () => {
     expect(result.current.autoMatched).toBe(false);
   });
 
+  describe('when that changes while a file is open', () => {
+    const TABS = { New: MAIN, Old: MAIN };
+    /** Read a file with nothing saved, and then get the matches it was uploaded with. */
+    async function uploadedOnce(sheets: Sheets = TABS) {
+      const hook = renderHook((props: { saved: FtMatches | null }) => useRawFtConvert(TEMPLATE, props.saved),
+        { initialProps: { saved: null } as { saved: FtMatches | null } });
+      await act(async () => { await hook.result.current.onFile(workbookFile(sheets)); });
+      const saved = hook.result.current.upload()!.ft!.matches!;
+      act(() => hook.result.current.setTarget(3, 'Owner'));
+      hook.rerender({ saved });
+      return { ...hook, saved };
+    }
+
+    it('leaves the screen as it is', async () => {
+      const { result } = await uploadedOnce();
+      expect(result.current.mapping[3]).toBe('Owner');
+      expect(result.current.listNames).toEqual([]);
+      expect(result.current.newColumns).toEqual([]);
+      expect(result.current.needsMatch).toBe(true);
+      expect(result.current.autoMatched).toBe(false);
+    });
+
+    it.each<[string, (convert: Convert) => void]>([
+      ['sheet', (c) => c.pickSheet('Old')],
+      ['header row', (c) => { c.changeHeaderRow('2'); }],
+    ])('asks about the sheets by the same matches as the columns of another %s', async (_, change) => {
+      const { result, saved } = await uploadedOnce();
+      act(() => change(result.current));
+      expect(result.current.listNames).toEqual(['New', 'Old']);
+      expect(result.current.needsMatch).toBe(true);
+      expect(result.current.autoMatched).toBe(false);
+      // as when the file is dropped again
+      expect((await loaded(TABS, saved)).result.current).toMatchObject(
+        { listNames: ['New', 'Old'], needsMatch: true, autoMatched: false });
+    });
+
+    it('uses what arrives while the file is being read, for all of it', async () => {
+      const v1 = [['Hostname', 'S/N', 'Access'], ['web-01', 'SN1', '10.0.0.1'], ['web-02', 'SN2', '10.0.0.2']];
+      const v2 = { Cover: [['Acme', 'move'], ['x', 'y']], List: [v1[0], ['web-01', 'SN1', 'secret-a'], ['web-02', 'SN2', 'secret-b']] };
+      const file = workbookFile(v2);
+      const bytes = await file.arrayBuffer();
+      let finish!: () => void;
+      Object.defineProperty(file, 'arrayBuffer', { value: () => new Promise((resolve) => { finish = () => resolve(bytes); }) });
+
+      const { result, rerender } = renderHook((props: { saved: FtMatches | null }) => useRawFtConvert(TEMPLATE, props.saved),
+        { initialProps: { saved: null } as { saved: FtMatches | null } });
+      let reading!: Promise<void>;
+      act(() => { reading = result.current.onFile(file); });
+      rerender({ saved: await savedFrom({ List: v1 }) });
+      await act(async () => { finish(); await reading; });
+      expect(result.current.sheetName).toBe('List');
+      expect(result.current.autoMatched).toBe(true);
+      expect(result.current.stripped).toEqual(['Access']);
+      expect((await uploaded(result.current)).rows.flat().join()).not.toContain('secret');
+    });
+  });
+
   it('decides whether to ask when the file is loaded, not as the person edits', async () => {
     const { result } = await loaded({ Sheet1: MAIN }, await savedFrom({ Sheet1: MAIN }));
     act(() => result.current.clearAll());
@@ -540,6 +597,91 @@ describe('a second table', () => {
     const { rows } = await uploaded(result.current);
     expect(rows.flat()).toContain('web-02');
     expect(rows.flat().join()).not.toContain('secret');
+  });
+
+  describe('with a column that only shows up when its rows join the list', () => {
+    /** The fourth column has no heading, and in the later version nothing in it above the second table. */
+    const V1 = [['Hostname', 'S/N', 'Notes'], ['web-01', 'SN1', 'n1', 'Ann'], ['web-02', 'SN2', 'n2', 'Bo']];
+    const V2 = [
+      V1[0],
+      ['web-01', 'SN1', 'n1'],
+      ['Device Name', 'Serial', 'Rack'],
+      ['core-01', 'SN3', 'n3', 'Cy'],
+      ['core-02', 'SN4', 'n4', 'Di'],
+    ];
+    const lastTime = () => savedFrom({ Sheet1: V1 }, { 'Column D': 'Owner' });
+
+    it('gives it the match it had last time', async () => {
+      const { result } = await loaded({ Sheet1: V2 }, await lastTime());
+      expect(result.current.applied.missing).toEqual([{ header: 'Column D', target: 'Owner' }]);
+      act(() => result.current.setTarget(2, 'Disposition'));
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 2: 'Disposition', 3: 'Owner' });
+      expect(result.current.applied).toMatchObject({ missing: [], check: [3], fresh: [] });
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[rows[0].indexOf('Owner')])).toEqual(['Owner', '', '', 'Cy', 'Di']);
+      expect(rows[0]).not.toContain('Column D');
+      expect(ft.matches!.columns['column d']).toEqual({ header: 'Column D', target: 'owner' });
+      expect(ft.matches!.last_targets).toContain('owner');
+      act(() => result.current.clearAll());
+      act(() => result.current.useSuggestions());
+      expect(result.current.mapping[3]).toBe('Owner');
+    });
+
+    it('leaves the target with the column a person gave it to, until they take that back', async () => {
+      const { result } = await loaded({ Sheet1: V2 }, await lastTime());
+      act(() => result.current.setTarget(2, 'Owner'));
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 2: 'Owner' });
+      expect(result.current.newColumns).toEqual([3]);
+      expect(result.current.applied.missing).toEqual([]);
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[rows[0].indexOf('Owner')])).toEqual(['Owner', 'n1', 'Rack', 'n3', 'n4']);
+      expect(rows[0]).toContain('Column D');
+      expect(ft.matches!.columns).toMatchObject({ notes: { target: 'owner' }, 'column d': { target: null } });
+
+      act(() => result.current.useSuggestions());
+      expect(result.current.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 3: 'Owner' });
+    });
+
+    it('leaves the target with the column the page suggested it for', async () => {
+      const v2 = V2.map((r, i) => [r[0], r[1], i ? r[2] : 'New owner', r[3] ?? '']);
+      const { result } = await loaded({ Sheet1: v2 }, await lastTime());
+      expect(result.current.mapping[2]).toBe('Owner');
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping[2]).toBe('Owner');
+      expect(result.current.mapping[3]).toBeUndefined();
+      expect(result.current.newColumns).toEqual([2, 3]);
+      act(() => result.current.useSuggestions());
+      expect(result.current.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 2: 'Owner' });
+    });
+
+    it('takes a suggested target the person has freed', async () => {
+      const v2 = V2.map((r, i) => [r[0], r[1], i ? r[2] : 'New owner', r[3] ?? '']);
+      const { result } = await loaded({ Sheet1: v2 }, await lastTime());
+      act(() => result.current.setTarget(2, ''));
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping[3]).toBe('Owner');
+      act(() => result.current.useSuggestions());
+      expect(result.current.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 3: 'Owner' });
+    });
+
+    it('says a column nobody has seen before is new, and a skip from last time is not', async () => {
+      const unseen = await loaded({ Sheet1: V2 }, await savedFrom({ Sheet1: V1.map((r) => r.slice(0, 3)) }));
+      act(() => unseen.result.current.addSecondTable());
+      expect(unseen.result.current.newColumns).toEqual([3]);
+      expect(unseen.result.current.mapping[3]).toBeUndefined();
+      expect((await uploaded(unseen.result.current)).rows[0]).toContain('Column D');
+
+      const skipped = await loaded({ Sheet1: V2 }, await savedFrom({ Sheet1: V1 }));
+      act(() => skipped.result.current.addSecondTable());
+      expect(skipped.result.current.newColumns).toEqual([]);
+      expect(skipped.result.current.applied.remembered).toContain(3);
+
+      const first = await loaded({ Sheet1: V2 });
+      act(() => first.result.current.addSecondTable());
+      expect(first.result.current.newColumns).toEqual([]);
+    });
   });
 
   describe('with a column that looked like addresses until its rows joined the list', () => {
