@@ -18,6 +18,7 @@ import {
 import {
   applyMatches, buildMatches, matchingSheets, pickHeaderRow, pickSheet as sheetToRead, type AppliedMatches,
 } from '../../../lib/ftMatches';
+import { sensitiveKind } from '../../../lib/ftSensitive';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -179,14 +180,20 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMa
 
   /** The row reported as another table's is one of this list: read on from it.
    *  The person's matches stay. So does what is held back: more rows can make a
-   *  column of addresses look harmless, and nobody was asked about that. */
+   *  column of addresses look harmless, and nobody was asked about that. What
+   *  that table has under a DATA, MGMT or IP heading is held back as well,
+   *  whatever the column is called at the top of this list. */
   const addSecondTable = () => {
     const row = conversion?.secondTableRow;
-    if (!list || !row) return;
+    const header = conversion?.secondTableHeader;
+    if (!list || !row || !header) return;
     const listRows = new Set(list.listRows).add(row);
-    const heldBack = new Set(columns.filter((c) => columnFate(c, '') === 'stripped').map((c) => c.index));
+    const hasSensitiveHeading = (index: number) =>
+      [row, header].some((n) => sensitiveKind(list.sheet.rows[n - 1]?.[index] ?? '') !== null);
+    const wasHeldBack = new Set(columns.filter((c) => columnFate(c, '') === 'stripped').map((c) => c.index));
     const read = applyMatches(sourceColumns(list.sheet, list.headerRow - 1, template, listRows), template, list.saved);
-    const marked = read.columns.map((c) => (heldBack.has(c.index) ? { ...c, wasStripped: true } : c));
+    const marked = read.columns.map((c) => (
+      wasHeldBack.has(c.index) || hasSensitiveHeading(c.index) ? { ...c, wasStripped: true } : c));
     const joined = matchJoined(applied, { ...read, columns: marked }, mapping);
     setList({ ...list, listRows, applied: joined.applied });
     setMapping(joined.mapping);

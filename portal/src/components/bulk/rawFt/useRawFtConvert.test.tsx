@@ -684,6 +684,99 @@ describe('a second table', () => {
     });
   });
 
+  describe('with a DATA, MGMT or IP column of its own', () => {
+    const FIRST = [['Hostname', 'S/N', 'Notes'], ['web-01', 'SN1', 'n1'], ['web-02', 'SN2', 'n2']];
+    /** A second table over the first's columns, all of it but the first two under other headings. */
+    const withTable = (...rows: string[][]) => ({ Sheet1: [...FIRST, ...rows] });
+    /** The column is out of the file and of what goes up with it, and its first table's assets are in. */
+    async function expectOut(convert: Convert, column: string, ...values: string[]) {
+      expect(convert.stripped).toEqual([column]);
+      const { ft, rows } = await uploaded(convert);
+      expect(rows[0]).not.toContain(column);
+      expect(rows.flat()).toEqual(expect.arrayContaining(['web-01', 'web-02', 'core-01']));
+      for (const value of values) {
+        expect(rows.flat()).not.toContain(value);
+        expect(JSON.stringify(ft)).not.toContain(value);
+      }
+      expect(ft.matches!.columns[column.toLowerCase()]).toEqual({ header: column, target: null, stripped: true });
+    }
+
+    it.each<[string, string[][], string[]]>([
+      ['ports under DATA 1', [
+        ['Device Name', 'Serial', 'Rack', 'DATA 1'],
+        ['core-01', 'SN3', 'R3', 'gi1/0/1'],
+        ['core-02', 'SN4', 'R4', 'gi1/0/2'],
+      ], ['DATA 1', 'gi1/0/1', 'gi1/0/2']],
+      ['a single address under iDRAC IP', [
+        ['Device Name', 'Serial', 'Rack', 'iDRAC IP'],
+        ['core-01', 'SN3', 'R3', '10.0.0.1'],
+      ], ['iDRAC IP', '10.0.0.1']],
+      ['ports under a MGMT title in the row above its header', [
+        ['DATA', '', '', 'MGMT'],
+        ['Device Name', 'Serial', 'Rack', 'Port'],
+        ['core-01', 'SN3', 'R3', 'gi1/0/1'],
+      ], ['MGMT', 'gi1/0/1']],
+    ])('keeps %s out of a column that was blank until now', async (_, table, values) => {
+      const { result } = await loaded(withTable(...table));
+      expect(result.current.columns.map((c) => c.header)).toEqual(['Hostname', 'S/N', 'Notes']);
+      act(() => result.current.addSecondTable());
+      await expectOut(result.current, 'Column D', ...values);
+    });
+
+    /** The heading stands over a column that has a name and values of its own in the first table. */
+    const OVER_NOTES = withTable(['Device Name', 'Serial', 'DATA 1'], ['core-01', 'SN3', 'gi1/0/1']);
+
+    it('keeps out a column that had a harmless name and values before', async () => {
+      const { result } = await loaded(OVER_NOTES);
+      expect(result.current.stripped).toEqual([]);
+      act(() => result.current.addSecondTable());
+      await expectOut(result.current, 'Notes', 'DATA 1', 'gi1/0/1', 'n1', 'n2');
+    });
+
+    it('saves it once a person matches it, and holds it back when they skip it again', async () => {
+      const { result } = await loaded(OVER_NOTES);
+      act(() => result.current.addSecondTable());
+      act(() => result.current.setTarget(2, 'Data 1'));
+      expect(result.current.stripped).toEqual([]);
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[rows[0].indexOf('Data 1')])).toEqual(['Data 1', 'n1', 'n2', 'DATA 1', 'gi1/0/1']);
+      expect(ft.matches!.columns.notes).toEqual({ header: 'Notes', target: 'data_1' });
+      act(() => result.current.setTarget(2, ''));
+      await expectOut(result.current, 'Notes', 'gi1/0/1', 'n1');
+    });
+
+    it('leaves a column that is matched with its match', async () => {
+      const { result } = await loaded(OVER_NOTES);
+      act(() => result.current.setTarget(2, 'Owner'));
+      act(() => result.current.addSecondTable());
+      expect(result.current.mapping[2]).toBe('Owner');
+      const { rows } = await uploaded(result.current);
+      expect(rows.map((r) => r[rows[0].indexOf('Owner')])).toEqual(['Owner', 'n1', 'n2', 'DATA 1', 'gi1/0/1']);
+      act(() => result.current.setTarget(2, ''));
+      await expectOut(result.current, 'Notes', 'gi1/0/1');
+    });
+
+    it('keeps it out of the next version too', async () => {
+      const first = await loaded(OVER_NOTES);
+      act(() => first.result.current.addSecondTable());
+      const saved = first.result.current.upload()!.ft!.matches!;
+      const { result } = await loaded({ Sheet1: [...FIRST, ['core-01', 'SN3', 'gi1/0/1']] }, saved);
+      expect(result.current.autoMatched).toBe(true);
+      await expectOut(result.current, 'Notes', 'gi1/0/1');
+    });
+
+    it('changes nothing for a row that has no such heading', async () => {
+      const { result } = await loaded(withTable(['Device Name', 'Serial', 'Rack', 'Row'], ['core-01', 'SN3', 'R3', 'x1']));
+      act(() => result.current.addSecondTable());
+      expect(result.current.stripped).toEqual([]);
+      expect(result.current.columns.some((c) => c.wasStripped)).toBe(false);
+      const { ft, rows } = await uploaded(result.current);
+      expect(rows[0]).toEqual(['Serial Number', 'Asset Name', 'Notes', 'Column D']);
+      expect(rows.slice(1).map((r) => r.slice(2))).toEqual([['n1', ''], ['n2', ''], ['Rack', 'Row'], ['R3', 'x1']]);
+      expect(ft.matches!.columns['column d']).toEqual({ header: 'Column D', target: null });
+    });
+  });
+
   describe('with a column that looked like addresses until its rows joined the list', () => {
     const ADDRESSES = ['10.9.0.1', '10.9.0.2'];
     /** `Console` is held back at first. Rows 4 and 8 start other tables, which have ordinary text in it. */
