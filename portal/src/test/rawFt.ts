@@ -4,7 +4,7 @@
  */
 import * as XLSX from 'xlsx';
 
-import type { MoveAssetTemplateColumn } from '../lib/api';
+import type { FtMatches, MoveAssetTemplateColumn } from '../lib/api';
 import { readWorkbook } from '../lib/ftConvert';
 
 // jsdom's File has no arrayBuffer()
@@ -38,6 +38,39 @@ export function sheetFile(rows: string[][], name = 'Acme FT.xlsx'): File {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Sheet1');
   return xlsxFile(wb, name);
+}
+
+/** A client's list, with a column of ports and one of addresses. */
+export const RAW_FT = [
+  ['Acme move list'],
+  ['Hostname', 'S/N', 'Future Rack', 'Notes', 'DATA 1', 'iDRAC IP'],
+  ['web-01', 'SN1', 'R1', 'keep-1', 'gi1/0/1', '10.0.0.1'],
+  ['web-02', 'SN2', 'R2', 'keep-2', 'gi1/0/2', '10.0.0.2'],
+];
+
+/** What a move remembers once RAW_FT was matched as suggested. */
+export const RAW_FT_SAVED: FtMatches = {
+  columns: {
+    hostname: { header: 'Hostname', target: 'asset_name' },
+    's/n': { header: 'S/N', target: 'serial_number' },
+    'future rack': { header: 'Future Rack', target: 'destination_rack' },
+    notes: { header: 'Notes', target: null },
+    'data 1': { header: 'DATA 1', target: null, stripped: true },
+    'idrac ip': { header: 'iDRAC IP', target: null, stripped: true },
+  },
+  last_targets: ['serial_number', 'asset_name', 'destination_rack'],
+  sheet: 'Sheet1', header_row: 2, saved_at: '2026-12-01T15:00:00Z',
+};
+
+/** A file in our own template. */
+export const ourFile = (name = 'assets.xlsx') => sheetFile([['Serial Number', 'Asset Name'], ['SN1', 'web-01']], name);
+
+/** A promise to settle later. */
+export function later<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((ok, no) => { resolve = ok; reject = no; });
+  return { promise, resolve, reject };
 }
 
 /** The rows of a file's one sheet. */

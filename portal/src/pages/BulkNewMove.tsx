@@ -21,6 +21,7 @@ import DiscardDialog from '../components/moveSetup/DiscardDialog';
 import MoveStep from '../components/moveSetup/MoveStep';
 import ReviewStep from '../components/moveSetup/ReviewStep';
 import TrucksStep from '../components/moveSetup/TrucksStep';
+import { useAssetsFile } from '../components/moveSetup/useAssetsFile';
 import {
   deleteMoveSetup, listClients, listContainerTypes, listInitiativeStatuses,
   listInitiativeSubTypes, listInitiativeTypes, listPartners, listShippingTypes, listSites,
@@ -62,6 +63,7 @@ function MoveSetupWizard() {
   const [form, setForm] = useState<InitiativeFormState>(
     () => ({ ...formFromInitiative(null), initiative_type: 'move' }));
   const [assetJob, setAssetJob] = useState<ImportJobOut | null>(null);
+  const assetsFile = useAssetsFile(draft, setDraft, step === 1);
   const [crates, setCrates] = useState<CratesValue | null>(null);
   const [trucks, setTrucks] = useState<TrucksValue | null>(null);
   const [lookups, setLookups] = useState<MoveSetupLookups>(EMPTY_LOOKUPS);
@@ -141,7 +143,10 @@ function MoveSetupWizard() {
     const saved = await patchMoveSetup(draft.id, { skip: [section] });
     setDraft(saved);
     setSkipped((prev) => new Set(prev).add(section));
-    if (section === 'assets') setAssetJob(null);
+    if (section === 'assets') {
+      setAssetJob(null);
+      assetsFile.drop();
+    }
     next();
   };
 
@@ -156,7 +161,7 @@ function MoveSetupWizard() {
                     onDraft={setDraft} onNext={next} />
         )}
         {step === 1 && draft && (
-          <AssetsStep draft={draft} job={assetJob}
+          <AssetsStep draft={draft} job={assetJob} assetsFile={assetsFile}
                       clientName={lookups.clients.find(
                         (c) => c.id === draft.payload?.move?.client_id)?.name ?? null} setJob={setAssetJob}
                       onBack={back} onSkip={skip('assets')} onNext={next} />

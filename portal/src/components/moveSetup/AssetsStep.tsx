@@ -1,13 +1,16 @@
-/** Step 2 — the From-To file. Upload runs the same background check the
- *  move import page runs (no move yet); the review matches that page —
- *  counts, per-row list, Fix make/model — and Check again re-checks the
- *  whole file. Rows that still need review are not imported. */
+/** Step 2 — the From-To file. It is read and matched in the browser, as on
+ *  the move import page, and only the cleaned copy is uploaded: the match
+ *  card takes this step's whole place while it is open. Upload runs the same
+ *  background check that page runs (no move yet); the review matches that
+ *  page — counts, per-row list, Fix make/model — and Check again re-checks
+ *  the whole file. Rows that still need review are not imported.
+ *  The file and its matches are the page's (useAssetsFile). */
 import { useEffect, useRef, useState } from 'react';
 
 import { useAuth } from '../../auth/AuthContext';
 import {
   ApiError, getMoveSetupCheck, putMoveSetupChoices, recheckMoveSetupAssets,
-  uploadMoveSetupAssets, type ClientChoice, type ImportJobOut, type MoveSetupDraft,
+  type ClientChoice, type ImportJobOut, type MoveSetupDraft,
 } from '../../lib/api';
 import {
   CHOICES_HINT, checkClientId, choiceMap, choicesKey, conflictSerials, countDetails,
@@ -15,10 +18,14 @@ import {
 } from '../../lib/moveAssetImport';
 import { moveSetupError } from '../../lib/moveSetup';
 import WizardFooter from '../common/WizardFooter';
+import FtFileNotes from '../imports/FtFileNotes';
+import FtMatchCard from '../imports/FtMatchCard';
+import FtMatchLines from '../imports/FtMatchLines';
 import ImportProgress from '../imports/ImportProgress';
 import ImportReport, { type FixTarget } from '../imports/ImportReport';
 import ImportUploadFields, { ImportTemplateLinks } from '../imports/ImportUploadFields';
 import FixMakeModelDialog from '../initiatives/FixMakeModelDialog';
+import type { useAssetsFile } from './useAssetsFile';
 import { useSkip } from './useSkip';
 
 const POLL_MS = 1500;
@@ -29,23 +36,25 @@ interface Props {
   clientName?: string | null;
   job: ImportJobOut | null;
   setJob: (job: ImportJobOut | null) => void;
+  assetsFile: ReturnType<typeof useAssetsFile>;
   onBack: () => void;
   onSkip: () => Promise<void>;
   onNext: () => void;
 }
 
-export default function AssetsStep({ draft, clientName, job, setJob, onBack, onSkip, onNext }: Props) {
+export default function AssetsStep({
+  draft, clientName, job, setJob, assetsFile, onBack, onSkip, onNext,
+}: Props) {
   const { can } = useAuth();
-  const [file, setFile] = useState<File | null>(null);
-  const [mode, setMode] = useState('fuzzy');
-  const [generateSerials, setGenerateSerials] = useState(true);
+  const { convert, setup } = assetsFile;
+  const [matching, setMatching] = useState(false);            // the match card is open
   const [replacing, setReplacing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [fixedTexts, setFixedTexts] = useState<Set<string>>(new Set());
   const [fixTarget, setFixTarget] = useState<FixTarget | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
   const { skipping, skip } = useSkip(onSkip, setError);
+  const locked = busy || skipping;
   useEffect(() => { setFixedTexts(new Set()); }, [job?.id]);
 
   // Continue/Skip per serial that belongs to another client. Saved to the
@@ -87,14 +96,17 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
     return () => { stopped = true; clearTimeout(timer); };
   }, [active, draft.id, setJob]);
 
-  const run = async (fn: () => Promise<ImportJobOut>) => {
+  /** Start a check and show it. `fn` gives null when there is nothing to check. */
+  const run = async (fn: () => Promise<ImportJobOut> | null, onStarted?: () => void) => {
     setBusy(true);
     setError('');
     try {
-      setJob(await fn());
+      const next = await fn();
+      if (!next) return;
+      setJob(next);
       setReplacing(false);
-      setFile(null);
-      if (inputRef.current) inputRef.current.value = '';
+      setMatching(false);
+      onStarted?.();
     } catch (err) {
       setError(moveSetupError(err));
     } finally {
@@ -102,8 +114,18 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
     }
   };
 
+  const checkFile = () => void run(assetsFile.send, assetsFile.onSent);
+  const openMatch = () => {
+    setError('');
+    setMatching(true);
+  };
+
   const showUpload = !active && (job === null || replacing || job.status !== 'completed');
   const checked = job?.status === 'completed' && !!job.results && !replacing;
+  // a different file is asked for: the one that was checked stays with its Review
+  const isEmpty = replacing && assetsFile.isCheckedHere;
+  const needsMatch = !isEmpty && convert.needsMatch;
+  const canGoOn = !isEmpty && convert.sheet !== null && (needsMatch || convert.matched > 0);
   const counts = checked ? countDetails(job.results!.details) : null;
   // the check ran against the move's client of the time; if the draft's
   // client has changed since, its flags (and Continue's target) are wrong
@@ -127,21 +149,27 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
     if (!flagged.every((x) => next[x])) return;
     const payload = Object.fromEntries(flagged.map((x) => [x, next[x]]));
     setError('');
+    const sentFor = job?.id;
     try {
-      const sentFor = job?.id;
       const updated = await putMoveSetupChoices(draft.id, payload);
       if (jobIdRef.current !== sentFor) return;
       // saved = what the server stored, not what was sent
       setSaved(choicesKey(choiceMap(updated?.options?.client_choices)));
       if (updated?.id === sentFor) setJob(updated);
     } catch (err) {
-      setError(moveSetupError(err));
+      if (jobIdRef.current === sentFor) setError(moveSetupError(err));
     }
   };
 
   return (
     <>
-      {showUpload && (
+      {matching && (
+        <FtMatchCard convert={convert} template={setup.template} busy={busy} error={error}
+                     submitLabel={busy ? 'Uploading…' : 'Check file'}
+                     onBack={() => { setMatching(false); setError(''); }} onSubmit={checkFile} />
+      )}
+
+      {showUpload && !matching && (
         <section className="init-panel imp-card">
           <div className="imp-card-head">
             <p className="eyebrow-sm">Upload</p>
@@ -153,15 +181,20 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
               {jobFailure(job.error, 'validate', 'Something went wrong. Upload the file again.')}
             </div>
           )}
-          <ImportUploadFields file={file} onFile={setFile} mode={mode} onMode={setMode}
-                              generateSerials={generateSerials}
-                              onGenerateSerials={setGenerateSerials}
-                              busy={busy} inputRef={inputRef} />
+          <ImportUploadFields file={isEmpty ? null : convert.file} onFile={assetsFile.onFile}
+                              mode={assetsFile.mode} onMode={assetsFile.setMode}
+                              generateSerials={assetsFile.generateSerials}
+                              onGenerateSerials={assetsFile.setGenerateSerials}
+                              busy={locked} dropDisabled={!setup.ready || convert.busy}
+                              inputRef={convert.inputRef}
+                              fileNote={(
+                                <FtFileNotes convert={convert} setup={setup} lines={isEmpty ? null : assetsFile.lines}
+                                             disabled={locked} onChange={openMatch} canTryAgain />
+                              )} />
           <div className="imp-card-foot">
-            <button className="btn-solid" type="button" disabled={busy || !file}
-                    onClick={() => file && void run(() => uploadMoveSetupAssets(
-                      draft.id, file, { makeModelMode: mode, generateSerials }))}>
-              {busy ? 'Uploading…' : 'Check file'}
+            <button className="btn-solid" type="button" disabled={locked || !canGoOn}
+                    onClick={needsMatch ? openMatch : checkFile}>
+              {busy ? 'Uploading…' : needsMatch ? 'Match columns' : 'Check file'}
             </button>
             {replacing && (
               <button className="mini-btn" type="button" disabled={busy}
@@ -180,7 +213,7 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
         </section>
       )}
 
-      {checked && counts && job && (
+      {checked && counts && job && !matching && (
         <section className="init-panel imp-card">
           <div className="imp-card-head">
             <p className="eyebrow-sm">Review · {job.filename}</p>
@@ -188,6 +221,11 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
               Upload a different file
             </button>
           </div>
+          {assetsFile.checkedLines && (
+            <FtMatchLines {...assetsFile.checkedLines} disabled={locked}
+                          onChange={assetsFile.isCheckedHere
+                            ? () => { assetsFile.restoreOptions(); openMatch(); } : undefined} />
+          )}
           <h2 className="imp-report-headline">
             {importable > 0
               ? `${importable} rows will be imported when the move is created`
@@ -214,13 +252,15 @@ export default function AssetsStep({ draft, clientName, job, setJob, onBack, onS
         </section>
       )}
 
-      <WizardFooter onBack={onBack} onSkip={skip} onNext={onNext}
-                    nextDisabled={!checked || stale || !choicesSaved}
-                    busy={busy || skipping} error={error}
-                    note={job === null || replacing
-                      ? 'Upload a From-To file, or skip this step.'
-                      : stale ? IMPORT_ERRORS.check_stale_client
-                        : checked && !choicesSaved ? CHOICES_HINT : undefined} />
+      {!matching && (
+        <WizardFooter onBack={onBack} onSkip={skip} onNext={onNext}
+                      nextDisabled={!checked || stale || !choicesSaved}
+                      busy={locked} error={error}
+                      note={job === null || replacing
+                        ? 'Upload a From-To file, or skip this step.'
+                        : stale ? IMPORT_ERRORS.check_stale_client
+                          : checked && !choicesSaved ? CHOICES_HINT : undefined} />
+      )}
 
       {fixTarget && (
         <FixMakeModelDialog text={fixTarget.text} make={fixTarget.make} model={fixTarget.model}
