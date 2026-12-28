@@ -150,12 +150,15 @@ function freeName(name: string, taken: Set<string>): string {
   return free;
 }
 
-/** Text that labels a column and is never a value in one, as our own headers are. */
-const STRONG_LABELS = ['hostname', 'host name', 'server name', 'device name', 'switch name', 'name', 'serial',
-  'serial no', 's n', 'sn', 'service tag', 'make', 'manufacturer', 'model', 'ru'];
+/** Labels that name one asset. One of them is enough to tell a header row by. */
+const IDENTITY_LABELS = ['hostname', 'host name', 'server name', 'device name', 'switch name', 'asset name',
+  'serial number', 'serial no', 's n', 'sn', 'service tag'];
+
+/** Other labels that are never a value in a column, as our own headers are. */
+const STRONG_LABELS = ['name', 'make', 'manufacturer', 'model'];
 
 /** Labels that can be values too: a type of Host, a form factor of Rack. */
-const WEAK_LABELS = ['host', 'rack', 'server', 'switch', 'device', 'port', 'address'];
+const WEAK_LABELS = ['host', 'rack', 'ru', 'serial', 'server', 'switch', 'device', 'port', 'address'];
 
 interface TableBody {
   rows: string[][];
@@ -166,37 +169,49 @@ interface TableBody {
 
 /** The rows of the table under a header: up to the header of a second table on
  *  the sheet, or the group titles over it, whose values would land under the
- *  wrong columns. The same header repeated counts as a blank row. */
+ *  wrong columns. The same header repeated counts as a blank row, and so do its
+ *  group titles right above it. */
 function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTemplateColumn[]): TableBody {
   const ours = template.filter((t) => !isCableHeader(t.header)).flatMap((t) => [t.header, ...t.aliases]);
-  const strong = new Set([...STRONG_LABELS, ...ours.map(normalize)]);
+  const strong = new Set([...IDENTITY_LABELS, ...STRONG_LABELS, ...ours.map(normalize)]);
   const labels = new Set([...strong, ...WEAK_LABELS]);
-  const isLabel = (text: string) => labels.has(normalize(text));
   const hasAddressBelow = (r: number, c: number) => {
     let next = r + 1;
     while (next < rows.length && isPlaceholder(rows[next][c] ?? '')) next++;
     return hasIp(rows[next]?.[c] ?? '');
   };
   const isHeader = (row: string[], r: number) => {
-    if (row.some((v) => strong.has(normalize(v)))
-      && row.filter((v) => isLabel(v) || sensitiveKind(v)).length >= 2) return true;
-    // a name such as IDRAC IP with an address below it is enough by itself
-    if (row.some((v, c) => sensitiveKind(v) === 'ip' && isBareSensitiveLabel(v) && hasAddressBelow(r, c))) return true;
+    const names = row.map(normalize);
+    if (names.some((n) => IDENTITY_LABELS.includes(n))) return true;
+    const isLabel = (_: string, c: number) => labels.has(names[c]);
+    if (names.some((n) => strong.has(n)) && row.filter((v, c) => isLabel(v, c) || headingKind(v)).length >= 2) return true;
+    const isTitle = (v: string, c: number) => isLabel(v, c) || isBareTitle(v);
+    // a row of values has some other text in it
+    if (row.every((v, c) => v === '' || isTitle(v, c))) return true;
+    // an IP name with an address below it: Host IP beside a label, IDRAC IP by itself
+    const labelled = row.some(isLabel);
+    if (row.some((v, c) => headingKind(v) === 'ip' && (labelled || isBareTitle(v)) && hasAddressBelow(r, c))) return true;
     // what can be a value too labels a column only where a table can start
-    return (isBlankRow(rows[r - 1]) || isGroupRow(rows[r - 1]))
-      && row.filter((v) => isLabel(v) || isBareSensitiveLabel(v)).length >= 2;
+    return (isBlankRow(rows[r - 1]) || isGroupRow(rows[r - 1])) && row.filter(isTitle).length >= 2;
   };
 
-  const header = (rows[headerIndex] ?? []).map((v) => v.toLowerCase());
+  const header = rows[headerIndex] ?? [];
+  const titles = rows[headerIndex - 1];
+  const repeats = (row: string[], other: string[]) =>
+    row.every((v, c) => v === '' || v.toLowerCase() === (other[c] ?? '').toLowerCase());
+  const isHeaderAgain = (row: string[] = []) => row.filter((v) => v !== '').length >= 2 && repeats(row, header);
+  const isTitlesAgain = (row: string[], r: number) => titles !== undefined
+    && repeats(row, titles) && repeats(titles, row) && isHeaderAgain(rows[r + 1]);
+
   const body: string[][] = [];
   let repeatsHeader = false;
   for (let r = headerIndex + 1; r < rows.length; r++) {
     const row = rows[r];
-    if (row.filter((v) => v !== '').length < 2) body.push(row);
-    else if (row.every((v, c) => v === '' || v.toLowerCase() === header[c])) {
+    if (isHeaderAgain(row) || isTitlesAgain(row, r)) {
       repeatsHeader = true;
       body.push([]);
-    } else if (isHeader(row, r)) {
+    } else if (row.filter((v) => v !== '').length < 2) body.push(row);
+    else if (isHeader(row, r)) {
       const titled = body.length > 0 && isGroupRow(rows[r - 1]);
       if (titled) body.pop();
       return { rows: body, secondTableRow: titled ? r : r + 1, repeatsHeader };
@@ -207,8 +222,16 @@ function tableBody(rows: string[][], headerIndex: number, template: MoveAssetTem
 
 const isBlankRow = (row: string[]) => row.every((v) => v === '');
 
+/** The kind of column a heading names. Text with an address in it is a value: IP 10.1.2.3. */
+function headingKind(text: string): ReturnType<typeof sensitiveKind> {
+  const kind = sensitiveKind(text);
+  return kind === 'ip' && hasIp(text) ? null : kind;
+}
+
+const isBareTitle = (text: string) => headingKind(text) !== null && isBareSensitiveLabel(text);
+
 /** A row of nothing but group titles: DATA over some columns, MGMT over others. */
-const isGroupRow = (row: string[]) => !isBlankRow(row) && row.every((v) => v === '' || isBareSensitiveLabel(v));
+const isGroupRow = (row: string[]) => !isBlankRow(row) && row.every((v) => v === '' || isBareTitle(v));
 
 /** The columns that a sensitive title reaches, in the header row or a group row
  *  above it: all that its merged cell covers, or, typed over the first of its

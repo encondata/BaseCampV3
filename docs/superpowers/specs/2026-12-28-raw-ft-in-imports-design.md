@@ -189,15 +189,19 @@ Anything else is a raw F-T and goes through the match step.
 first: nothing from its header row on is read, and the row's number is kept so the
 page can say so. A row with at least two filled cells is a header row when it has
 one of these:
-- a label that is never a value (`Hostname`, `S/N`, `Model`, our own headers), and
-  another label or a DATA, MGMT or IP name;
-- right below a blank row or a row of DATA, MGMT or IP titles, two cells that are
-  each a label or such a title. Here labels that can be values too count as well
-  (`Host`, `Rack`, `Server`, `Switch`, `Device`, `Port`, `Address`);
-- a cell that says only IP (`IDRAC IP`, `OOB IP`), with an address below it.
+- a label that names an asset (`Hostname`, `Asset Name`, `S/N`, `Service Tag`);
+- another label that is never a value (`Name`, `Make`, `Model`, our other headers),
+  and one more label or a DATA, MGMT or IP name;
+- nothing but labels and DATA, MGMT or IP titles. Labels that can be values too
+  count here (`Host`, `Rack`, `RU`, `Serial`, `Server`, `Switch`, `Device`, `Port`,
+  `Address`);
+- two such cells, right below a blank row or a row of DATA, MGMT or IP titles;
+- an IP name with an address below it, when it says only IP (`IDRAC IP`) or a label
+  is in the row too (`Host`, `Host IP`). Text that has an address in it is a value.
 
 A row of DATA, MGMT or IP titles right above the header row goes with the second
-table. The table's own header repeated is read as a blank row.
+table. The table's own header repeated is read as a blank row, and so is the row of
+titles above it when that is repeated with it.
 A file with either is a raw F-T, even in our template.
 
 ### 4. The cleaned file

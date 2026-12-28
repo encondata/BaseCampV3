@@ -458,8 +458,11 @@ describe('readyForImport', () => {
     expect(ready(rows)).toBeNull();
   });
   it('is not ready with a second table, or its header repeated, further down', () => {
-    expect(ready([...OURS, ['', '', '', ''], ['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']])).toBeNull();
-    expect(ready([...OURS, ['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']])).toBeNull();
+    for (const name of ['IDRAC IP', 'Host IP', 'Server IP', 'New IP', 'VM IP']) {
+      const second = [['Host', name, '', ''], ['web-01', '10.0.0.1', '', '']];
+      expect(ready([...OURS, ['', '', '', ''], ...second])).toBeNull();
+      expect(ready([...OURS, ...second])).toBeNull();
+    }
     expect(ready([...OURS, OURS[0], ['SN2', 'web-02', '', '']])).toBeNull();
   });
   it('is not ready with a second sheet of data', () => {
@@ -792,6 +795,9 @@ describe('a second table below the first', () => {
     ['Hostname, Address', [['Hostname', 'Address', '', ''], ['web-01', '10.0.0.1', '', '']]],
     ['Host, S/N, DATA 1', [['Host', 'S/N', 'DATA 1', ''], ['web-01', 'SN1', 'sw1:1', '']]],
     ['Host, IDRAC IP', [['Host', 'IDRAC IP', '', ''], ['web-01', '10.0.0.1', '', '']]],
+    ['Host, DATA 1', [['Host', 'DATA 1', '', ''], ['web-01', 'sw1:1', '', '']]],
+    ['Name, Zone, DATA 1', [['Name', 'Zone', 'DATA 1', ''], ['web-01', 'z', 'sw1:1', '']]],
+    ['Host, Switch, Port', [['Host', 'Switch', 'Port', ''], ['web-01', 'sw1', 'gi0/3', '']]],
   ])('knows one with no blank row above it: %s', (_, second) => {
     expect(convert([...FIRST.slice(0, 2), ...second]).secondTableRow).toBe(3);
   });
@@ -801,8 +807,18 @@ describe('a second table below the first', () => {
       ['Hostname', 'Switch', 'Port', 'Switch', 'Port'], ['web-01', 'sw1', 'gi0/3', 'sw2', 'gi0/4']]],
     ['DATA over labels that can be values', FIRST, [['', '', 'DATA', ''],
       ['Host', 'Rack', 'Switch', 'Port'], ['web-01', 'R1', 'sw1', 'gi0/3']]],
+    ['DATA over labels and another column', FIRST, [['', '', 'DATA', ''],
+      ['Host', 'Zone', 'Switch', 'Port'], ['web-01', 'z', 'sw1', 'gi0/3']]],
     ['ports under a column of addresses', [['S/N', 'OOB'], ['SN1', '10.0.0.1'], ['', '']],
       [['Hostname', 'DATA 1'], ['web-01', 'sw1'], ['web-02', 'sw2']]],
+    ['a host and its IP', FIRST, [['Host', 'Host IP'], ['web-01', '10.0.0.1']]],
+    ['a server and its IP', FIRST, [['Host', 'Server IP'], ['web-01', '10.0.0.1']]],
+    ['an old and a new IP', FIRST, [['Server', 'Old IP', 'New IP'], ['web-01', '10.0.0.1', '10.0.0.2']]],
+    ['an IP and its gateway', FIRST, [['Host', 'Primary IP', 'Gateway'], ['web-01', '10.0.0.1', '10.0.0.254']]],
+    ['an IP with a note in its name', FIRST, [['Host', 'Mgmt IP (new)'], ['web-01', '10.0.0.1']]],
+    ['numbered switches and ports', FIRST, [['Hostname', 'Switch 1', 'Port 1', 'Switch 2'], ['web-01', 'sw1', 'gi0/3', 'sw2']]],
+    ['a hostname and a switch port', FIRST, [['Hostname', 'Switch Port'], ['web-01', 'sw1:1']]],
+    ['a host name over addresses', FIRST, [['Host Name', 'OOB'], ['web-01', '10.0.0.1']]],
     ['addresses under racks that look like them', [['S/N', 'Zone', 'Future Rack'], ['SN1', 'z', '14.2.3.10'], ['', '', '']],
       [['Hostname', 'Zone', 'iDRAC'], ['web-01', 'z', '10.0.0.1']]],
   ])('leaves out one with %s, its group titles too', (_, first, second) => {
@@ -851,6 +867,12 @@ describe('a second table below the first', () => {
     ['Host beside Management', [['Name', 'Type', 'Role'], ['esx-01', 'Host', 'Management']]],
     ['a note about an IP over an address', [['Name', 'S/N', 'Notes'],
       ['web-01', 'SN1', 'Change IP after move'], ['web-02', 'SN2', 'was 10.1.2.3']]],
+    ['a serial console', [['Hostname', 'S/N', 'Console', 'MGMT'], ['web-01', 'SN1', 'Serial', 'mgmt-sw1:2']]],
+    ['RU as a country', [['Name', 'S/N', 'Country', 'Form Factor'], ['web-01', 'SN1', 'RU', 'Rack']]],
+    ['iLO links with the address in them', [['Hostname', 'S/N', 'Type', 'iLO'],
+      ['web-01', 'SN1', 'Server', 'http://10.0.0.1/ilo'], ['web-02', 'SN2', 'Server', 'http://10.0.0.2/ilo']]],
+    ['addresses with the word IP', [['Hostname', 'Type', 'iLO'],
+      ['', 'Server', 'IP 10.0.0.1'], ['web-02', 'Server', 'IP 10.0.0.2'], ['Name', '', 'IP 10.0.0.3']]],
     ['switches in a headerless column beside DATA', [['Hostname', 'Type', 'DATA 1', ''], ['web-01', 'Rack', 'eth1', 'data-sw1']]],
   ])('does not take a row of values for one: %s', (_, rows) => {
     const conv = convert(rows);
@@ -885,6 +907,44 @@ describe('a second table below the first', () => {
     const conv = convert([header, ['esx-01', 'SN1', 'Host', 'Rack'], header, ['esx-02', 'SN2', 'Host', 'Rack']]);
     expect(conv.secondTableRow).toBeNull();
     expect(conv.rows).toHaveLength(3);
+  });
+
+  it('ends at the second line of a header whose first line was taken for all of it', () => {
+    const { conv } = fromFile([
+      ['Hostname', 'S/N', 'Current', '', 'Future', ''], ['', '', 'Rack', 'RU', 'Rack', 'RU'],
+      ['web-01', 'SN1', 'R1', '4', 'R2', '8'],
+    ], ['A1:A2', 'B1:B2', 'C1:D1', 'E1:F1'], 'xlsx');
+    expect(conv.secondTableRow).toBe(2);
+    expect(conv.rows).toEqual([]);
+  });
+
+  const TITLES: [string, string[], string[], string[]][] = [
+    ['DATA and MGMT', ['', '', 'DATA', '', 'MGMT', ''], ['S/N', 'Host', 'Switch', 'Port', 'Switch', 'Port'],
+      ['web', 'sw1', 'gi0/3', 'sw2', 'gi0/4']],
+    ['one DATA', ['', '', 'DATA', ''], ['S/N', 'Host', 'Switch', 'Port'], ['web', 'sw1', 'gi0/3']],
+    ['Current, Future, DATA and MGMT', ['', 'Current', '', 'Future', '', 'DATA', '', 'MGMT', ''],
+      ['S/N', 'Rack', 'RU', 'Rack', 'RU', 'Switch', 'Port', 'Switch', 'Port'],
+      ['R1', '4', 'R2', '8', 'sw1', 'gi0/3', 'sw2', 'gi0/4']],
+  ];
+
+  it.each(TITLES)('reads on past its titles repeated with the header: %s', (_, titles, header, values) => {
+    for (const gap of [[], [header.map(() => '')]]) {
+      const again = [titles.map((v) => v.toLowerCase()), header];
+      const { conv } = fromFile([titles, header, ['SN1', ...values], ['SN2', ...values],
+        ...gap, ...again, ['SN3', ...values], ['SN4', ...values]], [], 'xlsx');
+      expect(conv.secondTableRow).toBeNull();
+      expect(conv.rows.map((r) => r[0])).toEqual(['SN1', 'SN2', ...gap.map(() => undefined), undefined, undefined, 'SN3', 'SN4']);
+      expect(conv.blankRows).toBe(2 + gap.length);
+      expect(JSON.stringify(written(conv))).not.toMatch(/sw\d|gi0|DATA|MGMT/i);
+    }
+  });
+
+  it('ends at the same titles over another header', () => {
+    const [, titles, header, values] = TITLES[0];
+    const { conv } = fromFile([titles, header, ['SN1', ...values], titles,
+      ['Host', 'Zone', 'Switch', 'Port', 'Switch', 'Port'], ['web-02', ...values]], [], 'xlsx');
+    expect(conv.secondTableRow).toBe(4);
+    expect(conv.rows).toHaveLength(1);
   });
 
   it('reads on past the same header repeated, with every row at its own number', () => {
