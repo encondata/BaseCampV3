@@ -2,7 +2,7 @@
  *  instead of the real person, and that inbox's address. The switch saves at
  *  once; the status line reads only what is saved. */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import { ApiError, getEmailConfig, putEmailConfig, type EmailConfig } from '../../lib/api';
 import { serverFieldErrors } from '../../lib/systemConfig';
@@ -14,7 +14,8 @@ const SWITCH_LABEL = 'Send all email to a test inbox';
 export default function EmailTab() {
   const [saved, setSaved] = useState<EmailConfig | null>(null);
   const [address, setAddress] = useState('');
-  const [error, setError] = useState('');
+  // aboutAddress: the box is at fault, not the save itself.
+  const [error, setError] = useState<{ text: string; aboutAddress: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
 
@@ -36,15 +37,17 @@ export default function EmailTab() {
   /** Saves and answers the stored values, or null after showing why not. */
   const save = async (cfg: EmailConfig): Promise<EmailConfig | null> => {
     setBusy(true);
-    setError('');
+    setError(null);
     try {
       const updated = await putEmailConfig(cfg);
       setSaved(updated);
       return updated;
     } catch (e) {
+      const field = serverFieldErrors(e).test_inbox_address;
       const readOnly = e instanceof ApiError && e.code === 'read_only_mode';
-      setError(serverFieldErrors(e).test_inbox_address
-        ?? (readOnly ? e.message : 'Could not save the email settings.'));
+      setError(field
+        ? { text: field, aboutAddress: true }
+        : { text: readOnly ? e.message : 'Could not save the email settings.', aboutAddress: false });
       return null;
     } finally {
       setBusy(false);
@@ -64,12 +67,20 @@ export default function EmailTab() {
     if (updated) setAddress(updated.test_inbox_address);
   };
 
+  const unchanged = address === saved.test_inbox_address;
+
+  // Save address, by its button or by Enter in the box.
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!busy && !unchanged) void saveAddress(saved.test_inbox_enabled);
+  };
+
   const toggle = (on: boolean) => {
     if (!on) {
       // The saved address, so a bad typed one never blocks turning it off.
       void save({ test_inbox_enabled: false, test_inbox_address: saved.test_inbox_address });
     } else if (!address.trim()) {
-      setError('Enter an address first.');
+      setError({ text: 'Enter an address first.', aboutAddress: true });
     } else {
       void saveAddress(true);
     }
@@ -91,16 +102,16 @@ export default function EmailTab() {
         </div>
         <div className="sysconf-field">
           <label className="sysconf-label" htmlFor="sc-test-inbox">Test inbox address</label>
-          <div className="sysconf-inline">
+          <form className="sysconf-inline" noValidate onSubmit={submit}>
             <input id="sc-test-inbox" type="email" maxLength={254} value={address} disabled={busy}
-                   onChange={(e) => { setAddress(e.target.value); setError(''); }} />
-            <button type="button" className="mini-btn"
-                    disabled={busy || address === saved.test_inbox_address}
-                    onClick={() => void saveAddress(saved.test_inbox_enabled)}>
+                   aria-invalid={error?.aboutAddress || undefined}
+                   aria-describedby={error?.aboutAddress ? 'sc-test-inbox-error' : undefined}
+                   onChange={(e) => { setAddress(e.target.value); setError(null); }} />
+            <button type="submit" className="mini-btn" disabled={busy || unchanged}>
               Save address
             </button>
-          </div>
-          {error && <p className="pf-error" role="alert">{error}</p>}
+          </form>
+          {error && <p id="sc-test-inbox-error" className="pf-error" role="alert">{error.text}</p>}
         </div>
         <p className="sysconf-hint" role="status">
           {saved.test_inbox_enabled

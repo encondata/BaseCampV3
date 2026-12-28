@@ -83,8 +83,10 @@ it('turning on with a blank box asks for an address and saves nothing', async ()
   expect(api.putEmailConfig).not.toHaveBeenCalled();
   expect(screen.getByText('Enter an address first.')).toBeTruthy();
   expect(toggle().checked).toBe(false);
+  expectTiedToBox('Enter an address first.');
   await user.type(box(), 'a');
   expect(screen.queryByText('Enter an address first.')).toBeNull();
+  expectBoxNotMarked();
 });
 
 it('turning off sends the saved address and keeps what was typed', async () => {
@@ -114,6 +116,49 @@ it('Save address waits for a change and keeps the saved switch value', async () 
   expect(saveButton().disabled).toBe(true);
 });
 
+it('Enter in the box does what Save address does', async () => {
+  const user = await open(ON);
+  await user.clear(box());
+  await user.type(box(), 'other@test.example.com{Enter}');
+  expect(api.putEmailConfig).toHaveBeenCalledTimes(1);
+  expect(api.putEmailConfig).toHaveBeenCalledWith({
+    test_inbox_enabled: true, test_inbox_address: 'other@test.example.com',
+  });
+  await waitFor(() => expect(status()).toBe(onLine('other@test.example.com')));
+});
+
+it('Enter does nothing when the address is unchanged', async () => {
+  const user = await open(ON);
+  await user.type(box(), '{Enter}');
+  expect(api.putEmailConfig).not.toHaveBeenCalled();
+});
+
+it('Enter does nothing while a save is running', async () => {
+  const user = await open(ON);
+  api.putEmailConfig.mockReturnValue(new Promise(() => {}));
+  await user.clear(box());
+  await user.type(box(), 'other@test.example.com{Enter}{Enter}');
+  expect(api.putEmailConfig).toHaveBeenCalledTimes(1);
+});
+
+it('leaves the switch out of the address form', async () => {
+  await open();
+  expect(box().form).not.toBeNull();
+  expect(toggle().form).toBeNull();
+});
+
+/** The input is marked invalid and described by the element showing `message`. */
+function expectTiedToBox(message: string) {
+  expect(box().getAttribute('aria-invalid')).toBe('true');
+  const id = box().getAttribute('aria-describedby');
+  expect(id).toBeTruthy();
+  expect(document.getElementById(id!)?.textContent).toBe(message);
+}
+function expectBoxNotMarked() {
+  expect(box().hasAttribute('aria-invalid')).toBe(false);
+  expect(box().hasAttribute('aria-describedby')).toBe(false);
+}
+
 it('disables the controls while saving', async () => {
   const user = await open(ON);
   api.putEmailConfig.mockReturnValue(new Promise(() => {}));
@@ -134,6 +179,7 @@ it('shows the server field error under the input and keeps the saved switch valu
   expect(toggle().checked).toBe(false);
   expect(status()).toBe(OFF_LINE);
   expect(box().value).toBe('nonsense');
+  expectTiedToBox('Enter a valid email address.');
   await user.type(box(), 'x');
   expect(screen.queryByText('Enter a valid email address.')).toBeNull();
 });
@@ -144,6 +190,7 @@ it('shows a plain failure in words', async () => {
   await user.click(toggle());
   expect(await screen.findByText('Could not save the email settings.')).toBeTruthy();
   expect(screen.queryByText('unknown_error')).toBeNull();
+  expectBoxNotMarked();
   expect(toggle().checked).toBe(true);
   expect(toggle().disabled).toBe(false);
 });
@@ -154,6 +201,7 @@ it('shows the read-only mode message when that refuses a save', async () => {
     new ApiError(423, 'read_only_mode', undefined, 'The system is in read-only mode.'));
   await user.click(toggle());
   expect(await screen.findByText('The system is in read-only mode.')).toBeTruthy();
+  expectBoxNotMarked();
   expect(toggle().checked).toBe(true);
 });
 
