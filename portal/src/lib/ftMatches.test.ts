@@ -225,7 +225,49 @@ describe('applyMatches', () => {
     picks['Column B'] = 'Owner';
     const applied = applyMatches(columns, TEMPLATE, saveVersion(null, columns, picks));
     expect(picksOf(columns, applied.mapping)).toEqual(picks);
-    expect(applied).toMatchObject({ remembered: [1], fresh: [], missing: [], complete: false });
+    expect(applied).toMatchObject({ remembered: [1], check: [1], fresh: [], missing: [], complete: false });
+  });
+
+  describe('when a matched column can hold something else now', () => {
+    /** A version whose column B is this one, after one where a person matched it to `target`. */
+    const nextVersion = (header: string, target: string, values: string[], title?: string) => {
+      const picks: Record<string, string> = { Serial: 'Serial Number', ...(target ? { [header]: target } : {}) };
+      const saved = saveVersion(null, columnsOf('Serial', header), picks);
+      const list = [['Serial', header], ...values.map((v, i) => [`SN${i}`, v])];
+      const columns = sourceColumns(sheetOf(title ? [['', title], ...list] : list), title ? 1 : 0, TEMPLATE);
+      const applied = applyMatches(columns, TEMPLATE, saved);
+      expect(picksOf(columns, applied.mapping)).toEqual(picks);           // it always keeps its match
+      expect(applied).toMatchObject({ fresh: [], missing: [] });
+      return { column: columns[1], applied };
+    };
+
+    it('asks about a column that is full of addresses', () => {
+      const { column, applied } = nextVersion('Hostname', 'Asset Name', ['10.1.2.3', '10.1.2.4']);
+      expect(column.ipValues).toBe(true);
+      expect(applied).toMatchObject({ remembered: [0, 1], check: [1], complete: false });
+    });
+
+    it('asks about one spelled like ours too', () => {
+      const { applied } = nextVersion('Owner', 'Owner', ['10.1.2.3', '10.1.2.4']);
+      expect(applied).toMatchObject({ remembered: [0], check: [1], complete: false });
+    });
+
+    it('asks about a column that stands under a MGMT title', () => {
+      const { column, applied } = nextVersion('Console', 'Asset Name', ['web-01', 'web-02'], 'MGMT');
+      expect(column).toMatchObject({ underSensitive: true, ipValues: false });
+      expect(applied).toMatchObject({ remembered: [0, 1], check: [1], complete: false });
+    });
+
+    it.each([
+      ['a rack whose names look like addresses', 'Future Rack', 'Destination Rack'],
+      ['a rack of ours whose names do', 'Source Rack', 'Source Rack'],
+      ['a MGMT column that a person chose to save', 'Mgmt 1', 'Mgmt 1'],
+      ['a skipped column', 'Hostname', ''],
+    ])('passes %s', (_what, header, target) => {
+      const { column, applied } = nextVersion(header, target, ['14.2.3.10', '14.2.3.11']);
+      expect(column.ipValues).toBe(true);
+      expect(applied).toMatchObject({ check: [], complete: true });
+    });
   });
 
   it('keeps Rack and Rack #, and a header used twice, apart', () => {
@@ -257,7 +299,8 @@ describe('applyMatches', () => {
     const picks = { 'Serial Number': 'Serial Number', Port: 'Data 1' };
     const applied = applyMatches(columns, TEMPLATE, saveVersion(saved, columns, picks));
     expect(picksOf(columns, applied.mapping)).toEqual(picks);
-    expect(applied).toMatchObject({ remembered: [1, 2], complete: true });
+    // the title still says it can hold ports, so a match under it asks each time
+    expect(applied).toMatchObject({ remembered: [1, 2], check: [2], fresh: [], complete: false });
   });
 
   describe('of a file in our own template', () => {

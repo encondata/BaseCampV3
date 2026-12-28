@@ -15,11 +15,14 @@ import { sensitiveKind } from './ftSensitive';
 
 export interface AppliedMatches {
   mapping: ColumnMapping;
-  /** The columns a person has to look at: neither remembered nor matched to
+  /** The columns nobody has chosen for yet: neither remembered nor matched to
    *  the column of ours they are spelled like. By `SourceColumn.index`. */
   fresh: number[];
   /** The columns that got their saved match or Skip, by index too. */
   remembered: number[];
+  /** The matched columns that can hold something else than when they were
+   *  matched. They keep their match, but a person has to see it. By index. */
+  check: number[];
   /** What the last raw version filled and this one's known columns don't: our
    *  header, and the client's column that was matched to it. */
   missing: { header: string; target: string }[];
@@ -42,6 +45,14 @@ const isCable = (header: string): boolean => {
   return kind === 'data' || kind === 'mgmt';
 };
 
+/** Whether a column that matched without a question needs one after all: it is
+ *  known only by its position, which can shift, or it may hold what we never
+ *  keep. Racks can be named like addresses, and to save a DATA or MGMT column
+ *  was a choice about exactly that. */
+const needsLook = (col: SourceColumn, field: string): boolean =>
+  col.unnamed || col.underSensitive
+  || (col.ipValues && field !== 'source_rack' && field !== 'destination_rack' && !isCable(col.header));
+
 /** Match a file's columns the way the move's last versions were: the saved
  *  columns first, then those spelled like ours, then suggestions for the rest.
  *  A target goes to the first that claims it. `cablesOnly` is for a file in our
@@ -54,11 +65,13 @@ export function applyMatches(
     .filter(([, c]) => !cablesOnly || isCable(c.header)));
   const mapping: ColumnMapping = {};
   const taken = new Set<string>();
+  const check: number[] = [];
   const match = (col: SourceColumn, field: string): boolean => {
     const target = targetsFor(col, template).find((t) => t.field === field)?.header;
     if (!target || taken.has(target)) return false;
     mapping[col.index] = target;
     taken.add(target);
+    if (needsLook(col, field)) check.push(col.index);
     return true;
   };
 
@@ -93,12 +106,11 @@ export function applyMatches(
     mapping,
     fresh,
     remembered,
+    check,
     missing,
     complete: saved !== null
       && (cablesOnly || saved.last_targets !== null)          // null: the move has had no raw F-T yet
-      && !fresh.length && !missing.length
-      // an unnamed column is known by its position only, which can shift
-      && !columns.some((c) => c.unnamed && mapping[c.index]),
+      && !fresh.length && !check.length && !missing.length,
   };
 }
 
