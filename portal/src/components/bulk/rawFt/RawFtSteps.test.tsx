@@ -58,6 +58,8 @@ const MAIN = [
   ['web-02', 'SN2', 'R2', ''],
 ];
 
+const WITH_PORT = MAIN.map((r, i) => [...r, ['DATA 1', 'sw1:1', '', 'sw1:2'][i]]);
+
 function workbookFile(sheets: Record<string, unknown[][]>, name = 'Acme FT.xlsx'): File {
   const wb = XLSX.utils.book_new();
   for (const [n, aoa] of Object.entries(sheets)) XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), n);
@@ -219,6 +221,24 @@ describe('step 2 · Match', () => {
     expect(screen.getByText(note)).toBeTruthy();
   });
 
+  it('says where a second table starts, and reads on when it is part of the list', async () => {
+    await toMatch(workbookFile({ Sheet1: [...MAIN, ['Device Name', 'Serial', 'Rack'], ['core-01', 'SN3', 'R3']] }));
+    expect(screen.getByText("Row 5 starts another table. Rows from there on aren't included.")).toBeTruthy();
+    click('Next');
+    expect(await screen.findByText(/^2 rows converted/)).toBeTruthy();
+    click('Back');
+    click('Row 5 is part of this list');
+    click('Next');
+    expect(await screen.findByText(/^4 rows converted/)).toBeTruthy();
+  });
+
+  it('has the Sheet and Header row fields too', async () => {
+    await toMatch(workbookFile({ First: [['Alpha', 'Beta'], ['1', '2']], Second: MAIN }));
+    pick(screen.getByLabelText('Sheet'), 'Second');
+    expect(within(matches()).getByText('Hostname')).toBeTruthy();
+    expect(screen.getByLabelText('Header row')).toBeTruthy();
+  });
+
   it('disables Next after Clear all, and enables it again with Use suggestions', async () => {
     await toMatch(workbookFile({ Sheet1: MAIN }));
     expect(nextButton().disabled).toBe(false);
@@ -232,10 +252,9 @@ describe('step 2 · Match', () => {
 
 describe('step 3 · Download', () => {
   it('shows the converted counts and preview', async () => {
-    const withPort = MAIN.map((r, i) => [...r, ['DATA 1', 'sw1:1', '', 'sw1:2'][i]]);
-    await toDownload(workbookFile({ Sheet1: withPort }));
+    await toDownload(workbookFile({ Sheet1: WITH_PORT }));
     expect(screen.getByRole('heading', { name: 'Step 3 of 3 · Preview and download' })).toBeTruthy();
-    expect(screen.getByText('2 rows converted · 1 blank rows dropped · 1 of their columns ignored')).toBeTruthy();
+    expect(screen.getByText('2 rows converted · 1 blank rows · 1 columns kept as extra · 1 columns not saved')).toBeTruthy();
     const preview = screen.getByRole('table', { name: 'Converted preview' });
     expect(within(preview).getAllByRole('columnheader').map((h) => h.textContent))
       .toEqual(['Serial Number', 'Asset Name', 'Destination Rack']);
@@ -245,8 +264,8 @@ describe('step 3 · Download', () => {
     expect(screen.getByText("Import it from a move's Import assets page or in Create a move in steps.")).toBeTruthy();
   });
 
-  it('downloads Acme FT-converted.xlsx with one Move Assets sheet', async () => {
-    await toDownload(workbookFile({ Sheet1: MAIN }));
+  it('downloads Acme FT-converted.xlsx with one sheet: the matches and the kept extras, and no stripped column', async () => {
+    await toDownload(workbookFile({ Sheet1: WITH_PORT }));
     click('Download converted file');
     expect(XLSX.writeFile).toHaveBeenCalledTimes(1);
     const [wb, filename, opts] = vi.mocked(XLSX.writeFile).mock.calls[0] as [XLSX.WorkBook, string, XLSX.WritingOptions];

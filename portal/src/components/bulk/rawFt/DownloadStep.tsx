@@ -27,7 +27,7 @@ export default function DownloadStep({ convert, onStartOver }: {
         emptyText="Match at least one column to see the converted rows."
       />
       <p className="set-note">
-        {`${filledRows.length} rows converted · ${conversion.blankRows} blank rows dropped · ${conversion.stripped.length} of their columns ignored`}
+        {`${filledRows.length} rows converted · ${conversion.blankRows} blank rows · ${conversion.kept.length} columns kept as extra · ${conversion.stripped.length} columns not saved`}
       </p>
       <div className="bulk-actions">
         <button type="button" className="mini-btn" onClick={() => { convert.reset(); onStartOver?.(); }}>

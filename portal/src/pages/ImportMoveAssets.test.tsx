@@ -16,7 +16,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 
-import type { ImportJobOut, InitiativeDetail } from '../lib/api';
+import type { FtUpload, ImportJobOut, InitiativeDetail } from '../lib/api';
 import type { ImportReportFile } from '../lib/importReport';
 import { clearHandedOffImportFile, handOffImportFile, peekHandedOffImportFile } from '../lib/importHandoff';
 import { LIST_FIT } from '../lib/listTools';
@@ -313,15 +313,17 @@ it('Generate serial numbers is on by default, with the gnrtd copy, and the check
 
 // ── File handed off from Convert Raw F-T ─────────────────────────────
 
-it('loads a handed-off file, shows the note, clears the handoff, and validates it', async () => {
+const FT: FtUpload = { header_row: 3, names: { 'Asset Name': 'Hostname', 'Serial Number': null }, matches: null };
+
+it('loads a handed-off file, shows the note, clears the handoff, and validates it with its ft', async () => {
   api.getInitiative.mockResolvedValue(INITIATIVE);
   api.createMoveAssetImportJob.mockResolvedValue(commitJob({ phase: 'validate' }));
-  const handed = new File(['a,b'], 'acme-converted.xlsx');
-  handOffImportFile('i1', handed);
+  const handed = new File(['a,b'], 'acme.xlsx');
+  handOffImportFile('i1', handed, FT);
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
 
-  expect(screen.getByText('acme-converted.xlsx')).toBeTruthy();
+  expect(screen.getByText('acme.xlsx')).toBeTruthy();
   const note = screen.getByText('This file came from Convert Raw F-T.');
   // right under the drop zone it describes, above the import options
   expect(note.previousElementSibling?.classList.contains('imp-dropzone')).toBe(true);
@@ -329,7 +331,7 @@ it('loads a handed-off file, shows the note, clears the handoff, and validates i
 
   await userEvent.click(screen.getByRole('button', { name: /Validate file/ }));
   await waitFor(() => expect(api.createMoveAssetImportJob).toHaveBeenCalledWith(
-    'i1', handed, { makeModelMode: 'fuzzy', generateSerials: true }));
+    'i1', handed, { makeModelMode: 'fuzzy', generateSerials: true, ft: FT }));
 });
 
 it('shows no note when nothing was handed off', async () => {
@@ -342,7 +344,7 @@ it('shows no note when nothing was handed off', async () => {
 
 it('ignores a file handed off for a different move', async () => {
   api.getInitiative.mockResolvedValue(INITIATIVE);
-  handOffImportFile('i2', new File(['a,b'], 'other.xlsx'));
+  handOffImportFile('i2', new File(['a,b'], 'other.xlsx'), FT);
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
   expect(screen.queryByText('other.xlsx')).toBeNull();
@@ -350,12 +352,17 @@ it('ignores a file handed off for a different move', async () => {
   expect(peekHandedOffImportFile('i2')).not.toBeNull();
 });
 
-it('drops the note once a different file is picked', async () => {
+it('drops the note and the ft once a different file is picked', async () => {
   api.getInitiative.mockResolvedValue(INITIATIVE);
-  handOffImportFile('i1', new File(['a,b'], 'acme-converted.xlsx'));
+  api.createMoveAssetImportJob.mockResolvedValue(commitJob({ phase: 'validate' }));
+  handOffImportFile('i1', new File(['a,b'], 'acme.xlsx'), FT);
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11 Move');
   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
-  await userEvent.upload(input, new File(['c,d'], 'mine.csv', { type: 'text/csv' }));
+  const mine = new File(['c,d'], 'mine.csv', { type: 'text/csv' });
+  await userEvent.upload(input, mine);
   expect(screen.queryByText('This file came from Convert Raw F-T.')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: /Validate file/ }));
+  await waitFor(() => expect(api.createMoveAssetImportJob).toHaveBeenCalledWith(
+    'i1', mine, { makeModelMode: 'fuzzy', generateSerials: true }));
 });

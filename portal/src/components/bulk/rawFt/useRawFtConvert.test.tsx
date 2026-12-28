@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
 /**
- * useRawFtConvert — state and logic behind Convert Raw F-T: read a customer
- * workbook, suggest and edit the column matches, convert, and download.
+ * useRawFtConvert — the state and logic behind every page that takes a raw
+ * F-T: read the client's workbook, match its columns (the way the move's last
+ * version was, when it remembers any), and build the cleaned file to download,
+ * upload or hand to another page.
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import * as XLSX from 'xlsx';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { MoveAssetTemplateColumn } from '../../../lib/api';
+import type { FtMatches, MoveAssetTemplateColumn } from '../../../lib/api';
 import { readWorkbook } from '../../../lib/ftConvert';
 
 vi.mock('xlsx', async (orig) => ({ ...(await orig<typeof import('xlsx')>()), writeFile: vi.fn() }));
@@ -53,12 +55,34 @@ function workbookFile(sheets: Record<string, unknown[][]>, name = 'Acme FT.xlsx'
   return new File([buf], name);
 }
 
-async function loaded(sheets: Record<string, unknown[][]> = { Sheet1: MAIN }) {
-  const hook = renderHook(() => useRawFtConvert(TEMPLATE));
-  const file = workbookFile(sheets);
-  await act(async () => { await hook.result.current.onFile(file); });
+type Sheets = Record<string, unknown[][]>;
+
+async function loaded(sheets: Sheets = { Sheet1: MAIN }, saved: FtMatches | null = null) {
+  const hook = renderHook(() => useRawFtConvert(TEMPLATE, saved));
+  await act(async () => { await hook.result.current.onFile(workbookFile(sheets)); });
   await waitFor(() => expect(hook.result.current.sheet).not.toBeNull());
   return hook;
+}
+
+type Convert = ReturnType<typeof useRawFtConvert>;
+
+/** What upload() sends, with the rows of its one sheet as the importer reads them. */
+async function uploaded(convert: Convert) {
+  const { file, ft } = convert.upload()!;
+  const read = readWorkbook(await file.arrayBuffer());
+  expect(read).toHaveLength(1);
+  return { file, ft: ft!, rows: read[0].rows };
+}
+
+/** The matches a move remembers after a person made these ones (their header → ours) for a file. */
+async function savedFrom(sheets: Sheets, picks: Record<string, string> = {}): Promise<FtMatches> {
+  const { result, unmount } = await loaded(sheets);
+  for (const [theirs, ours] of Object.entries(picks)) {
+    act(() => result.current.setTarget(result.current.columns.find((c) => c.header === theirs)!.index, ours));
+  }
+  const { matches } = result.current.upload()!.ft!;
+  unmount();
+  return matches!;
 }
 
 describe('useRawFtConvert', () => {
@@ -78,7 +102,7 @@ describe('useRawFtConvert', () => {
     expect(result.current.headerText).toBe('1');
     expect(result.current.columns.map((c) => c.header)).toEqual(['Hostname', 'S/N', 'To Rack', 'Notes']);
     expect(result.current.mapping).toEqual({ 0: 'Asset Name', 1: 'Serial Number', 2: 'Destination Rack' });
-    expect(result.current.suggested).toEqual(result.current.mapping);
+    expect(result.current.applied.mapping).toEqual(result.current.mapping);
     expect(result.current.matched).toBe(3);
     expect(result.current.serialMatched).toBe(true);
     expect(result.current.conversion?.rows.map((r) => r.length)).toEqual([4, 0, 4]);   // a blank row in place
@@ -113,7 +137,7 @@ describe('useRawFtConvert', () => {
     expect(result.current.serialMatched).toBe(false);
     expect(result.current.previewColumns).toEqual([]);
     act(() => result.current.useSuggestions());
-    expect(result.current.mapping).toEqual(result.current.suggested);
+    expect(result.current.mapping).toEqual(result.current.applied.mapping);
     expect(result.current.matched).toBe(3);
   });
 
@@ -126,38 +150,21 @@ describe('useRawFtConvert', () => {
     expect(opts).toEqual({ compression: true });
   });
 
-  it('toFile is null before a file is read', () => {
-    const { result } = renderHook(() => useRawFtConvert(TEMPLATE));
-    expect(result.current.toFile()).toBeNull();
-  });
-
-  it('toFile returns the converted workbook as a named xlsx File', async () => {
-    const { result } = await loaded();
-    const out = result.current.toFile();
-    expect(out).toBeInstanceOf(File);
-    expect(out!.name).toBe('Acme FT-converted.xlsx');
-    expect(out!.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    const back = readWorkbook(await out!.arrayBuffer());
-    expect(back).toHaveLength(1);
-    const { header, rows } = result.current.conversion!;
-    expect(back[0].rows[0]).toEqual(header);
-    expect(back[0].rows.slice(1)).toEqual(rows.map((r) => header.map((_, i) => r[i] ?? '')));
-  });
-
   it('download does nothing before a file is read', () => {
     const { result } = renderHook(() => useRawFtConvert(TEMPLATE));
     act(() => result.current.download());
     expect(XLSX.writeFile).not.toHaveBeenCalled();
   });
 
-  it('reset clears the file, sheets, mapping and suggestions', async () => {
+  it('reset clears the file and everything read from it', async () => {
     const { result } = await loaded();
     act(() => result.current.reset());
     expect(result.current.file).toBeNull();
     expect(result.current.sheets).toEqual([]);
     expect(result.current.sheet).toBeNull();
     expect(result.current.mapping).toEqual({});
-    expect(result.current.suggested).toEqual({});
+    expect(result.current.applied.mapping).toEqual({});
+    expect(result.current.upload()).toBeNull();
     expect(result.current.conversion).toBeNull();
     expect(result.current.error).toBe('');
     expect(result.current.busy).toBe(false);
@@ -171,5 +178,367 @@ describe('useRawFtConvert', () => {
     (result.current.inputRef as { current: HTMLInputElement | null }).current = input;
     act(() => result.current.reset());
     expect(input.value).toBe('');
+  });
+});
+
+/** Our own template: every column, with these values in one row. */
+const ours = (values: Record<string, string> = {}): string[][] => [
+  HEADERS, HEADERS.map((h) => values[h] ?? (h === 'Serial Number' ? 'SN1' : '')),
+];
+
+/** A client's F-T with a column of each kind we never keep, each value its own. */
+const SENSITIVE = [
+  ['', '', '', '', 'MGMT', '', ''],
+  ['Hostname', 'S/N', 'To Rack', 'Notes', 'Switch', 'DATA 1', 'iDRAC IP', 'Console'],
+  ['web-01', 'SN1', 'R1', 'keep-1', 'sw-mgmt-1', 'gi1/0/1', '10.0.0.1', '10.9.0.1'],
+  ['web-02', 'SN2', 'R2', 'keep-2', 'sw-mgmt-2', 'gi1/0/2', '10.0.0.2', '10.9.0.2'],
+];
+const NOT_SAVED = ['Switch', 'DATA 1', 'iDRAC IP', 'Console'];
+const SECRETS = ['sw-mgmt-1', 'sw-mgmt-2', 'gi1/0/1', 'gi1/0/2', '10.0.0.1', '10.0.0.2', '10.9.0.1', '10.9.0.2'];
+
+describe('upload', () => {
+  it('is null with no file, while one is being read, and when it cannot be read', async () => {
+    const { result } = await loaded();
+    const slow = workbookFile({ Sheet1: MAIN });
+    let fail!: () => void;
+    Object.defineProperty(slow, 'arrayBuffer', { value: () => new Promise((_, reject) => { fail = () => reject(new Error('no')); }) });
+    let reading!: Promise<void>;
+    act(() => { reading = result.current.onFile(slow); });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.upload()).toBeNull();
+    await act(async () => { fail(); await reading; });
+    expect(result.current.error).toBe('That file could not be read.');
+    expect(result.current.upload()).toBeNull();
+    expect(renderHook(() => useRawFtConvert(TEMPLATE)).result.current.upload()).toBeNull();
+  });
+
+  it('sends a raw F-T cleaned, named as the client named it, with its matches', async () => {
+    const { result } = await loaded({ Sheet1: [['Acme move list'], ...MAIN] });
+    expect(result.current.ready).toBeNull();
+    const { file, ft, rows } = await uploaded(result.current);
+    expect(file.name).toBe('Acme FT.xlsx');
+    expect(file.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    expect(rows).toEqual([
+      ['Serial Number', 'Asset Name', 'Destination Rack', 'Notes'],
+      ['SN1', 'web-01', 'R1', 'keep'],
+      ['', '', '', ''],
+      ['SN2', 'web-02', 'R2', ''],
+    ]);
+    expect(ft).toEqual({
+      header_row: 2,
+      names: { 'Serial Number': 'S/N', 'Asset Name': 'Hostname', 'Destination Rack': 'To Rack', Notes: 'Notes' },
+      matches: {
+        columns: {
+          hostname: { header: 'Hostname', target: 'asset_name' },
+          's/n': { header: 'S/N', target: 'serial_number' },
+          'to rack': { header: 'To Rack', target: 'destination_rack' },
+          notes: { header: 'Notes', target: null },
+        },
+        last_targets: ['serial_number', 'asset_name', 'destination_rack'],
+        sheet: 'Sheet1',
+        header_row: 2,
+      },
+    });
+  });
+
+  it.each(['Acme FT.xls', 'Acme FT.csv', 'Acme FT'])('names the upload of %s Acme FT.xlsx', async (name) => {
+    const hook = renderHook(() => useRawFtConvert(TEMPLATE));
+    await act(async () => { await hook.result.current.onFile(workbookFile({ Sheet1: MAIN }, name)); });
+    expect(hook.result.current.upload()!.file.name).toBe('Acme FT.xlsx');
+  });
+
+  it("sends a file in our template rebuilt, without the client's comments, links or properties", async () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(ours({ 'Asset Name': 'web-01', Owner: 'Bob' }));
+    ws.B2.c = [{ a: 'Client', t: 'iDRAC 10.1.2.3' }];
+    ws.B2.l = { Target: 'https://10.1.2.3/' };
+    XLSX.utils.book_append_sheet(wb, ws, 'Move Assets');
+    wb.Props = { Title: 'Racks at 10.1.2.3' };
+    const original = new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer], 'Ours.xlsx');
+    const everything = async (f: File) =>
+      JSON.stringify(XLSX.read(await f.arrayBuffer(), { type: 'array', bookFiles: true, cellFormula: true }));
+    expect(await everything(original)).toContain('10.1.2.3');
+
+    const { result } = renderHook(() => useRawFtConvert(TEMPLATE));
+    await act(async () => { await result.current.onFile(original); });
+    expect(result.current.ready).toBe('as-is');
+    const { file, ft, rows } = await uploaded(result.current);
+    expect(file).not.toBe(original);
+    expect(await everything(file)).not.toContain('10.1.2.3');
+    expect(ft.header_row).toBe(1);
+    expect(ft.matches).toBeNull();
+    expect(ft.names).toEqual(Object.fromEntries(rows[0].map((h) => [h, h])));
+    expect(rows[1][rows[0].indexOf('Owner')]).toBe('Bob');
+  });
+
+  it('leaves the ports of a file in our template out until a person matches them, and remembers only that', async () => {
+    const { result } = await loaded({ Sheet1: ours({ 'Data 1': 'gi1/0/1', 'Mgmt 1': 'gi1/0/2', Owner: 'Bob' }) });
+    expect(result.current.ready).toBe('cables');
+    const before = await uploaded(result.current);
+    expect(before.rows.flat()).toContain('Bob');
+    expect(before.rows.flat()).not.toContain('gi1/0/1');
+    expect(before.rows.flat()).not.toContain('gi1/0/2');
+
+    act(() => result.current.setTarget(HEADERS.indexOf('Data 1'), 'Data 1'));
+    const { ft, rows } = await uploaded(result.current);
+    expect(rows.flat()).toContain('gi1/0/1');
+    expect(rows.flat()).not.toContain('gi1/0/2');
+    expect(ft.header_row).toBe(1);
+    expect(ft.matches).toMatchObject({ last_targets: null, sheet: null, header_row: null });
+    expect(Object.keys(ft.matches!.columns)).toEqual(
+      ['data 1', 'data 2', 'data 3', 'data 4', 'data 5', 'data 6', 'mgmt 1', 'mgmt 2']);
+    expect(ft.matches!.columns['data 1']).toEqual({ header: 'Data 1', target: 'data_1' });
+    expect(ft.matches!.columns['mgmt 1']).toEqual({ header: 'Mgmt 1', target: null, stripped: true });
+  });
+
+  it('has none of the values we never keep, and names the columns as the client did', async () => {
+    const { result } = await loaded({ Sheet1: SENSITIVE });
+    expect(result.current.headerRow).toBe(2);
+    expect(result.current.stripped).toEqual(NOT_SAVED);
+    const { ft, rows } = await uploaded(result.current);
+    expect(rows[0]).toEqual(['Serial Number', 'Asset Name', 'Destination Rack', 'Notes']);
+    for (const secret of SECRETS) {
+      expect(rows.flat()).not.toContain(secret);
+      expect(JSON.stringify(ft)).not.toContain(secret);
+    }
+
+    act(() => result.current.setTarget(5, 'Data 1'));
+    expect(result.current.stripped).toEqual(['Switch', 'iDRAC IP', 'Console']);
+    expect((await uploaded(result.current)).rows.flat()).toContain('gi1/0/1');
+    act(() => result.current.setTarget(5, ''));
+    expect((await uploaded(result.current)).rows.flat()).not.toContain('gi1/0/1');
+  });
+
+  it('downloads the same workbook', async () => {
+    const { result } = await loaded({ Sheet1: SENSITIVE });
+    act(() => result.current.download());
+    const [wb] = vi.mocked(XLSX.writeFile).mock.calls[0];
+    const rows = XLSX.utils.sheet_to_json<string[]>(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '' });
+    expect(wb.SheetNames).toHaveLength(1);
+    expect(rows).toEqual((await uploaded(result.current)).rows);
+  });
+});
+
+describe('a match made for one file, sheet or header row', () => {
+  /** Two sheets whose first two columns could take each other's match. */
+  const TWO = {
+    First: [['Alpha', 'Beta'], ['a1', 'b1'], ['a2', 'b2']],
+    Second: [['Gamma', 'Delta'], ['c1', 'd1'], ['c2', 'd2']],
+  };
+  const matched = (convert: Convert) => Object.values(convert.upload()!.ft!.matches!.columns).flatMap((c) => c.target ?? []);
+
+  async function matchedByHand() {
+    const { result } = await loaded(TWO);
+    act(() => result.current.setTarget(0, 'Owner'));
+    expect(matched(result.current)).toEqual(['owner']);
+    return result;
+  }
+
+  it.each<[string, (convert: Convert) => unknown, string]>([
+    ['file', (c) => c.onFile(workbookFile({ Other: TWO.Second })), 'c1'],
+    ['sheet', (c) => c.pickSheet('Second'), 'c1'],
+    ['header row', (c) => c.changeHeaderRow('2'), 'a2'],
+  ])('is dropped by another %s', async (_, change, value) => {
+    const result = await matchedByHand();
+    await act(async () => { await change(result.current); });
+    expect(result.current.mapping).toEqual({});
+    expect(matched(result.current)).toEqual([]);
+    const { rows } = await uploaded(result.current);
+    expect(rows[0]).not.toContain('Owner');
+    expect(rows.flat()).toContain(value);
+  });
+
+  it('stays when the same sheet or header row is given again', async () => {
+    const result = await matchedByHand();
+    act(() => result.current.pickSheet('First'));
+    act(() => result.current.changeHeaderRow(''));
+    act(() => result.current.changeHeaderRow('1'));
+    expect(matched(result.current)).toEqual(['owner']);
+  });
+});
+
+describe('with what the move remembers', () => {
+  it('asks for the first raw F-T, and passes the next version by itself', async () => {
+    const first = await loaded();
+    expect(first.result.current.needsMatch).toBe(true);
+    expect(first.result.current.autoMatched).toBe(false);
+
+    const saved = await savedFrom({ Sheet1: MAIN }, { Notes: 'Owner' });
+    const { result } = await loaded({ Sheet1: [MAIN[0], ['web-03', 'SN3', 'R3', 'Bob']] }, saved);
+    expect(result.current.needsMatch).toBe(false);
+    expect(result.current.autoMatched).toBe(true);
+    expect((await uploaded(result.current)).rows).toEqual([
+      ['Serial Number', 'Asset Name', 'Owner', 'Destination Rack'], ['SN3', 'web-03', 'Bob', 'R3'],
+    ]);
+  });
+
+  it('never asks about a file in our template, and applies none of its own columns\' saved choices', async () => {
+    const saved = await savedFrom({ Sheet1: [['Hostname', 'S/N', 'Owner'], ['web-01', 'SN1', 'Bob']] }, { Owner: '' });
+    expect(saved.columns.owner.target).toBeNull();
+    const { result } = await loaded({ Sheet1: ours({ Owner: 'Bob' }) }, saved);
+    expect(result.current.ready).toBe('as-is');
+    expect(result.current.needsMatch).toBe(false);
+    expect(result.current.autoMatched).toBe(false);
+    const { rows } = await uploaded(result.current);
+    expect(rows[0]).toContain('Owner');
+    expect(rows.flat()).toContain('Bob');
+  });
+
+  it('asks once about the ports of a file in our template', async () => {
+    const file = { Sheet1: ours({ 'Data 1': 'gi1/0/1' }) };
+    expect((await loaded(file)).result.current.needsMatch).toBe(true);
+    const { result } = await loaded(file, await savedFrom(file));
+    expect(result.current.ready).toBe('cables');
+    expect(result.current.autoMatched).toBe(true);
+    expect((await uploaded(result.current)).rows.flat()).not.toContain('gi1/0/1');
+  });
+
+  it("doesn't take our own Reference sheet for a second list", async () => {
+    const saved = await savedFrom({ Sheet1: [['Acme'], ...MAIN] });      // its header is on row 2
+    const { result } = await loaded({
+      'Move Assets': ours({ 'Data 1': 'gi1/0/1' }),
+      Reference: [['Required column'], ['Serial Number (or enable serial generation)']],
+    }, { ...saved, ...(await savedFrom({ Sheet1: ours({ 'Data 1': 'gi1/0/1' }) }).then(({ columns }) => ({ columns }))) });
+    expect(result.current.ready).toBe('cables');
+    expect(result.current.listNames).toEqual([]);
+    expect(result.current.needsMatch).toBe(false);
+  });
+
+  it('reads a file in our template from row 1, whatever row fitted last time', async () => {
+    const blankHeader = [['Acme', 'move'], ['', ''], ['SN1', 'web-01'], ['SN2', 'web-02']];
+    const first = await loaded({ Sheet1: blankHeader });
+    act(() => first.result.current.changeHeaderRow('2'));
+    act(() => first.result.current.setTarget(0, 'Serial Number'));
+    act(() => first.result.current.setTarget(1, 'Asset Name'));
+    const saved = first.result.current.upload()!.ft!.matches!;
+    const { result } = await loaded({ Sheet1: [['Serial Number', 'Asset Name'], ['', ''], ['SN3', 'web-03']] }, saved);
+    expect(result.current.headerRow).toBe(1);
+    expect(result.current.ready).toBe('as-is');
+  });
+
+  it('is a raw F-T once another header row is read', async () => {
+    const { result } = await loaded({ Sheet1: [...ours({ Owner: 'Bob' }), ['SN2', 'web-02']] });
+    expect(result.current.ready).toBe('as-is');
+    act(() => result.current.changeHeaderRow('2'));
+    expect(result.current.ready).toBeNull();
+    expect(result.current.needsMatch).toBe(true);
+    expect(result.current.upload()!.ft!.header_row).toBe(2);
+    act(() => result.current.changeHeaderRow('1'));
+    expect(result.current.ready).toBe('as-is');
+  });
+
+  it('reads the sheet and header row it had last time', async () => {
+    const v1 = { Cover: [['Acme', 'Move'], ['x', 'y']], List: [['Plan', 'of', 'the', 'move'], ...MAIN] };
+    const first = await loaded(v1);
+    act(() => first.result.current.pickSheet('List'));
+    act(() => first.result.current.changeHeaderRow('2'));
+    const { result } = await loaded(v1, first.result.current.upload()!.ft!.matches);
+    expect(result.current.sheetName).toBe('List');
+    expect(result.current.headerRow).toBe(2);
+    expect(result.current.headerText).toBe('2');
+    act(() => result.current.pickSheet('Cover'));
+    expect(result.current.headerRow).toBe(1);
+    act(() => result.current.pickSheet('List'));
+    expect(result.current.headerRow).toBe(2);
+  });
+
+  it('asks when more than one sheet could be the list', async () => {
+    const saved = await savedFrom({ New: MAIN });
+    const { result } = await loaded({ New: MAIN, Old: MAIN }, saved);
+    expect(result.current.applied.complete).toBe(true);
+    expect(result.current.listNames).toEqual(['New', 'Old']);
+    expect(result.current.needsMatch).toBe(true);
+    expect(result.current.autoMatched).toBe(false);
+  });
+
+  it('decides whether to ask when the file is loaded, not as the person edits', async () => {
+    const { result } = await loaded({ Sheet1: MAIN }, await savedFrom({ Sheet1: MAIN }));
+    act(() => result.current.clearAll());
+    expect(result.current.needsMatch).toBe(false);
+    expect(result.current.autoMatched).toBe(true);
+  });
+
+  it('keeps a column out that was not saved last time, though it looks harmless now', async () => {
+    const v1 = [['Hostname', 'S/N', 'Access'], ['web-01', 'SN1', '10.0.0.1'], ['web-02', 'SN2', '10.0.0.2']];
+    const v2 = [v1[0], ['web-01', 'SN1', 'secret-a'], ['web-02', 'SN2', 'secret-b']];
+    const { result } = await loaded({ Sheet1: v2 }, await savedFrom({ Sheet1: v1 }));
+    expect(result.current.autoMatched).toBe(true);
+    expect(result.current.stripped).toEqual(['Access']);
+    const { ft, rows } = await uploaded(result.current);
+    expect(rows.flat().join()).not.toContain('secret');
+    expect(ft.matches!.columns.access).toEqual({ header: 'Access', target: null, stripped: true });
+  });
+});
+
+describe('a second table', () => {
+  /** Rows 5 and 6 are titles and a header; row 8 is a header again. */
+  const TABLES = [
+    ['Hostname', 'S/N', 'To Rack'],
+    ['web-01', 'SN1', 'R1'],
+    ['web-02', 'SN2', 'R2'],
+    ['', '', ''],
+    ['DATA', '', 'MGMT'],
+    ['Device Name', 'Switch', 'Port'],
+    ['core-01', 'SN3', 'R3'],
+    ['Host name', 'Serial', 'Rack', 'Port'],
+    ['core-02', 'SN4', 'R4', 'gi1/0/4'],
+  ];
+  const names = async (convert: Convert) => (await uploaded(convert)).rows.map((r) => r[1]);
+
+  it('asks, though everything is remembered', async () => {
+    const { result } = await loaded({ Sheet1: TABLES }, await savedFrom({ Sheet1: TABLES.slice(0, 3) }));
+    expect(result.current.applied.complete).toBe(true);
+    expect(result.current.needsMatch).toBe(true);
+    expect(await names(result.current)).toEqual(['Asset Name', 'web-01', 'web-02']);
+  });
+
+  it('is read on when a person says its first row is in the list, and the next one is reported in turn', async () => {
+    const { result } = await loaded({ Sheet1: TABLES });
+    act(() => result.current.setTarget(2, 'Source Rack'));
+    expect(result.current.conversion).toMatchObject({ secondTableRow: 5, secondTableHeader: 6 });
+    act(() => result.current.addSecondTable());
+    expect(result.current.conversion).toMatchObject({ secondTableRow: 8, secondTableHeader: 8 });
+    expect(await names(result.current)).toEqual(['Asset Name', 'web-01', 'web-02', '', 'DATA', 'Device Name', 'core-01']);
+    expect(result.current.mapping[2]).toBe('Source Rack');
+    act(() => result.current.addSecondTable());
+    expect(result.current.conversion?.secondTableRow).toBeNull();
+    expect((await names(result.current)).slice(-2)).toEqual(['Host name', 'core-02']);
+    expect(result.current.mapping[2]).toBe('Source Rack');
+    expect(result.current.needsMatch).toBe(true);
+  });
+
+  it.each<[string, (convert: Convert) => unknown]>([
+    ['file', (c) => c.onFile(workbookFile({ Sheet1: TABLES }))],
+    ['sheet', (c) => c.pickSheet('Copy')],
+    ['header row', (c) => c.changeHeaderRow('2')],
+  ])('is reported again after another %s', async (_, change) => {
+    const { result } = await loaded({ Sheet1: TABLES, Copy: TABLES });
+    act(() => result.current.addSecondTable());
+    expect(result.current.conversion?.secondTableRow).toBe(8);
+    await act(async () => { await change(result.current); });
+    expect(result.current.conversion?.secondTableRow).toBe(5);
+  });
+
+  it('keeps out what was not saved last time, in the columns that were there and in one that only shows up now', async () => {
+    const v1 = [
+      ['Hostname', 'S/N', 'Access'],
+      ['web-01', 'SN1', '10.0.0.1', '10.9.0.1'],
+      ['web-02', 'SN2', '10.0.0.2', '10.9.0.2'],
+    ];
+    const v2 = [
+      v1[0],
+      ['web-01', 'SN1', 'secret-a'],
+      ['', '', ''],
+      ['Host name', 'Serial', 'Rack', 'secret-b'],
+      ['web-02', 'SN2', 'secret-c', 'secret-d'],
+    ];
+    const { result } = await loaded({ Sheet1: v2 }, await savedFrom({ Sheet1: v1 }));
+    expect(result.current.columns.map((c) => c.header)).toEqual(['Hostname', 'S/N', 'Access']);
+    act(() => result.current.addSecondTable());
+    expect(result.current.columns.map((c) => c.header)).toEqual(['Hostname', 'S/N', 'Access', 'Column D']);
+    expect(result.current.stripped).toEqual(['Access', 'Column D']);
+    const { rows } = await uploaded(result.current);
+    expect(rows.flat()).toContain('web-02');
+    expect(rows.flat().join()).not.toContain('secret');
   });
 });

@@ -1,94 +1,159 @@
 /**
- * useRawFtConvert — the state and logic behind Convert Raw F-T: read a
- * customer's workbook in this browser, suggest and edit the matches from
- * their columns to our From-To template columns, convert, and download.
- * Nothing is uploaded or stored.
- * Spec: docs/superpowers/specs/2026-10-06-convert-raw-ft-steps-design.md
+ * useRawFtConvert — the state and logic behind every page that takes a raw
+ * F-T: read the client's workbook in this browser, match its columns to our
+ * From-To template columns, the way the move's last version was when it
+ * remembers one, let a person edit the matches, and build the cleaned file.
+ * The client's own file never leaves the browser: `upload` is what to send.
+ * Specs: docs/superpowers/specs/2026-10-06-convert-raw-ft-steps-design.md,
+ *        docs/superpowers/specs/2026-12-28-raw-ft-in-imports-design.md
  */
 import { useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 
-import type { MoveAssetTemplateColumn } from '../../../lib/api';
+import type { FtMatches, FtUpload, MoveAssetTemplateColumn } from '../../../lib/api';
 import {
-  convertRows, convertedFilename, convertedWorkbook, detectHeaderRow, readWorkbook, sheetHasData,
-  sourceColumns, suggestMapping, type ColumnMapping, type SheetData,
+  convertRows, convertedFilename, convertedWorkbook, readWorkbook, readyForImport, sheetHasData,
+  sourceColumns, type ColumnMapping, type Conversion, type SheetData,
 } from '../../../lib/ftConvert';
+import {
+  applyMatches, buildMatches, matchingSheets, pickHeaderRow, pickSheet as sheetToRead, type AppliedMatches,
+} from '../../../lib/ftMatches';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
+/** What is known of a file once it is read, whichever sheet is picked. */
+interface Workbook {
+  /** Every sheet, empty ones too. */
+  sheets: SheetData[];
+  ready: ReturnType<typeof readyForImport>;
+  /** The sheets that could be the move's list. */
+  listNames: string[];
+}
+
+/** The list at one sheet and header row, as it was when loaded: what a person
+ *  edits after that is kept apart from it. */
+interface LoadedList {
+  sheet: SheetData;
+  headerRow: number;                                          // 1-based, as the person counts
+  ready: Workbook['ready'];
+  /** What the move remembered at that moment. */
+  saved: FtMatches | null;
+  applied: AppliedMatches;
+  needsMatch: boolean;
+}
+
+const NO_WORKBOOK: Workbook = { sheets: [], ready: null, listNames: [] };
+const NO_ROWS: ReadonlySet<number> = new Set();
+const NOTHING_APPLIED = applyMatches([], [], null);
+
+const xlsxName = (source: string) => `${source.replace(/\.[^./\\]+$/, '') || 'from-to'}.xlsx`;
+
+function xlsxFile(conversion: Conversion, name: string): File {
+  const bytes = XLSX.write(convertedWorkbook(conversion),
+    { type: 'array', bookType: 'xlsx', compression: true }) as ArrayBuffer;
+  return new File([bytes], name, { type: XLSX_TYPE });
+}
+
+/** `saved` is what the move remembers, for a page that has a move. It counts
+ *  when a file, sheet or header row is loaded: one that comes later, such as
+ *  this file's own once it is uploaded, changes nothing on the screen. */
+export function useRawFtConvert(template: MoveAssetTemplateColumn[], saved: FtMatches | null = null) {
   const [file, setFile] = useState<File | null>(null);
-  const [sheets, setSheets] = useState<SheetData[]>([]);
-  const [sheetName, setSheetName] = useState('');
-  const [headerRow, setHeaderRow] = useState(1);              // 1-based, as the person counts
+  const [workbook, setWorkbook] = useState(NO_WORKBOOK);
+  const [list, setList] = useState<LoadedList | null>(null);
   const [headerText, setHeaderText] = useState('1');          // what the input shows while typing
   const [mapping, setMapping] = useState<ColumnMapping>({});
-  const [suggested, setSuggested] = useState<ColumnMapping>({});
+  const [listRows, setListRows] = useState(NO_ROWS);          // rows a person says don't start another table
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);                     // a file is being read and parsed
   const inputRef = useRef<HTMLInputElement | null>(null);
   const readToken = useRef(0);
 
-  const sheet = sheets.find((s) => s.name === sheetName) ?? null;
-  const rows = sheet?.rows ?? [];
-  const headerIndex = headerRow - 1;
-  const columns = useMemo(() => (sheet ? sourceColumns(sheet, headerIndex, template) : []),
-    [sheet, headerIndex, template]);
-  const conversion = useMemo(() => (sheet ? convertRows(sheet, headerIndex, columns, mapping, template) : null),
-    [sheet, headerIndex, columns, mapping, template]);
+  const applied = list?.applied ?? NOTHING_APPLIED;
+  const columns = useMemo(() => {
+    if (!list || !listRows.size) return list?.applied.columns ?? [];
+    // more rows can change what a column looks like, and show one that was
+    // blank. Only the marks of what was left out last time are taken from the
+    // saved matches here: the person's own matches stay.
+    const read = sourceColumns(list.sheet, list.headerRow - 1, template, listRows);
+    return applyMatches(read, template, list.saved).columns;
+  }, [list, listRows, template]);
+  const conversion = useMemo(
+    () => (list ? convertRows(list.sheet, list.headerRow - 1, columns, mapping, template, listRows) : null),
+    [list, columns, mapping, template, listRows]);
 
-  /** (Re)read the columns of a sheet at a header row and reset the matches to the suggestions. */
-  const loadSheet = (s: SheetData, row: number) => {
-    const suggestions = suggestMapping(sourceColumns(s, row - 1, template), template);
-    setSheetName(s.name);
-    setHeaderRow(row);
-    setHeaderText(String(row));
-    setMapping(suggestions);
-    setSuggested(suggestions);
+  /** Read a sheet at a header row (1-based) and match its columns. Nothing a
+   *  person did for another one is kept. */
+  const load = (from: Workbook, sheet: SheetData, headerRow: number) => {
+    // only its first sheet, with the header on row 1, is what makes a file ready
+    const ready = sheet === from.sheets[0] && headerRow === 1 ? from.ready : null;
+    const matches = applyMatches(sourceColumns(sheet, headerRow - 1, template), template, saved, ready !== null);
+    const { secondTableRow } = convertRows(sheet, headerRow - 1, matches.columns, matches.mapping, template);
+    setList({
+      sheet, headerRow, ready, saved, applied: matches,
+      needsMatch: ready !== 'as-is'
+        && (!matches.complete || secondTableRow !== null || from.listNames.length > 1),
+    });
+    setHeaderText(String(headerRow));
+    setMapping(matches.mapping);
+    setListRows(NO_ROWS);
   };
+
+  const loadSheet = (from: Workbook, sheet: SheetData) =>
+    load(from, sheet, from.ready && sheet === from.sheets[0] ? 1 : pickHeaderRow(sheet, template, saved) + 1);
 
   const onFile = async (f: File | null) => {
     const token = ++readToken.current;
     setFile(f);
     setError('');
-    setSheets([]);
-    setSheetName('');
+    setWorkbook(NO_WORKBOOK);
+    setList(null);
     setMapping({});
-    setSuggested({});
+    setListRows(NO_ROWS);
     setBusy(!!f);
     if (!f) return;
-    let read: SheetData[];
+    let sheets: SheetData[];
     try {
       const buffer = await f.arrayBuffer();
       await new Promise((r) => setTimeout(r, 0));             // let "Reading the file…" paint before the parse blocks
       if (token !== readToken.current) return;                // a newer file replaced this one
-      read = readWorkbook(buffer);
+      sheets = readWorkbook(buffer);
     } catch {
       if (token === readToken.current) { setError('That file could not be read.'); setBusy(false); }
       return;
     }
     if (token !== readToken.current) return;
     setBusy(false);
-    const withData = read.filter(sheetHasData);
-    if (!withData.length) { setError('That file has no data.'); return; }
-    setSheets(withData);
-    loadSheet(withData[0], detectHeaderRow(withData[0].rows) + 1);
+    if (!sheets.some(sheetHasData)) { setError('That file has no data.'); return; }
+    const ready = readyForImport(sheets, template);
+    // a file in our template has one list, though its Reference sheet can read like another
+    const read = { sheets, ready, listNames: ready ? [] : matchingSheets(sheets, template, saved) };
+    setWorkbook(read);
+    loadSheet(read, ready ? sheets[0] : sheetToRead(sheets, template, saved));
   };
 
   const pickSheet = (name: string) => {
-    const s = sheets.find((x) => x.name === name);
-    if (s) loadSheet(s, detectHeaderRow(s.rows) + 1);
+    const s = workbook.sheets.find((x) => x.name === name);
+    if (s && s !== list?.sheet) loadSheet(workbook, s);
   };
 
   const changeHeaderRow = (text: string) => {
     setHeaderText(text);
     const n = Number.parseInt(text, 10);
-    if (!sheet || Number.isNaN(n)) return;
-    loadSheet(sheet, Math.min(Math.max(n, 1), Math.max(rows.length, 1)));
+    if (!list || Number.isNaN(n)) return;
+    const row = Math.min(Math.max(n, 1), list.sheet.rows.length);
+    if (row === list.headerRow) return;                       // the same one typed again: the matches stay
+    load(workbook, list.sheet, row);
     setHeaderText(text);                                      // keep what they typed until blur
   };
 
-  const blurHeaderRow = () => setHeaderText(String(headerRow));
+  const blurHeaderRow = () => setHeaderText(String(list?.headerRow ?? 1));
+
+  /** The row reported as another table's is one of this list: read on from it. */
+  const addSecondTable = () => {
+    const row = conversion?.secondTableRow;
+    if (row) setListRows((prev) => new Set(prev).add(row));
+  };
 
   const setTarget = (index: number, header: string) =>
     setMapping((prev) => {
@@ -98,7 +163,7 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
     });
 
   const clearAll = () => setMapping({});
-  const useSuggestions = () => setMapping({ ...suggested });
+  const useSuggestions = () => setMapping({ ...applied.mapping });
 
   const matched = columns.filter((c) => mapping[c.index]).length;
   const serialHeader = template.find((t) => t.field === 'serial_number')?.header;
@@ -113,12 +178,20 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
     XLSX.writeFile(convertedWorkbook(conversion), convertedFilename(file.name), { compression: true });
   };
 
-  /** The converted workbook as a File (what `download` writes), for handing to another page. */
-  const toFile = (): File | null => {
-    if (!file || !conversion) return null;
-    const bytes = XLSX.write(convertedWorkbook(conversion),
-      { type: 'array', bookType: 'xlsx', compression: true }) as ArrayBuffer;
-    return new File([bytes], convertedFilename(file.name), { type: XLSX_TYPE });
+  /** The cleaned file and what to send with it, for an upload or another page;
+   *  null while there is none. A file in our own template is rebuilt too: the
+   *  client's comments, links and file properties can hold addresses. */
+  const upload = (): { file: File; ft: FtUpload } | null => {
+    if (!file || !list || !conversion) return null;
+    return {
+      file: xlsxFile(conversion, xlsxName(file.name)),
+      ft: {
+        header_row: list.headerRow,
+        names: conversion.names,
+        matches: list.ready === 'as-is' ? null : buildMatches(
+          columns, mapping, template, list.sheet.name, list.headerRow, list.ready === 'cables'),
+      },
+    };
   };
 
   /** Start over: drop the file and everything read from it (and the input's DOM value). */
@@ -128,8 +201,29 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
   };
 
   return {
-    file, busy, error, sheets, sheet, sheetName, headerRow, headerText, rows, columns, mapping, suggested,
-    conversion, matched, serialMatched, usedHeaders, previewColumns, inputRef,
-    onFile, pickSheet, changeHeaderRow, blurHeaderRow, setTarget, clearAll, useSuggestions, download, toFile, reset,
+    /** The client's own file, to show its name and size. Never send it: see `upload`. */
+    file,
+    busy, error, inputRef, headerText, columns, mapping, conversion, applied,
+    /** The sheets with data, to pick from. */
+    sheets: workbook.sheets.filter(sheetHasData),
+    sheet: list?.sheet ?? null,
+    sheetName: list?.sheet.name ?? '',
+    headerRow: list?.headerRow ?? 1,
+    rows: list?.sheet.rows ?? [],
+    ready: list?.ready ?? null,
+    /** The names of the sheets that could be the list: with two or more, only a person can say. */
+    listNames: workbook.listNames,
+    /** The columns nobody has chosen for on this move, by index; none when it remembers nothing. */
+    newColumns: list?.saved ? applied.fresh : [],
+    /** A person has to look at the matches before the file is used. Decided when
+     *  a file, sheet or header row is loaded, not again as the person edits. */
+    needsMatch: list?.needsMatch ?? false,
+    /** It was all matched the way it was last time, with nothing to ask. */
+    autoMatched: list !== null && list.ready !== 'as-is' && !list.needsMatch,
+    /** The client's names of the columns that are left out of the file. */
+    stripped: conversion?.stripped ?? [],
+    matched, serialMatched, usedHeaders, previewColumns,
+    onFile, pickSheet, changeHeaderRow, blurHeaderRow, addSecondTable, setTarget, clearAll, useSuggestions,
+    download, upload, reset,
   };
 }

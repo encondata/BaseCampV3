@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Convert Raw F-T step 4 (eligible people only): pick a move, hand the
- * converted file to its From-To import page, and navigate there.
+ * cleaned file and its matches to its From-To import page, and navigate there.
  * Spec: docs/superpowers/specs/2026-10-06-raw-ft-import-handoff-design.md
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -11,7 +11,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type { InitiativeItem, MoveAssetTemplateColumn } from '../../../lib/api';
 
-const HEADERS = ['Serial Number', 'Asset Name', 'Destination Rack'];
+const HEADERS = ['Serial Number', 'Asset Name', 'Destination Rack', 'Data 1'];
 const TEMPLATE: MoveAssetTemplateColumn[] = HEADERS.map((header, i) => ({
   header, field: header.toLowerCase().replace(/ /g, '_'), aliases: [header.toLowerCase()],
   required: i === 0, accepts: 'x', example: '',
@@ -59,9 +59,9 @@ afterEach(() => {
 });
 
 const MAIN = [
-  ['Hostname', 'S/N', 'To Rack'],
-  ['web-01', 'SN1', 'R1'],
-  ['web-02', 'SN2', 'R2'],
+  ['Hostname', 'S/N', 'To Rack', 'Notes', 'DATA 1', 'iDRAC IP'],
+  ['web-01', 'SN1', 'R1', 'keep', 'gi1/0/1', '10.0.0.1'],
+  ['web-02', 'SN2', 'R2', '', 'gi1/0/2', '10.0.0.2'],
 ];
 
 function workbookFile(): File {
@@ -199,15 +199,26 @@ describe('step 4 · Import', () => {
     fireEvent.click(open);
 
     expect(await screen.findByText('import page')).toBeTruthy();
-    const handed = peekHandedOffImportFile('m1')!;
-    expect(handed.name).toBe('Acme FT-converted.xlsx');
-    expect(handed.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    const wb = XLSX.read(await handed.arrayBuffer(), { type: 'array' });
+    const { file, ft } = peekHandedOffImportFile('m1')!;
+    expect(file.name).toBe('Acme FT.xlsx');
+    expect(file.type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
     expect(wb.SheetNames).toEqual(['Move Assets']);
     const aoa = XLSX.utils.sheet_to_json<string[]>(wb.Sheets['Move Assets'], { header: 1, defval: '' });
-    expect(aoa[0]).toEqual(HEADERS);
-    expect(aoa[1]).toEqual(['SN1', 'web-01', 'R1']);
-    expect(aoa[2]).toEqual(['SN2', 'web-02', 'R2']);
+    expect(aoa).toEqual([
+      ['Serial Number', 'Asset Name', 'Destination Rack', 'Notes'],
+      ['SN1', 'web-01', 'R1', 'keep'],
+      ['SN2', 'web-02', 'R2', ''],
+    ]);
+    expect(ft).toMatchObject({
+      header_row: 1,
+      names: { 'Serial Number': 'S/N', 'Asset Name': 'Hostname', 'Destination Rack': 'To Rack', Notes: 'Notes' },
+      matches: {
+        columns: { 'to rack': { target: 'destination_rack' }, 'data 1': { target: null, stripped: true } },
+        sheet: 'Sheet1',
+      },
+    });
+    expect(JSON.stringify(ft)).not.toMatch(/gi1|10\.0/);
     expect(peekHandedOffImportFile('m2')).toBeNull();
   });
 

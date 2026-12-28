@@ -86,7 +86,7 @@ export default function ImportMoveAssets() {
   // A file Convert Raw F-T handed off for this move: peeked (not consumed) so a
   // StrictMode double-init sees it, then cleared in the mount effect below.
   const [handedOff] = useState(() => peekHandedOffImportFile(id));
-  const [file, setFile] = useState<File | null>(() => handedOff);
+  const [file, setFile] = useState<File | null>(() => handedOff?.file ?? null);
   useEffect(() => { clearHandedOffImportFile(id); }, [id]);
   const [mode, setMode] = useState('fuzzy');
   const [generateSerials, setGenerateSerials] = useState(true);
@@ -211,7 +211,7 @@ export default function ImportMoveAssets() {
                                   generateSerials={generateSerials}
                                   onGenerateSerials={setGenerateSerials}
                                   busy={busy} inputRef={fileInputRef}
-                                  fileNote={handedOff && file === handedOff && (
+                                  fileNote={handedOff && file === handedOff.file && (
                                     <p className="page-hint">This file came from Convert Raw F-T.</p>
                                   )} />
 
@@ -221,7 +221,11 @@ export default function ImportMoveAssets() {
                         onClick={() => {
                           if (!id || !file) return;
                           void run(() => createMoveAssetImportJob(
-                            id, file, { makeModelMode: mode, generateSerials }));
+                            id, file, {
+                              makeModelMode: mode,
+                              generateSerials,
+                              ft: file === handedOff?.file ? handedOff.ft : undefined,
+                            }));
                         }}>
                   {busy ? 'Validating…' : 'Validate file'}
                 </button>
