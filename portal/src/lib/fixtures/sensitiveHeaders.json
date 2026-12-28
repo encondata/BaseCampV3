@@ -41,6 +41,8 @@
   {"header": "IPAddress", "kind": "ip"},
   {"header": "ipaddr", "kind": "ip"},
   {"header": "HostIP", "kind": "ip"},
+  {"header": "IP1", "kind": "ip"},
+  {"header": "Host IP2", "kind": "ip"},
   {"header": "MgmtIP", "kind": "ip"},
   {"header": "ManagementIP", "kind": "ip"},
   {"header": "DataPort1", "kind": "data"},

@@ -232,13 +232,16 @@ describe('step 2 · Match', () => {
 
 describe('step 3 · Download', () => {
   it('shows the converted counts and preview', async () => {
-    await toDownload(workbookFile({ Sheet1: MAIN }));
+    const withPort = MAIN.map((r, i) => [...r, ['DATA 1', 'sw1:1', '', 'sw1:2'][i]]);
+    await toDownload(workbookFile({ Sheet1: withPort }));
     expect(screen.getByRole('heading', { name: 'Step 3 of 3 · Preview and download' })).toBeTruthy();
     expect(screen.getByText('2 rows converted · 1 blank rows dropped · 1 of their columns ignored')).toBeTruthy();
     const preview = screen.getByRole('table', { name: 'Converted preview' });
     expect(within(preview).getAllByRole('columnheader').map((h) => h.textContent))
       .toEqual(['Serial Number', 'Asset Name', 'Destination Rack']);
-    expect(within(preview).getByText('web-02')).toBeTruthy();
+    // the blank row between the two is in the file, but not in the preview
+    expect(within(preview).getAllByRole('row').slice(1).map((r) => r.textContent))
+      .toEqual(['SN1web-01R1', 'SN2web-02R2']);
     expect(screen.getByText("Import it from a move's Import assets page or in Create a move in steps.")).toBeTruthy();
   });
 
@@ -251,11 +254,12 @@ describe('step 3 · Download', () => {
     expect(opts).toEqual({ compression: true });
     expect(wb.SheetNames).toEqual(['Move Assets']);
     const aoa = XLSX.utils.sheet_to_json<string[]>(wb.Sheets['Move Assets'], { header: 1, defval: '' });
-    expect(aoa[0]).toEqual(HEADERS);
-    expect(aoa[1][0]).toBe('SN1');
-    expect(aoa[1][1]).toBe('web-01');
-    expect(aoa[1][13]).toBe('R1');
-    expect(aoa).toHaveLength(3);
+    expect(aoa).toEqual([
+      ['Serial Number', 'Asset Name', 'Destination Rack', 'Notes'],
+      ['SN1', 'web-01', 'R1', 'keep'],
+      ['', '', '', ''],
+      ['SN2', 'web-02', 'R2', ''],
+    ]);
   });
 
   it('keeps a manual match when going Back from step 3 to step 2', async () => {

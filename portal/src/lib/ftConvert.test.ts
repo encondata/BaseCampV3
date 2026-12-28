@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { MoveAssetTemplateColumn } from './api';
 import {
-  CONVERTED_SHEET, convertRows, convertedFilename, convertedWorkbook, detectHeaderRow,
-  keywordField, normalize, readWorkbook, sheetHasData, sourceColumns, suggestMapping,
+  CONVERTED_SHEET, columnFate, convertRows, convertedFilename, convertedWorkbook, detectHeaderRow,
+  keywordField, normalize, ourField, readWorkbook, readyForImport, sheetHasData, sourceColumns,
+  suggestMapping, targetsFor, type ColumnMapping, type SourceColumn,
 } from './ftConvert';
 
 const HEADERS = ['Serial Number', 'Asset Name', 'Asset Make', 'Asset Model', 'RFID Tag',
@@ -165,6 +166,11 @@ describe('readWorkbook', () => {
     const buf = new TextEncoder().encode('Serial,Name\n00123,web-01\n').buffer as ArrayBuffer;
     expect(readWorkbook(buf)[0].rows).toEqual([['Serial', 'Name'], ['00123', 'web-01']]);
   });
+
+  it('reads a line break inside a cell the same way from a CSV as from a workbook', () => {
+    const buf = new TextEncoder().encode('"Rack\r\nName",U\r\n"a\r\nb",2\r\n').buffer as ArrayBuffer;
+    expect(readWorkbook(buf)[0].rows).toEqual([['Rack\nName', 'U'], ['a\nb', '2']]);
+  });
 });
 
 describe('detectHeaderRow', () => {
@@ -227,6 +233,27 @@ describe('sourceColumns', () => {
   it('names a blank header with data Column C when it is the third column', () => {
     const cols = sourceColumns([['a', 'b', ''], ['1', '2', '3']], 0);
     expect(cols.map((c) => c.header)).toEqual(['a', 'b', 'Column C']);
+    expect(cols.map((c) => c.unnamed)).toEqual([false, false, true]);
+  });
+
+  it('never gives two columns one name, even when the client numbered one themselves', () => {
+    const cols = sourceColumns([['Rack', 'rack (2)', 'Rack', 'Column E', ''],
+      ['a', 'b', 'c', 'd', 'e']], 0);
+    expect(cols.map((c) => c.header)).toEqual(['Rack', 'rack (2)', 'Rack (3)', 'Column E', 'Column E (2)']);
+  });
+
+  it('judges addresses by every filled cell, not by the samples', () => {
+    const cols = sourceColumns([
+      ['OOB', 'Host', 'Link'],
+      ['a', '10.0.0.1', '10.0.0.1'],
+      ['b', '10.0.0.2', ''],
+      ['c', '10.0.0.3', ''],
+      ['10.0.0.1', 'd', '10.0.0.2'],
+      ['10.0.0.2', 'e', ''],
+      ['10.0.0.3', 'f', ''],
+      ['10.0.0.4', 'g', ''],
+    ], 0);
+    expect(cols.map((c) => c.ipValues)).toEqual([true, false, true]);
   });
 });
 
@@ -253,8 +280,14 @@ describe('keywordField', () => {
     ['Rack Position', 'source_ru'],
     ['Dest Side', 'destination_position'],
     ['Pod', 'source_pod'],
-    ['Data 3', 'data_3'],
-    ['Management 2', 'mgmt_2'],
+    ['Data 3', null],
+    ['Management 2', null],
+    ['Future Rack', 'destination_rack'],
+    ['Future RU', 'destination_ru'],
+    ['Future Position', 'destination_position'],
+    ['Future Pod', 'destination_pod'],
+    ['Current Rack', 'source_rack'],
+    ['DCIM/Ownership', 'owner'],
     ['Wave', 'priority'],
     ['Notes', null],
     ['U Height', null],
@@ -266,7 +299,8 @@ describe('keywordField', () => {
   });
 });
 
-const col = (index: number, header: string) => ({ index, header, samples: [] });
+const col = (index: number, header: string, more: Partial<SourceColumn> = {}): SourceColumn =>
+  ({ index, header, samples: [], unnamed: false, ipValues: false, ...more });
 
 describe('suggestMapping', () => {
   it('exact beats keyword', () => {
@@ -292,58 +326,255 @@ describe('suggestMapping', () => {
   it('matches Pod # to Source Pod by alias', () => {
     expect(suggestMapping([col(0, 'Pod #')], TEMPLATE)).toEqual({ 0: 'Source Pod' });
   });
+  it('takes Future for the destination, also to the left of the current location', () => {
+    const headers = ['Future Rack', 'Future RU', 'Future Position', 'Future Pod', 'Rack', 'RU', 'Position', 'Pod'];
+    expect(suggestMapping(headers.map((h, i) => col(i, h)), TEMPLATE)).toEqual({
+      0: 'Destination Rack', 1: 'Destination RU', 2: 'Destination Position', 3: 'Destination Pod',
+      4: 'Source Rack', 5: 'Source RU', 6: 'Source Position', 7: 'Source Pod',
+    });
+  });
+  it('takes Ownership for the owner, unless there is an Owner column', () => {
+    expect(suggestMapping([col(0, 'DCIM/Ownership')], TEMPLATE)).toEqual({ 0: 'Owner' });
+    expect(suggestMapping([col(0, 'DCIM/Ownership'), col(1, 'Owner')], TEMPLATE)).toEqual({ 1: 'Owner' });
+  });
+  it('suggests nothing for a DATA, MGMT or IP column, even one spelled like ours', () => {
+    const headers = ['DATA 1', 'DATA1', 'MGMT 2', 'Data 1', 'Mgmt 1', 'Data Port Position', 'Host IP', 'iDRAC Name'];
+    expect(suggestMapping(headers.map((h, i) => col(i, h)), TEMPLATE)).toEqual({});
+  });
+  it('suggests nothing for a column of addresses, unless its header is ours', () => {
+    const ips = { ipValues: true };
+    expect(suggestMapping([col(0, 'Hostname', ips)], TEMPLATE)).toEqual({});
+    expect(suggestMapping([col(0, 'asset name', ips)], TEMPLATE)).toEqual({ 0: 'Asset Name' });
+    // the importer does not accept this spelling, although it reads the same
+    expect(suggestMapping([col(0, 'Asset-Name', ips)], TEMPLATE)).toEqual({});
+  });
 });
 
-describe('convertRows + convertedWorkbook', () => {
+describe('ourField', () => {
+  it('accepts a header or alias, trimmed and in any case, and nothing looser', () => {
+    expect(ourField('Serial Number', TEMPLATE)).toBe('serial_number');
+    expect(ourField('  POD # ', TEMPLATE)).toBe('source_pod');
+    expect(ourField('Serial-Number', TEMPLATE)).toBeNull();
+    expect(ourField('Serial Number (2)', TEMPLATE)).toBeNull();
+    expect(ourField('', TEMPLATE)).toBeNull();
+  });
+});
+
+const CABLES = HEADERS.slice(16, 24);
+
+describe('columnFate and targetsFor', () => {
+  it('always strips a column that is IP by name', () => {
+    for (const header of ['IDRAC IP', 'MGMT IP', 'DATA 1 IP']) {
+      expect(columnFate(col(0, header), undefined)).toBe('stripped');
+      expect(columnFate(col(0, header), 'Asset Name')).toBe('stripped');
+      expect(columnFate(col(0, header), 'Data 1')).toBe('stripped');
+      expect(targetsFor(col(0, header), TEMPLATE)).toEqual([]);
+    }
+  });
+  it('saves a DATA or MGMT column only in one of our Data and Mgmt columns', () => {
+    for (const header of ['DATA 1', 'Data 1', 'MGMT', 'Management Port']) {
+      expect(columnFate(col(0, header), undefined)).toBe('stripped');
+      expect(columnFate(col(0, header), '')).toBe('stripped');
+      expect(columnFate(col(0, header), 'Asset Name')).toBe('stripped');
+      for (const target of CABLES) expect(columnFate(col(0, header), target)).toBe('matched');
+      expect(targetsFor(col(0, header), TEMPLATE).map((t) => t.header)).toEqual(CABLES);
+    }
+  });
+  it('strips a skipped column of addresses, and saves one a person matched', () => {
+    expect(columnFate(col(0, 'OOB', { ipValues: true }), undefined)).toBe('stripped');
+    expect(columnFate(col(0, 'OOB', { ipValues: true }), 'Asset Name')).toBe('matched');
+    expect(targetsFor(col(0, 'OOB', { ipValues: true }), TEMPLATE)).toEqual(TEMPLATE);
+  });
+  it('keeps any other skipped column', () => {
+    expect(columnFate(col(0, 'Notes'), undefined)).toBe('kept');
+    expect(columnFate(col(0, 'Notes'), '')).toBe('kept');
+    expect(columnFate(col(0, 'Notes'), 'Owner')).toBe('matched');
+    expect(targetsFor(col(0, 'Notes'), TEMPLATE)).toEqual(TEMPLATE);
+  });
+});
+
+describe('readyForImport', () => {
+  const sheet = (rows: string[][], name = 'Sheet1') => ({ name, rows });
+  const OURS = [['Serial Number', 'Asset Name', 'Data 1', 'Mgmt 2'], ['SN1', 'web-01', '', '']];
+  const REFERENCE = sheet([['Required column'], ['Serial Number']], 'Reference');
+  const ready = (rows: string[][], ...others: ReturnType<typeof sheet>[]) =>
+    readyForImport([sheet(rows), ...others], TEMPLATE);
+
+  it('takes our template, or part of it, as it is', () => {
+    expect(ready([HEADERS, HEADERS.map((h) => (CABLES.includes(h) ? '' : 'x'))])).toBe('as-is');
+    expect(ready([['asset name', 'Pod #', 'SERIAL NUMBER', ''], ['web-01', '4', 'SN1', '']])).toBe('as-is');
+    expect(ready(OURS)).toBe('as-is');
+    expect(ready([['Serial Number']])).toBe('as-is');
+  });
+  it('ignores our Reference sheet and empty sheets', () => {
+    expect(ready(OURS, REFERENCE, sheet([], 'Sheet3'))).toBe('as-is');
+  });
+  it('asks about Data and Mgmt columns that have values', () => {
+    expect(ready([OURS[0], ['SN1', 'web-01', 'sw1:1', '']])).toBe('cables');
+    expect(ready([OURS[0], ['SN1', '', '', ''], ['SN2', '', '', 'm:1']], REFERENCE)).toBe('cables');
+  });
+  it.each<[string, string[][]]>([
+    ['a header that is not ours', [['Serial Number', 'Notes'], ['SN1', '']]],
+    ['a spelling the importer does not accept', [['Serial Number', 'Asset-Name'], ['SN1', 'a']]],
+    ['a headerless column with data', [['Serial Number', ''], ['SN1', 'x']]],
+    ['a title row', [['Acme move list'], ['Serial Number'], ['SN1']]],
+    ['a blank first row', [[''], ['Serial Number'], ['SN1']]],
+    ['no Serial Number', [['Asset Name'], ['web-01']]],
+    ['two headers for one field', [['Serial Number', 'Pod', 'Source Pod'], ['SN1', '1', '2']]],
+    ['one header twice', [['Serial Number', 'Owner', 'Owner'], ['SN1', 'a', 'b']]],
+    ['no data at all', []],
+  ])('is not ready with %s', (_, rows) => {
+    expect(ready(rows)).toBeNull();
+  });
+  it('is not ready with a second sheet of data', () => {
+    expect(ready(OURS, sheet([['x']], 'Sheet2'))).toBeNull();
+    expect(ready(OURS, sheet([['Host', 'IDRAC IP']], 'Reference'))).toBeNull();
+    expect(ready(OURS, sheet([['Required column']], 'Notes'))).toBeNull();
+  });
+  it('looks at the first sheet, which is the one the importer reads', () => {
+    expect(ready([], sheet(OURS, 'Sheet2'))).toBeNull();
+    expect(readyForImport([REFERENCE, sheet(OURS)], TEMPLATE)).toBeNull();
+    expect(readyForImport([], TEMPLATE)).toBeNull();
+  });
+});
+
+/** A raw F-T's conversion, with the suggestions and then `over` applied ('' is Skip). */
+function convert(rows: string[][], over: Record<string, string> = {}, headerIndex = 0) {
+  const columns = sourceColumns(rows, headerIndex);
+  const mapping: ColumnMapping = suggestMapping(columns, TEMPLATE);
+  for (const c of columns) if (c.header in over) mapping[c.index] = over[c.header];
+  return convertRows(rows, headerIndex, columns, mapping, TEMPLATE);
+}
+
+const written = (conv: ReturnType<typeof convert>) => readWorkbook(
+  XLSX.write(convertedWorkbook(conv), { type: 'array', bookType: 'xlsx', compression: true }) as ArrayBuffer);
+
+describe('convertRows', () => {
+  const RAW = [
+    ['Hostname', 'Owner', 'DCIM/Ownership', 'Future Rack', 'Notes', 'DATA 1', 'IDRAC IP'],
+    ['web-01', 'ann', 'Platform', 'R1', 'fragile', 'sw1:eth7', '10.20.30.40'],
+    ['web-02', 'bob', 'Storage', 'R2', '', 'sw1:eth8', '10.20.30.41'],
+  ];
+
+  it('has the matched columns in template order, then the extras, and no sensitive column', () => {
+    const conv = convert(RAW, { Owner: '', 'DCIM/Ownership': 'Owner' });
+    expect(conv).toEqual({
+      header: ['Serial Number', 'Asset Name', 'Owner', 'Destination Rack', 'Owner (client)', 'Notes'],
+      rows: [['', 'web-01', 'Platform', 'R1', 'ann', 'fragile'], ['', 'web-02', 'Storage', 'R2', 'bob', '']],
+      names: {
+        'Serial Number': null, 'Asset Name': 'Hostname', Owner: 'DCIM/Ownership',
+        'Destination Rack': 'Future Rack', 'Owner (client)': 'Owner', Notes: 'Notes',
+      },
+      blankRows: 0,
+      kept: ['Owner', 'Notes'],
+      stripped: ['DATA 1', 'IDRAC IP'],
+    });
+    expect(JSON.stringify(conv)).not.toMatch(/sw1|10\.20/);
+    expect(JSON.stringify(written(conv))).not.toMatch(/sw1|10\.20|DATA|IDRAC/);
+  });
+
+  it('follows the template order, whatever order the client has', () => {
+    const conv = convert([['Zone', 'To Rack', 'Rack', 'S/N', 'Aisle'], ['z', 't', 'f', 's', 'a']]);
+    expect(conv.header).toEqual(['Serial Number', 'Source Rack', 'Destination Rack', 'Zone', 'Aisle']);
+    expect(conv.rows).toEqual([['s', 'f', 't', 'z', 'a']]);
+    expect(conv.names['Serial Number']).toBe('S/N');
+  });
+
+  it('has a DATA column only when it is matched to one of our Data or Mgmt columns', () => {
+    const conv = convert(RAW, { 'DATA 1': 'Data 1' });
+    expect(conv.header).toEqual(
+      ['Serial Number', 'Asset Name', 'Owner', 'Destination Rack', 'Data 1', 'DCIM/Ownership', 'Notes']);
+    expect(conv.rows[0][4]).toBe('sw1:eth7');
+    expect(conv.names['Data 1']).toBe('DATA 1');
+    expect(conv.stripped).toEqual(['IDRAC IP']);
+
+    const wrong = convert(RAW, { Hostname: '', 'DATA 1': 'Asset Name' });
+    expect(wrong.header).not.toContain('Asset Name');
+    expect(wrong.stripped).toEqual(['DATA 1', 'IDRAC IP']);
+    expect(JSON.stringify(wrong)).not.toContain('sw1');
+  });
+
+  it('strips an IP column even when it is given a target', () => {
+    const conv = convert(RAW, { Hostname: '', 'IDRAC IP': 'Asset Name' });
+    expect(conv.header).not.toContain('Asset Name');
+    expect(conv.stripped).toContain('IDRAC IP');
+    expect(JSON.stringify(conv)).not.toContain('10.20');
+  });
+
+  it('strips a skipped column of addresses, and keeps it when it is matched', () => {
+    const rows = [['S/N', 'OOB'], ['SN1', '10.0.0.1'], ['SN2', '10.0.0.2']];
+    const skipped = convert(rows);
+    expect(skipped.header).toEqual(['Serial Number']);
+    expect(skipped.stripped).toEqual(['OOB']);
+    expect(JSON.stringify(skipped)).not.toContain('10.0');
+    const matched = convert(rows, { OOB: 'Asset Name' });
+    expect(matched.header).toEqual(['Serial Number', 'Asset Name']);
+    expect(matched.rows).toEqual([['SN1', '10.0.0.1'], ['SN2', '10.0.0.2']]);
+    expect(matched.stripped).toEqual([]);
+  });
+
+  it('keeps a headerless column under the name it is shown by', () => {
+    const conv = convert([['S/N', ''], ['SN1', 'x']]);
+    expect(conv.header).toEqual(['Serial Number', 'Column B']);
+    expect(conv.names['Column B']).toBe('Column B');
+  });
+
+  it('gives every extra a name of its own, ignoring case', () => {
+    const conv = convert(
+      [['S/N', 'Owner', 'owner (CLIENT)', 'pod', 'Owner (client) (2)'], ['SN1', 'a', 'b', 'c', 'd']],
+      { Owner: '', pod: '' });
+    expect(conv.header).toEqual(
+      ['Serial Number', 'Owner (client) (3)', 'owner (CLIENT)', 'pod (client)', 'Owner (client) (2)']);
+    expect(conv.rows).toEqual([['SN1', 'a', 'b', 'c', 'd']]);
+    expect(conv.names).toEqual({
+      'Serial Number': 'S/N', 'Owner (client) (3)': 'Owner', 'owner (CLIENT)': 'owner (CLIENT)',
+      'pod (client)': 'pod', 'Owner (client) (2)': 'Owner (client) (2)',
+    });
+  });
+
+  it('loses no column when two are given one target: the first has it, the other is an extra', () => {
+    const conv = convert([['S/N', 'Name', 'Alias'], ['SN1', 'a', 'b']], { Alias: 'Asset Name' });
+    expect(conv.header).toEqual(['Serial Number', 'Asset Name', 'Alias']);
+    expect(conv.rows).toEqual([['SN1', 'a', 'b']]);
+  });
+
+  it('keeps a blank row in place as an empty one', () => {
+    const conv = convert([['S/N', 'IP'], ['', ''], ['SN1', ''], ['', ''], ['', '10.0.0.1'], ['SN2', '']]);
+    expect(conv.rows).toEqual([[], ['SN1'], [], [''], ['SN2']]);
+    expect(conv.blankRows).toBe(2);
+  });
+});
+
+describe('convertedWorkbook', () => {
   const rows = [
     ['Acme list'],
-    ['Host', 'S/N', 'Notes'],
-    ['web-01', 'SN1', 'n1'],
-    ['', '', ''],
-    ['web-02', '', 'n2'],
+    ['Host', 'S/N', 'Make', 'Notes'],
+    ['web-01', 'SN1', '', 'n1'],
+    ['', '', '', ''],
+    ['web-02', '', '', 'n2'],
   ];
-  const cols = sourceColumns(rows, 1);
-  const mapping = { 0: 'Asset Name', 1: 'Serial Number' };
+  const conv = convert(rows, {}, 1);
+  const HEADER = ['Serial Number', 'Asset Name', 'Asset Make', 'Notes'];
 
-  it('lays rows out in template order', () => {
-    const conv = convertRows(rows, 1, cols, mapping, TEMPLATE);
-    expect(conv.header).toEqual(HEADERS);
-    expect(conv.rows).toHaveLength(2);
-    expect(conv.rows[0]).toEqual(HEADERS.map((h) =>
-      (h === 'Serial Number' ? 'SN1' : h === 'Asset Name' ? 'web-01' : '')));
-    expect(conv.rows[1][0]).toBe('');
-    expect(conv.rows[1][1]).toBe('web-02');
-    expect(conv.blankRows).toBe(1);
-    expect(conv.ignoredColumns).toBe(1);
-  });
-
-  it('builds a one-sheet workbook headed by every template header', () => {
-    const conv = convertRows(rows, 1, cols, mapping, TEMPLATE);
+  it('has one sheet, headed by the columns of the file', () => {
     const wb = convertedWorkbook(conv);
     expect(wb.SheetNames).toEqual([CONVERTED_SHEET]);
-    const out = XLSX.utils.sheet_to_json<string[]>(wb.Sheets[CONVERTED_SHEET], { header: 1 });
-    expect(out[0]).toEqual(HEADERS);
-    expect(out[1][0]).toBe('SN1');
-    expect(out[1][1]).toBe('web-01');
+    HEADER.forEach((h, c) =>
+      expect(wb.Sheets[CONVERTED_SHEET][XLSX.utils.encode_cell({ r: 0, c })]?.v).toBe(h));
   });
 
-  it('omits blank data cells but writes every header', () => {
-    const conv = convertRows(rows, 1, cols, mapping, TEMPLATE);
+  it('writes no cell for a blank one, nor for a blank row', () => {
     const ws = convertedWorkbook(conv).Sheets[CONVERTED_SHEET];
-    HEADERS.forEach((h, c) => expect(ws[XLSX.utils.encode_cell({ r: 0, c })]?.v).toBe(h));
-    expect(ws.A2.v).toBe('SN1');
-    expect(ws.C2).toBeUndefined();               // Asset Make is blank
-    expect(ws.A3).toBeUndefined();               // web-02 has no serial
-    expect(ws.B3.v).toBe('web-02');
-    expect(ws['!ref']).toBe('A1:Y3');
+    expect(Object.keys(ws).filter((k) => !k.startsWith('!')).sort())
+      .toEqual(['A1', 'A2', 'B1', 'B2', 'B4', 'C1', 'D1', 'D2', 'D4']);
+    expect(ws['!ref']).toBe('A1:D4');
   });
 
-  it('round-trips through write and read with blanks as empty text', () => {
-    const conv = convertRows(rows, 1, cols, mapping, TEMPLATE);
-    const buf = XLSX.write(convertedWorkbook(conv), { type: 'array', bookType: 'xlsx', compression: true }) as ArrayBuffer;
-    const back = readWorkbook(buf);
+  it('reads back with every row at its own number', () => {
+    const back = written(conv);
     expect(back.map((s) => s.name)).toEqual([CONVERTED_SHEET]);
-    expect(back[0].rows).toEqual([conv.header, ...conv.rows]);
+    expect(back[0].rows).toEqual([
+      HEADER, ['SN1', 'web-01', '', 'n1'], ['', '', '', ''], ['', 'web-02', '', 'n2']]);
   });
 });
 

@@ -104,9 +104,9 @@ export function useRawFtConvert(template: MoveAssetTemplateColumn[]) {
   const serialHeader = template.find((t) => t.field === 'serial_number')?.header;
   const serialMatched = !!serialHeader && Object.values(mapping).includes(serialHeader);
   const usedHeaders = new Set(Object.values(mapping).filter(Boolean));
-  const previewColumns = template
-    .map((t, position) => ({ t, position }))
-    .filter(({ t }) => columns.some((c) => mapping[c.index] === t.header));
+  const previewColumns = !conversion ? [] : template
+    .filter((t) => conversion.names[t.header] != null)        // null: the Serial Number column we add
+    .map((t) => ({ t, position: conversion.header.indexOf(t.header) }));
 
   const download = () => {
     if (!file || !conversion) return;

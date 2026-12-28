@@ -8,7 +8,7 @@ portal/src/lib/fixtures/sensitiveHeaders.json.
 import re
 from typing import Literal
 
-_IP_WORDS = {"ip", "ips", "ipv4", "ipv6"}
+_IP = re.compile(r"ip(s|v4|v6)?\d*")
 _CONTROLLERS = ("idrac", "ilo", "ipmi", "bmc")   # out-of-band management cards
 _DATA = re.compile(r"data\d*")
 _CENTER = re.compile(r"(center|centre)\d*")
@@ -20,7 +20,7 @@ def _words(header: str) -> list[str]:
 
 
 def _is_ip(word: str) -> bool:
-    return word in _IP_WORDS or word.startswith((*_CONTROLLERS, "ipaddr"))
+    return bool(_IP.fullmatch(word)) or word.startswith((*_CONTROLLERS, "ipaddr"))
 
 
 def _is_data(words: list[str]) -> bool:

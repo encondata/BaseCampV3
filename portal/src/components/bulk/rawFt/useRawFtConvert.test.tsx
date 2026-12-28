@@ -81,7 +81,7 @@ describe('useRawFtConvert', () => {
     expect(result.current.suggested).toEqual(result.current.mapping);
     expect(result.current.matched).toBe(3);
     expect(result.current.serialMatched).toBe(true);
-    expect(result.current.conversion?.rows).toHaveLength(2);
+    expect(result.current.conversion?.rows.map((r) => r.length)).toEqual([4, 0, 4]);   // a blank row in place
     expect(result.current.busy).toBe(false);
     expect(result.current.error).toBe('');
   });
@@ -141,8 +141,7 @@ describe('useRawFtConvert', () => {
     expect(back).toHaveLength(1);
     const { header, rows } = result.current.conversion!;
     expect(back[0].rows[0]).toEqual(header);
-    expect(back[0].rows.slice(1).map((r) => header.map((_, i) => r[i] ?? '')))
-      .toEqual(rows);
+    expect(back[0].rows.slice(1)).toEqual(rows.map((r) => header.map((_, i) => r[i] ?? '')));
   });
 
   it('download does nothing before a file is read', () => {

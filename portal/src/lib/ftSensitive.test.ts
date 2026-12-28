@@ -1,0 +1,35 @@
+import { describe, expect, it } from 'vitest';
+
+import cases from './fixtures/sensitiveHeaders.json';
+import { mostlyIps, sensitiveKind } from './ftSensitive';
+
+describe('sensitiveKind', () => {
+  // shared with the server's own check, so the two rules cannot drift
+  it.each(cases)('$header -> $kind', ({ header, kind }) => {
+    expect(sensitiveKind(header)).toBe(kind);
+  });
+});
+
+describe('mostlyIps', () => {
+  it.each([
+    '10.0.0.1', '10.0.0.1/24', 'https://10.0.0.1/ui', '10.0.0.1:443', 'mgmt 255.255.255.255 (old)',
+    '2001:db8::1', '2001:DB8:0:0:0:0:0:1', 'fe80::1/64', '::1', '::ffff:10.0.0.1',
+  ])('%s is an address', (value) => {
+    expect(mostlyIps([value])).toBe(true);
+  });
+
+  it.each([
+    'web-01', '7.00.60.00', '11.01.01.01A.02', '10.0.0.256', '1.2.3', '1.2.3.4.5', '110.0.0.1234',
+    '12:30', '12:30:45', 'aa:bb:cc:dd:ee:ff', '1::2::3', '1:2:3:4:5:6:7:8:9', 'https://[::1]/ui', 'abc',
+  ])('%s is not', (value) => {
+    expect(mostlyIps([value])).toBe(false);
+  });
+
+  it('needs more than half of the filled values', () => {
+    expect(mostlyIps(['10.0.0.1', 'spare'])).toBe(false);
+    expect(mostlyIps(['10.0.0.1', '10.0.0.2', 'spare'])).toBe(true);
+    expect(mostlyIps(['10.0.0.1', '', '', ''])).toBe(true);
+    expect(mostlyIps(['', ''])).toBe(false);
+    expect(mostlyIps([])).toBe(false);
+  });
+});

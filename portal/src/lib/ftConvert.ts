@@ -1,20 +1,45 @@
 /**
- * ftConvert — the pure half of Bulk Actions › Convert Raw F-T
- * (/bulk/convert-raw-ft): read a customer's workbook into text rows, find
- * the header row, list their columns, suggest which of our From-To template
- * columns each one is, and build the converted workbook. No React, no
- * network: the file never leaves the browser.
- * Spec: docs/superpowers/specs/2026-10-05-convert-customer-from-to-design.md
+ * ftConvert — the pure half of every page that takes a client's raw From-To
+ * (F-T): read their workbook into text rows, find the header row, list their
+ * columns, suggest which of our From-To template columns each one is, and
+ * build the cleaned workbook, which has their other columns too but never a
+ * sensitive one (ftSensitive.ts). No React, no network: the client's own file
+ * never leaves the browser.
+ * Specs: docs/superpowers/specs/2026-10-05-convert-customer-from-to-design.md,
+ *        docs/superpowers/specs/2026-12-28-raw-ft-in-imports-design.md
  */
 import * as XLSX from 'xlsx';
 
 import type { MoveAssetTemplateColumn } from './api';
+import { mostlyIps, sensitiveKind } from './ftSensitive';
 
 export interface SheetData { name: string; rows: string[][] }
-export interface SourceColumn { index: number; header: string; samples: string[] }
+export interface SourceColumn {
+  index: number;
+  /** Their header, or `Column F` for a blank one; no two columns share it, ignoring case. */
+  header: string;
+  samples: string[];
+  /** The header is blank in their file, so it is known only by its position. */
+  unnamed: boolean;
+  /** Most of its filled cells are IP addresses. */
+  ipValues: boolean;
+}
 /** Customer column index → template header; a missing or '' entry means Skip. */
 export type ColumnMapping = Record<number, string>;
-export interface Conversion { header: string[]; rows: string[][]; blankRows: number; ignoredColumns: number }
+/** What becomes of a column: under one of our headers in the cleaned file,
+ *  under its own, or not in it at all. */
+export type ColumnFate = 'matched' | 'kept' | 'stripped';
+export interface Conversion {
+  header: string[];
+  /** One per row below their header, in place: a blank row is []. */
+  rows: string[][];
+  /** Each header in the file → the client's own; null for the Serial Number column we add. */
+  names: Record<string, string | null>;
+  blankRows: number;
+  /** The client's headers of the columns kept as extras, and of those left out. */
+  kept: string[];
+  stripped: string[];
+}
 
 export const CONVERTED_SHEET = 'Move Assets';
 
@@ -35,7 +60,8 @@ export function cellText(cell: XLSX.CellObject | undefined, date1904 = false): s
     return String(v);
   }
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-  return String(v).trim();
+  // a CSV cell can hold \r\n, which the import would read back as "_x000d_\n"
+  return String(v).replace(/\r\n?/g, '\n').trim();
 }
 
 function sheetRows(ws: XLSX.WorkSheet | undefined, date1904 = false): string[][] {
@@ -104,25 +130,33 @@ export function detectHeaderRow(rows: string[][]): number {
   return at === -1 ? 0 : at;
 }
 
+/** The name, or the first of "name (2)", "name (3)"… that isn't taken yet
+ *  (`taken` is in lower case, and gains the one returned). */
+function freeName(name: string, taken: Set<string>): string {
+  let free = name;
+  for (let n = 2; taken.has(free.toLowerCase()); n++) free = `${name} (${n})`;
+  taken.add(free.toLowerCase());
+  return free;
+}
+
 export function sourceColumns(rows: string[][], headerIndex: number): SourceColumn[] {
   const header = rows[headerIndex] ?? [];
   const body = rows.slice(headerIndex + 1);
   let width = header.length;
   for (const r of body) if (r.length > width) width = r.length;
-  const seen = new Map<string, number>();
+  const taken = new Set<string>();
   const out: SourceColumn[] = [];
   for (let c = 0; c < width; c++) {
     const values = body.map((r) => r[c] ?? '').filter((v) => v !== '');
-    let name = header[c] ?? '';
-    if (!name) {
-      if (!values.length) continue;
-      name = `Column ${XLSX.utils.encode_col(c)}`;
-    }
-    const key = name.toLowerCase();
-    const n = (seen.get(key) ?? 0) + 1;
-    seen.set(key, n);
-    if (n > 1) name = `${name} (${n})`;
-    out.push({ index: c, header: name, samples: [...new Set(values)].slice(0, 3) });
+    const name = header[c] ?? '';
+    if (!name && !values.length) continue;
+    out.push({
+      index: c,
+      header: freeName(name || `Column ${XLSX.utils.encode_col(c)}`, taken),
+      samples: [...new Set(values)].slice(0, 3),
+      unnamed: !name,
+      ipValues: mostlyIps(values),
+    });
   }
   return out;
 }
@@ -131,7 +165,52 @@ export function normalize(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-const DEST_WORDS = ['to', 'dest', 'destination', 'dst', 'new', 'target'];
+/** The field a header has when the importer reads it as one of ours: one of
+ *  our headers or its aliases, trimmed and in any case, but nothing looser. */
+export function ourField(header: string, template: MoveAssetTemplateColumn[]): string | null {
+  const name = header.trim().toLowerCase();
+  return template.find((t) => [t.header, ...t.aliases].some((a) => a.toLowerCase() === name))?.field ?? null;
+}
+
+const isCableHeader = (header: string) => /^(Data [1-6]|Mgmt [12])$/.test(header);
+
+/** What becomes of a column set to `target`, one of our headers ('' or
+ *  undefined is Skip). Only a person's own choice of a Data or Mgmt column
+ *  saves a DATA or MGMT one, and nothing saves one that is IP by name. */
+export function columnFate(col: SourceColumn, target: string | undefined): ColumnFate {
+  const kind = sensitiveKind(col.header);
+  if (kind === 'ip') return 'stripped';
+  if (kind) return target && isCableHeader(target) ? 'matched' : 'stripped';
+  if (target) return 'matched';
+  return col.ipValues ? 'stripped' : 'kept';
+}
+
+/** The columns of ours that a column can be matched to. */
+export function targetsFor(col: SourceColumn, template: MoveAssetTemplateColumn[]): MoveAssetTemplateColumn[] {
+  const kind = sensitiveKind(col.header);
+  if (kind === 'ip') return [];
+  return kind ? template.filter((t) => isCableHeader(t.header)) : template;
+}
+
+const isOurReference = (s: SheetData) => s.name === 'Reference' && s.rows[0]?.[0] === 'Required column';
+
+/** Whether a file can be uploaded as it is: 'as-is' for one in our template,
+ *  'cables' when it also has values in Data or Mgmt columns, which are saved
+ *  only if a person says so, and null for a raw F-T. `sheets` is every sheet
+ *  of the workbook, empty ones too: the importer reads the first. */
+export function readyForImport(
+  sheets: SheetData[], template: MoveAssetTemplateColumn[],
+): 'as-is' | 'cables' | null {
+  const [first, ...others] = sheets;
+  if (!first || others.some((s) => sheetHasData(s) && !isOurReference(s))) return null;
+  const columns = sourceColumns(first.rows, 0);
+  const fields = columns.map((c) => ourField(c.header, template));
+  if (fields.includes(null) || !fields.includes('serial_number')) return null;
+  if (new Set(fields).size < fields.length) return null;     // the importer would keep only the last
+  return columns.some((c) => sensitiveKind(c.header) && c.samples.length) ? 'cables' : 'as-is';
+}
+
+const DEST_WORDS = ['to', 'dest', 'destination', 'dst', 'new', 'target', 'future'];
 
 /** The keyword-rule table from the spec, first match wins. `nameWords` are the
  *  tokens the name rule accepts (the suggestion pass narrows them to `name`);
@@ -141,7 +220,6 @@ function keywordRules(header: string, nameWords: string[], nameTaken = false): s
   const has = (w: string) => t.includes(w);
   const any = (ws: string[]) => ws.some(has);
   const side = any(DEST_WORDS) ? 'destination' : 'source';
-  const digit = (allowed: string[]) => t.find((w) => allowed.includes(w));
   const sn = t.some((w, i) => w === 's' && t[i + 1] === 'n');
 
   if (has('vendor') && any(['involvement', 'involved'])) return 'vendor_involvement';
@@ -149,8 +227,6 @@ function keywordRules(header: string, nameWords: string[], nameTaken = false): s
   if (any(['rfid', 'epc'])) return 'rfid_tag';
   if (has('model')) return 'asset_model';
   if (any(['make', 'manufacturer', 'mfr', 'mfg', 'brand', 'vendor'])) return 'asset_make';
-  if (has('data')) { const d = digit(['1', '2', '3', '4', '5', '6']); if (d) return `data_${d}`; }
-  if (any(['mgmt', 'management'])) { const d = digit(['1', '2']); if (d) return `mgmt_${d}`; }
   // "U Height" / "Rack Size" are measurements, not a position
   if (!any(['height', 'size']) && (any(['ru', 'u', 'elevation']) || (has('rack') && has('position')))) {
     return `${side}_ru`;
@@ -161,7 +237,7 @@ function keywordRules(header: string, nameWords: string[], nameTaken = false): s
   if (!nameTaken && any(nameWords)) return 'asset_name';
   if (any(['priority', 'wave'])) return 'priority';
   if (has('disposition')) return 'disposition';
-  if (has('owner')) return 'owner';
+  if (any(['owner', 'ownership'])) return 'owner';
   return null;
 }
 
@@ -178,6 +254,9 @@ function specificField(header: string): string | null {
     ? 'asset_name' : null;
 }
 
+/** A target for each column whose header suggests one. A DATA, MGMT or IP
+ *  column never gets one, even spelled like ours, and a column of addresses
+ *  only when its header is ours: saving those is a person's choice. */
 export function suggestMapping(columns: SourceColumn[], template: MoveAssetTemplateColumn[]): ColumnMapping {
   const byName = new Map<string, string>();
   for (const t of template) {
@@ -194,43 +273,70 @@ export function suggestMapping(columns: SourceColumn[], template: MoveAssetTempl
     mapping[col.index] = header;
     taken.add(header);
   };
-  for (const c of columns) assign(c, byName.get(normalize(c.header)));
-  for (const c of columns) {
+  const open = columns.filter((c) =>
+    !sensitiveKind(c.header) && (!c.ipValues || ourField(c.header, template)));
+  for (const c of open) assign(c, byName.get(normalize(c.header)));
+  for (const c of open) {
     const f = specificField(c.header);
     assign(c, f ? byField.get(f) : undefined);
   }
-  for (const c of columns) {
+  for (const c of open) {
     const f = keywordRules(c.header, ['name'], taken.has(byField.get('asset_name') ?? ''));
     assign(c, f ? byField.get(f) : undefined);
   }
   return mapping;
 }
 
+/** The cleaned file's columns and rows: our Serial Number and the matched
+ *  columns in template order, then the client's other columns in theirs. A
+ *  second column with the same target counts as skipped. */
 export function convertRows(
   rows: string[][], headerIndex: number, columns: SourceColumn[],
   mapping: ColumnMapping, template: MoveAssetTemplateColumn[],
 ): Conversion {
-  const header = template.map((t) => t.header);
-  const position = new Map(header.map((h, i) => [h, i]));
-  const active: [number, number][] = [];
+  const ours = new Set(template.map((t) => t.header));
+  const matched = new Map<string, SourceColumn>();
+  const extras: SourceColumn[] = [];
+  const stripped: string[] = [];
   for (const c of columns) {
-    const target = mapping[c.index];
-    const at = target ? position.get(target) : undefined;
-    if (at !== undefined) active.push([c.index, at]);
+    const picked = mapping[c.index];
+    const target = picked && ours.has(picked) && !matched.has(picked) ? picked : '';
+    const fate = columnFate(c, target);
+    if (fate === 'matched') matched.set(target, c);
+    else if (fate === 'kept') extras.push(c);
+    else stripped.push(c.header);
   }
-  const out: string[][] = [];
+
+  const file: { header: string; source?: SourceColumn }[] = template
+    .filter((t) => matched.has(t.header) || t.field === 'serial_number')
+    .map((t) => ({ header: t.header, source: matched.get(t.header) }));
+  // an extra the importer would read as ours gets a name it doesn't know
+  const taken = new Set([...file, ...extras].map((c) => c.header.toLowerCase()));
+  for (const c of extras) {
+    file.push({
+      header: ourField(c.header, template) ? freeName(`${c.header} (client)`, taken) : c.header,
+      source: c,
+    });
+  }
+
   let blankRows = 0;
-  for (const r of rows.slice(headerIndex + 1)) {
-    if (columns.every((c) => (r[c.index] ?? '') === '')) { blankRows++; continue; }
-    const line = header.map(() => '');
-    for (const [src, dst] of active) line[dst] = r[src] ?? '';
-    out.push(line);
-  }
-  return { header, rows: out, blankRows, ignoredColumns: columns.length - active.length };
+  const out = rows.slice(headerIndex + 1).map((r) => {
+    if (columns.every((c) => (r[c.index] ?? '') === '')) { blankRows++; return []; }
+    return file.map(({ source }) => (source ? r[source.index] ?? '' : ''));
+  });
+  return {
+    header: file.map((c) => c.header),
+    rows: out,
+    names: Object.fromEntries(file.map((c) => [c.header, c.source?.header ?? null])),
+    blankRows,
+    kept: extras.map((c) => c.header),
+    stripped,
+  };
 }
 
 /** Blank data cells are left out of the sheet (a null stays absent), which keeps
- *  a 20k-row file well under the import's 20 MB limit; the header row is whole. */
+ *  a 20k-row file well under the import's 20 MB limit; the header row is whole.
+ *  A blank row leaves a gap, so every row keeps its number. */
 export function convertedWorkbook(conv: Conversion): XLSX.WorkBook {
   const wb = XLSX.utils.book_new();
   const data = conv.rows.map((r) => r.map((v) => (v === '' ? null : v)));
