@@ -646,6 +646,32 @@ describe('the match card', () => {
     expect(step()).toBe('Review');
   });
 
+  it('cannot be left for the check with no column matched, nor can the file be sent like that', async () => {
+    serve(SAVED);
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Change matches');
+    await press('Clear all');
+    expect(button('Validate file').disabled).toBe(true);
+    await press('Back');
+    expect(button('Validate file').disabled).toBe(true);
+    await press('Change matches');
+    pick('Hostname', 'Asset Name');
+    expect(button('Validate file').disabled).toBe(false);
+    await press('Back');
+    expect(button('Validate file').disabled).toBe(false);
+  });
+
+  it('can be opened with no column matched', async () => {
+    serve();
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    await press('Clear all');
+    await press('Back');
+    expect(button('Match columns').disabled).toBe(false);
+  });
+
   it('is passed by a list the move remembers, with a line that says so', async () => {
     serve(SAVED);
     await openPage();

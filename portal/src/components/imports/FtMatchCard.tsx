@@ -41,7 +41,7 @@ export default function FtMatchCard({ convert, template, submitLabel, busy, erro
       </div>
       <div className="imp-card-foot imp-match-foot">
         {/* the second click of a double-click on the button that opened this card can land here */}
-        <button className="btn-solid" type="button" disabled={busy}
+        <button className="btn-solid" type="button" disabled={busy || convert.matched === 0}
                 onClick={(e) => { if (e.detail < 2) onSubmit(); }}>
           {submitLabel}
         </button>

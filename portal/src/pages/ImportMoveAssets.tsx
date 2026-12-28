@@ -257,6 +257,9 @@ export default function ImportMoveAssets() {
   const active = job !== null && jobIsActive(job);
   const eta = job && active ? etaSeconds(job, speed) : null;
   const step = currentStep(job, matching);
+  // a file that was read here was matched by what was there then; one handed off has to wait for it
+  const canGoOn = handedOff ? ftSetup.ready
+    : convert.sheet !== null && (convert.needsMatch || convert.matched > 0);
 
   // The lines about the matches stand under the file, and move to Review with
   // its check; a check that failed or was cancelled has no Review.
@@ -333,9 +336,8 @@ export default function ImportMoveAssets() {
                                   )} />
 
               <div className="imp-card-foot">
-                {/* a file that was read here was matched by what was there then; one handed off has to wait for it */}
                 <button className="btn-solid" type="button"
-                        disabled={busy || !(handedOff ? ftSetup.ready : convert.sheet)}
+                        disabled={busy || !canGoOn}
                         onClick={convert.needsMatch ? openMatch : validate}>
                   {busy ? 'Validating…' : convert.needsMatch ? 'Match columns' : 'Validate file'}
                 </button>
