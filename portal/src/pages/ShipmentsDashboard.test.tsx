@@ -17,9 +17,7 @@ import type {
 } from '../lib/api';
 
 vi.mock('react-leaflet', () => ({
-  MapContainer: ({ children, scrollWheelZoom }: any) => (
-    <div data-testid="map" data-scroll-zoom={String(scrollWheelZoom ?? true)}>{children}</div>
-  ),
+  MapContainer: ({ children }: any) => <div data-testid="map">{children}</div>,
   TileLayer: () => null,
   Tooltip: ({ children }: any) => <span>{children}</span>,
   CircleMarker: ({ children, eventHandlers, pathOptions }: any) => (
@@ -27,7 +25,7 @@ vi.mock('react-leaflet', () => ({
          onClick={() => eventHandlers?.click?.()}>{children}</div>
   ),
   Polyline: () => <div className="mock-trail" />,
-  useMap: () => ({ fitBounds: vi.fn(), invalidateSize: vi.fn() }),
+  useMap: () => ({ getContainer: () => document.createElement('div'), fitBounds: vi.fn(), invalidateSize: vi.fn() }),
 }));
 
 const auth = vi.hoisted(() => ({ can: (_r: string, _a?: string): boolean => true }));
@@ -186,12 +184,12 @@ it('counts: In transit, Loading, At destination, Containers on board', async () 
   expect(api.getTrucksSummary).toHaveBeenCalledWith(null);
 });
 
-it('map: current-trip trails, destination pins, wheel zoom off, a truck click opens it', async () => {
+it('map: current-trip trails, destination pins, Ctrl/⌘ + scroll to zoom, a truck click opens it', async () => {
   const { container } = renderPage();
   await flush();
   expect(api.getShipmentMap).toHaveBeenCalledWith(null);
   const map = within(panel('Live map'));
-  expect(map.getByTestId('map').getAttribute('data-scroll-zoom')).toBe('false');
+  expect(map.getByTestId('map-scroll-hint')).not.toBeNull();
   expect(container.querySelectorAll('.mock-marker')).toHaveLength(2);
   expect(container.querySelectorAll('.mock-trail')).toHaveLength(1);
   expect(container.querySelectorAll('.mock-dest')).toHaveLength(1);
@@ -208,12 +206,13 @@ it('map: empty state copy when no truck has a position', async () => {
   )).not.toBeNull();
 });
 
-it('fullscreen opens the map in a modal with wheel zoom on', async () => {
+it('fullscreen opens the map in a modal where a plain scroll zooms', async () => {
   renderPage();
   await flush();
   fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
   const dialog = screen.getByRole('dialog');
-  expect(within(dialog).getByTestId('map').getAttribute('data-scroll-zoom')).toBe('true');
+  expect(within(dialog).getByTestId('map')).not.toBeNull();
+  expect(within(dialog).queryByTestId('map-scroll-hint')).toBeNull();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
   expect(screen.queryByRole('dialog')).toBeNull();
 });

@@ -692,6 +692,27 @@ kbd {
    styles/leafletStacking.test.ts. */
 .leaflet-container { isolation: isolate; }
 
+/* "Use Ctrl + scroll to zoom the map" (PageScrollZoom): shades the map
+   while someone scrolls the page over it. The same dark shade in both
+   themes, since it sits on the map and not on the page. */
+.map-scroll-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 1100;            /* above Leaflet's panes and controls */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  text-align: center;
+  font-size: 16px;
+  color: #fff;
+  background: rgba(12, 17, 23, 0.6);
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
+}
+.map-scroll-hint.on { opacity: 1; transition-duration: 0.15s; }
+
 /* Container / truck links inside an asset's Location (AssetLocation) — the
    same in-row link look as .idet-people-list a.cell-top. */
 .asset-loc-link { color: var(--c-blue); text-decoration: none; }

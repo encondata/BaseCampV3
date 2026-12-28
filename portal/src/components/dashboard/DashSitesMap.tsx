@@ -1,8 +1,7 @@
 /**
  * Dashboard "site network" map — compact variant of SitesMap
  * (components/sites/SitesMap.tsx). Dot markers instead of pin icons so
- * a hundred sites read as a network, and wheel zoom off so scrolling
- * the dashboard never gets captured by the map.
+ * a hundred sites read as a network.
  */
 
 import { useEffect, useMemo } from 'react';
@@ -12,6 +11,7 @@ import 'leaflet/dist/leaflet.css';
 
 import type { SiteItem } from '../../lib/api';
 import { MAP_TILE_URL } from '../../lib/mapTiles';
+import PageScrollZoom from '../maps/PageScrollZoom';
 
 function FitBounds({ points }: { points: [number, number][] }) {
   const map = useMap();
@@ -40,7 +40,8 @@ export default function DashSitesMap({ sites, onSelect }: {
 
   return (
     <MapContainer center={points[0]} zoom={2} className="dash-sites-map"
-                  scrollWheelZoom={false} attributionControl={false}>
+                  attributionControl={false}>
+      <PageScrollZoom />
       <TileLayer url={MAP_TILE_URL} />
       <FitBounds points={points} />
       {located.map((s) => (
