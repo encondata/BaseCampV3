@@ -1,0 +1,96 @@
+{
+  "ft": {
+    "header_row": 3,
+    "names": {
+      "Serial Number": "Serial Number",
+      "Asset Name": "Hostname",
+      "Asset Make": "Make",
+      "Asset Model": "Model",
+      "Owner": "DCIM/Ownership",
+      "Source Rack": "Current Rack",
+      "Source RU": "Current RU",
+      "Destination Rack": "Future Rack",
+      "Destination RU": "Future RU",
+      "Notes": "Notes"
+    },
+    "matches": {
+      "columns": {
+        "hostname": {
+          "header": "Hostname",
+          "target": "asset_name"
+        },
+        "make": {
+          "header": "Make",
+          "target": "asset_make"
+        },
+        "model": {
+          "header": "Model",
+          "target": "asset_model"
+        },
+        "current rack": {
+          "header": "Current Rack",
+          "target": "source_rack"
+        },
+        "current ru": {
+          "header": "Current RU",
+          "target": "source_ru"
+        },
+        "future rack": {
+          "header": "Future Rack",
+          "target": "destination_rack"
+        },
+        "future ru": {
+          "header": "Future RU",
+          "target": "destination_ru"
+        },
+        "dcim/ownership": {
+          "header": "DCIM/Ownership",
+          "target": "owner"
+        },
+        "notes": {
+          "header": "Notes",
+          "target": null
+        },
+        "idrac ip": {
+          "header": "IDRAC IP",
+          "target": null,
+          "stripped": true
+        },
+        "mgmt 1": {
+          "header": "MGMT 1",
+          "target": null,
+          "stripped": true
+        },
+        "data 1": {
+          "header": "DATA 1",
+          "target": null,
+          "stripped": true
+        }
+      },
+      "last_targets": [
+        "serial_number",
+        "asset_name",
+        "asset_make",
+        "asset_model",
+        "owner",
+        "source_rack",
+        "source_ru",
+        "destination_rack",
+        "destination_ru"
+      ],
+      "sheet": "Servers",
+      "header_row": 3
+    }
+  },
+  "held_back": [
+    "198.51.100.41",
+    "mgmt-zq7:gi0/41",
+    "core-zq7:eth1/41",
+    "198.51.100.42",
+    "mgmt-zq7:gi0/42",
+    "core-zq7:eth1/42",
+    "198.51.100.43",
+    "mgmt-zq7:gi0/43",
+    "core-zq7:eth1/43"
+  ]
+}
