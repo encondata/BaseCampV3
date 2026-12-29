@@ -62,8 +62,8 @@ function MoveSetupWizard() {
   const [draft, setDraft] = useState<MoveSetupDraft | null>(null);
   const [form, setForm] = useState<InitiativeFormState>(
     () => ({ ...formFromInitiative(null), initiative_type: 'move' }));
-  const [assetJob, setAssetJob] = useState<ImportJobOut | null>(null);
   const assetsFile = useAssetsFile(draft, setDraft, step === 1);
+  const assetJob = assetsFile.check;
   const [crates, setCrates] = useState<CratesValue | null>(null);
   const [trucks, setTrucks] = useState<TrucksValue | null>(null);
   const [lookups, setLookups] = useState<MoveSetupLookups>(EMPTY_LOOKUPS);
@@ -143,18 +143,14 @@ function MoveSetupWizard() {
     const saved = await patchMoveSetup(draft.id, { skip: [section] });
     setDraft(saved);
     setSkipped((prev) => new Set(prev).add(section));
-    if (section === 'assets') {
-      setAssetJob(null);
-      assetsFile.drop();
-    }
+    if (section === 'assets') assetsFile.drop();
     next();
   };
 
-  /** The last step found another check in the draft than the page's, or none: an answer was lost. */
-  const onDraftCheck = (check: ImportJobOut | null) => {
-    setAssetJob(check);
-    if (check) assetsFile.onOtherCheck(check);
-    else assetsFile.drop();                       // as after the skip that it is
+  /** What the last step read of the draft's check. None is a skip whose answer was lost. */
+  const onDraftCheck = (check: ImportJobOut | null, asked: string | null) => {
+    if (check) assetsFile.take(check, { asked });
+    else assetsFile.drop();
   };
 
   const meta = MOVE_SETUP_STEPS[step]!;
@@ -168,9 +164,9 @@ function MoveSetupWizard() {
                     onDraft={setDraft} onNext={next} />
         )}
         {step === 1 && draft && (
-          <AssetsStep draft={draft} job={assetJob} assetsFile={assetsFile}
+          <AssetsStep draft={draft} assetsFile={assetsFile}
                       clientName={lookups.clients.find(
-                        (c) => c.id === draft.payload?.move?.client_id)?.name ?? null} setJob={setAssetJob}
+                        (c) => c.id === draft.payload?.move?.client_id)?.name ?? null}
                       onBack={back} onSkip={skip('assets')} onNext={next} />
         )}
         {step === 2 && draft && crates && (

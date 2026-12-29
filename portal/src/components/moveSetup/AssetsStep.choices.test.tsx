@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { useEffect } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -40,11 +40,11 @@ const saved = (choices: Record<string, 'continue' | 'skip'>) => ({
 
 function Harness({ onNext = vi.fn(), draft = DRAFT, check = CHECK }:
                  { onNext?: () => void; draft?: MoveSetupDraft; check?: ImportJobOut }) {
-  const [job, setJob] = useState<ImportJobOut | null>(check);
   const assetsFile = useAssetsFile(draft, vi.fn(), true);
+  useEffect(() => { assetsFile.take(check); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <MemoryRouter>
-      <AssetsStep draft={draft} job={job} clientName="Acme" setJob={setJob} assetsFile={assetsFile} onBack={vi.fn()}
+      <AssetsStep draft={draft} clientName="Acme" assetsFile={assetsFile} onBack={vi.fn()}
                   onSkip={vi.fn(async () => {})} onNext={onNext} />
     </MemoryRouter>
   );

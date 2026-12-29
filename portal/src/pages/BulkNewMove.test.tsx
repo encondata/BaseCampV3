@@ -371,6 +371,8 @@ function serveDraft(ft_matches: FtMatches | null = null) {
     stored: () => stored, check: null as ImportJobOut | null, details: [] as ImportRowDetail[],
     loses: null as 'upload' | 'answer' | 'recheck' | 'skip' | null, fault: LOST as Error, offline: false,
     start: (filename: string, options: Record<string, unknown>) => start(filename, options),
+    /** The last upload that went missing gets there after all. */
+    land: () => {},
   };
   const put = (payload: Partial<MoveSetupDraft['payload']>) => {
     stored = { ...stored, payload: { ...stored.payload!, ...payload } };
@@ -400,12 +402,16 @@ function serveDraft(ft_matches: FtMatches | null = null) {
     return saved;
   });
   api.uploadMoveSetupAssets.mockImplementation(async (_id: string, file: File, opts: MoveAssetUploadOptions) => {
-    if (server.loses === 'upload') throw server.fault;
-    // jsonb keeps an object's keys in an order of its own
-    const ft_names = Object.fromEntries(Object.entries(opts.ft!.names).reverse());
-    const job = start(file.name, {
-      make_model_mode: opts.makeModelMode, generate_serials: opts.generateSerials, header_row: opts.ft!.header_row, ft_names });
-    if (opts.ft!.matches) put({ ft_matches: { ...opts.ft!.matches, saved_at: NOW } });
+    const arrive = () => {
+      // jsonb keeps an object's keys in an order of its own
+      const ft_names = Object.fromEntries(Object.entries(opts.ft!.names).reverse());
+      const job = start(file.name.replaceAll('"', '%22'), {      // how a browser sends a quote
+        make_model_mode: opts.makeModelMode, generate_serials: opts.generateSerials, header_row: opts.ft!.header_row, ft_names });
+      if (opts.ft!.matches) put({ ft_matches: { ...opts.ft!.matches, saved_at: NOW } });
+      return job;
+    };
+    if (server.loses === 'upload') { server.land = arrive; throw server.fault; }
+    const job = arrive();
     if (server.loses === 'answer') throw server.fault;
     return job;
   });
@@ -990,22 +996,6 @@ describe('an answer from the gateway instead of the server', () => {
   });
 });
 
-it('a lost Check again and then a lost upload never give the check the wrong lines', async () => {
-  const user = userEvent.setup();
-  const server = serveDraft(RAW_FT_SAVED);
-  await toReviewOfFile(user);
-  server.loses = 'recheck';
-  await press(user, 'Check again');
-  await screen.findByText(NETWORK_ERROR);
-  server.loses = 'upload';
-  await press(user, 'Change matches');
-  pick('DATA 1', 'Data 1');
-  await press(user, 'Check file');                          // never arrives: the draft has the other one
-  await inReview();
-  expect(server.check!.id).toBe('check-2');
-  expect(screen.getByText(NOT_SAVED)).toBeTruthy();
-});
-
 describe('the last step', () => {
   const LOADING = 'Loading the review…';
   const LOAD_FAILED = "Couldn't load the review.";
@@ -1195,5 +1185,313 @@ describe('the last step', () => {
     expect(await screen.findByText(
       'This move setup is gone. It may have expired after a day without changes. Start again.')).toBeTruthy();
     expect(create().disabled).toBe(true);
+  });
+});
+
+// ── Every answer that carries a check ────────────────────────────────
+
+describe('an answer with another check than the page has', () => {
+  const row = (serial_number: string) => ({ row: 4, serial_number, status: 'created', message: 'x' }) as unknown as ImportRowDetail;
+  const choice = () => screen.getByLabelText('Choice for sn1').querySelector('[aria-selected="true"]')?.textContent;
+  const withChoice = (check: ImportJobOut, picked: ClientChoice) => ({
+    ...check, options: { ...check.options, client_choices: { sn1: { choice: picked, from_client_id: 'c9' } } } }) as ImportJobOut;
+  const orders = (when: string, answers: (() => void)[]) => (when === 'first' ? answers : [...answers].reverse());
+
+  /** The page has check 1, whose row of another client has no choice yet. The draft has
+   *  check 2, for the same file: Check again got no answer. */
+  async function afterLostCheckAgain(user: User) {
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = [...FLAGGED, row('ONE')];
+    await toReviewOfFile(user);
+    server.details = [...FLAGGED, row('TWO')];
+    server.loses = 'recheck';
+    await press(user, 'Check again');
+    await screen.findByText(NETWORK_ERROR);
+    server.loses = null;
+    expect(screen.getByText('ONE')).toBeTruthy();
+    return server;
+  }
+
+  it.each(['first', 'last'])('counts the choices saved with it, when the answer to the ones before comes %s', async (when) => {
+    const user = userEvent.setup();
+    const server = await afterLostCheckAgain(user);
+    const [before, last] = [later<ImportJobOut>(), later<ImportJobOut>()];
+    api.putMoveSetupChoices.mockReturnValueOnce(before.promise).mockReturnValueOnce(last.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await user.click(screen.getByRole('tab', { name: /^Continue/ }));
+    server.check = withChoice(server.check!, 'continue');
+    for (const answer of orders(when, [
+      () => before.resolve(withChoice(server.check!, 'skip')), () => last.resolve(server.check!),
+    ])) await act(async () => { answer(); });
+    expect(screen.getByText('TWO')).toBeTruthy();
+    expect(choice()).toMatch(/^Continue/);
+    expect(button('Next').disabled).toBe(false);
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();        // the same file, checked again
+    expect(button('Change matches').disabled).toBe(false);
+    await back(user, 'Step 1 of 5 · The move');
+    await next(user, 'Step 2 of 5 · From-To assets');
+    expect(choice()).toMatch(/^Continue/);
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it.each(['first', 'last'])('is dropped with a skip, when it comes %s', async (when) => {
+    const user = userEvent.setup();
+    const server = await afterLostCheckAgain(user);
+    const [saved, skipped] = [later<ImportJobOut>(), later<MoveSetupDraft>()];
+    api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+    api.patchMoveSetup.mockReturnValueOnce(skipped.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await press(user, 'Skip this step');
+    for (const answer of orders(when, [
+      () => saved.resolve(withChoice(server.check!, 'skip')),
+      () => skipped.resolve({ ...server.stored(), payload: { ...server.stored().payload!, assets: null } }),
+    ])) await act(async () => { answer(); });
+    await heading('Step 3 of 5 · Crates');
+    await back(user, 'Step 2 of 5 · From-To assets');
+    expect(screen.queryByText('Upload a different file')).toBeNull();
+    expect(button('Next').disabled).toBe(true);
+  });
+
+  it.each(['first', 'last'])('makes way for a new upload, when it comes %s', async (when) => {
+    const user = userEvent.setup();
+    const server = await afterLostCheckAgain(user);
+    const [saved, uploaded] = [later<ImportJobOut>(), later<ImportJobOut>()];
+    api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+    api.uploadMoveSetupAssets.mockReturnValueOnce(uploaded.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await back(user, 'Step 1 of 5 · The move');
+    await next(user, 'Step 2 of 5 · From-To assets');
+    await press(user, 'Change matches');
+    pick('DATA 1', 'Data 1');
+    await press(user, 'Check file');
+    const second = server.check!;
+    for (const answer of orders(when, [
+      () => saved.resolve(withChoice(second, 'skip')), () => uploaded.resolve({ ...checked(4), id: 'new', filename: 'new.xlsx' }),
+    ])) await act(async () => { answer(); });
+    await inReview();
+    expect(screen.getByText('Review · new.xlsx')).toBeTruthy();
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    expect(screen.queryByText(NOT_SAVED)).toBeNull();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it.each(['first', 'last'])('makes way for Check again, when it comes %s', async (when) => {
+    const user = userEvent.setup();
+    const server = await afterLostCheckAgain(user);
+    const [saved, again] = [later<ImportJobOut>(), later<ImportJobOut>()];
+    api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+    api.recheckMoveSetupAssets.mockReturnValueOnce(again.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await press(user, 'Check again');
+    const second = withChoice(server.check!, 'skip');
+    server.details = [row('THREE')];
+    const third = server.start(second.filename, server.check!.options);
+    for (const answer of orders(when, [() => saved.resolve(second), () => again.resolve(third)])) await act(async () => { answer(); });
+    expect(screen.getByText('THREE')).toBeTruthy();
+    expect(screen.queryByText('TWO')).toBeNull();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  /** The page waits for check 1, and the draft gets check 2, from an upload that landed late. */
+  async function waiting(user: User) {
+    const server = serveDraft(RAW_FT_SAVED);
+    await toAssets(user);
+    await drop(user, sheetFile(RAW_FT));
+    api.uploadMoveSetupAssets.mockImplementationOnce(async (_id: string, f: File) => {
+      server.check = { ...server.start(f.name, {}), status: 'running', results: null };
+      return server.check;
+    });
+    await press(user, 'Check file');
+    await screen.findByText('Checking the file…');
+    server.details = [row('TWO')];
+    const finished = server.start('other.xlsx', {});
+    server.check = { ...finished, status: 'running', results: null };
+    return { server, finished };
+  }
+
+  it('is waited for, when it comes while the page waits for its own', async () => {
+    const user = userEvent.setup();
+    const { server, finished } = await waiting(user);
+    await waitFor(() => expect(api.getMoveSetupCheck).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    expect(button('Next').disabled).toBe(true);
+    server.check = finished;
+    expect(await screen.findByText('TWO', undefined, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByText('Review · other.xlsx')).toBeTruthy();
+    expect(screen.queryByText(/^Not saved/)).toBeNull();      // those were about the file of check 1
+    expect(button('Next').disabled).toBe(false);
+    const calls = api.getMoveSetupCheck.mock.calls.length;
+    await settle(1700);
+    expect(api.getMoveSetupCheck).toHaveBeenCalledTimes(calls);
+  }, 10000);
+
+  it.each(['first', 'last'])('from a poll is dropped with a skip, when it comes %s', async (when) => {
+    const user = userEvent.setup();
+    const { server, finished } = await waiting(user);
+    const [polled, skipped] = [later<ImportJobOut>(), later<MoveSetupDraft>()];
+    api.getMoveSetupCheck.mockReturnValueOnce(polled.promise);
+    await waitFor(() => expect(api.getMoveSetupCheck).toHaveBeenCalled(), { timeout: 3000 });
+    api.patchMoveSetup.mockReturnValueOnce(skipped.promise);
+    await press(user, 'Skip this step');
+    for (const answer of orders(when, [
+      () => polled.resolve(finished),
+      () => skipped.resolve({ ...server.stored(), payload: { ...server.stored().payload!, assets: null } }),
+    ])) await act(async () => { answer(); });
+    await heading('Step 3 of 5 · Crates');
+    await back(user, 'Step 2 of 5 · From-To assets');
+    expect(screen.queryByText('Upload a different file')).toBeNull();
+    expect(button('Next').disabled).toBe(true);
+  });
+
+  it.each(['match', 'Upload'])('is shown, and an upload it is not for keeps its error, in the %s card', async (card) => {
+    const user = userEvent.setup();
+    const server = await afterLostCheckAgain(user);
+    server.loses = 'upload';
+    if (card === 'match') {
+      await press(user, 'Change matches');
+      pick('DATA 1', 'Data 1');
+    } else {
+      await press(user, 'Upload a different file');
+      await drop(user, sheetFile(RAW_FT, 'v2.xlsx'));
+    }
+    await press(user, 'Check file');                          // never arrives
+    const error = await screen.findByText(NETWORK_ERROR);
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    if (card === 'match') {
+      expect(error.closest('.imp-card')).toBe(matchCard());
+      expect(comboOf('DATA 1').value).toBe('Data 1');
+      await press(user, 'Back');
+    } else {
+      expect(screen.getByText('v2.xlsx')).toBeTruthy();       // there to send again
+      await press(user, 'Keep the current file');
+    }
+    expect(screen.queryByText(NETWORK_ERROR)).toBeNull();
+    expect(screen.getByText('TWO')).toBeTruthy();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+  });
+
+  it.each(['alone', 'first', 'last'])("from Check again never gets the lines of the file before (a choice's answer: %s)", async (when) => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = [...FLAGGED, row('ONE')];
+    await toReviewOfFile(user);
+    server.loses = 'upload';
+    await press(user, 'Change matches');
+    pick('DATA 1', 'Data 1');
+    await press(user, 'Check file');
+    await screen.findByText(NETWORK_ERROR);                   // asked: not taken
+    server.loses = null;
+    server.land();
+    await press(user, 'Back');
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();         // still check 1
+    const [saved, again] = [later<ImportJobOut>(), later<ImportJobOut>()];
+    if (when !== 'alone') {
+      api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+      await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    }
+    api.recheckMoveSetupAssets.mockReturnValueOnce(again.promise);
+    await press(user, 'Check again');
+    const second = server.check!;
+    server.details = [row('THREE')];
+    const third = server.start(second.filename, second.options);
+    for (const answer of when === 'alone' ? [() => again.resolve(third)] : orders(when, [
+      () => saved.resolve(withChoice(second, 'skip')), () => again.resolve(third),
+    ])) await act(async () => { answer(); });
+    expect(screen.getByText('THREE')).toBeTruthy();
+    expect(screen.queryByText(/^Not saved/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change matches' })).toBeNull();
+    expect(button('Next').disabled).toBe(false);
+    // the matches that upload saved are the ones for the next file
+    await press(user, 'Upload a different file');
+    await drop(user, sheetFile(RAW_FT, 'v3.xlsx'));
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+  });
+
+  it('of the check the page has says nothing of an upload of the same file', async () => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = FLAGGED;
+    await toReviewOfFile(user);
+    const first = server.check!;
+    const saved = later<ImportJobOut>();
+    api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await press(user, 'Change matches');
+    server.loses = 'answer';
+    server.offline = true;
+    await press(user, 'Check file');                          // with the same matches
+    await screen.findByText(UNKNOWN);
+    await act(async () => { saved.resolve(withChoice(first, 'skip')); });
+    expect(screen.getByText(UNKNOWN)).toBeTruthy();
+    await press(user, 'Back');
+    expect(button('Next').disabled).toBe(true);
+  });
+
+  it('that is not for an upload nothing is known of leaves that unknown', async () => {
+    const user = userEvent.setup();
+    const server = await afterLostCheckAgain(user);
+    const saved = later<ImportJobOut>();
+    api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await press(user, 'Change matches');
+    pick('DATA 1', 'Data 1');
+    server.loses = 'upload';
+    server.offline = true;
+    await press(user, 'Check file');
+    await screen.findByText(UNKNOWN);
+    await act(async () => { saved.resolve(withChoice(server.check!, 'skip')); });
+    expect(screen.getByText(UNKNOWN)).toBeTruthy();
+    await press(user, 'Back');
+    expect(screen.getByText(UNKNOWN)).toBeTruthy();
+    expect(button('Next').disabled).toBe(true);
+    server.offline = false;
+    await press(user, 'Try again');
+    expect(await screen.findByText(NETWORK_ERROR)).toBeTruthy();       // now it is known: not taken
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    await press(user, 'Keep the current file');
+    expect(screen.getByText('TWO')).toBeTruthy();
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
+  });
+
+  it('from Check again keeps the lines of a file whose name the server has in another way', async () => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    await toAssets(user);
+    await drop(user, sheetFile(RAW_FT, 'Acme "FT".xlsx'));
+    server.loses = 'answer';                                  // and it is recognized without one
+    await press(user, 'Check file');
+    await inReview();
+    expect(screen.queryByText(NETWORK_ERROR)).toBeNull();
+    await waitFor(() => expect(api.getMoveSetup).toHaveBeenCalledTimes(1));      // the matches it saved
+    await press(user, 'Check again');
+    await waitFor(() => expect(button('Check again').disabled).toBe(false));
+    expect(api.recheckMoveSetupAssets).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(NOT_SAVED)).toBeTruthy();
+    expect(button('Change matches').disabled).toBe(false);
+    expect(api.getMoveSetup).toHaveBeenCalledTimes(1);        // and this saves none
+  });
+
+  it('tells what became of an upload nothing was known of', async () => {
+    const user = userEvent.setup();
+    const server = serveDraft(RAW_FT_SAVED);
+    server.details = [...FLAGGED, row('ONE')];
+    await toReviewOfFile(user);
+    const saved = later<ImportJobOut>();
+    api.putMoveSetupChoices.mockReturnValueOnce(saved.promise);
+    await user.click(screen.getByRole('tab', { name: 'Skip' }));
+    await press(user, 'Change matches');
+    pick('DATA 1', 'Data 1');
+    server.details = [...FLAGGED, row('TWO')];
+    server.loses = 'answer';
+    server.offline = true;
+    await press(user, 'Check file');
+    await screen.findByText(UNKNOWN);
+    await press(user, 'Back');
+    await act(async () => { saved.resolve(withChoice(server.check!, 'skip')); });
+    expect(screen.queryByText(UNKNOWN)).toBeNull();
+    expect(screen.getByText('TWO')).toBeTruthy();
+    expect(screen.getByText('Not saved: iDRAC IP')).toBeTruthy();
+    expect(button('Next').disabled).toBe(false);
   });
 });

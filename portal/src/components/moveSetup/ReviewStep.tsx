@@ -42,8 +42,8 @@ interface Props {
   form: InitiativeFormState;
   lookups: MoveSetupLookups;
   assetJob: ImportJobOut | null;
-  /** The draft has this check, or none, and not the page's. */
-  onCheck: (check: ImportJobOut | null) => void;
+  /** The draft has this check, or none. `asked` is the page's check when it was asked for. */
+  onCheck: (check: ImportJobOut | null, asked: string | null) => void;
   onBack: () => void;
   onFinished: () => void;
 }
@@ -94,10 +94,11 @@ export default function ReviewStep({
         if (!alive) return;
         onDraft(fresh);
         const named = fresh.payload?.assets?.check_job_id ?? null;
-        if (named !== (assetJob?.id ?? null)) {
+        const asked = assetJob?.id ?? null;
+        if (named !== asked) {
           const check = named === null ? null : await getMoveSetupCheck(draft.id);
           if (!alive) return;
-          onCheck(check);
+          onCheck(check, asked);
         }
         setReadError('');
       } catch (err) {
@@ -114,7 +115,7 @@ export default function ReviewStep({
   const loadFailure = readError || (!reading && !isDrafts ? LOAD_FAILED : '');
   const loaded = !reading && !loadFailure;
   const checking = loaded && assetJob !== null && jobIsActive(assetJob);
-  useCheckPoll(draft.id, checking, onCheck, (err) => setReadError(loadError(err)));
+  useCheckPoll(draft.id, checking ? assetJob.id : null, onCheck, (err) => setReadError(loadError(err)));
 
   useEffect(() => {
     if (!running || pollError) return undefined;

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -31,16 +31,16 @@ const DONE = job({ status: 'completed', processed_rows: 2, results: { summary: {
   { row: 3, serial_number: 'sn-2', status: 'created', message: 'Asset added to move' },
 ] } });
 
-function Harness({ onNext = vi.fn(), onSkip = vi.fn(async () => {}), start = null, setJob: given }: {
+function Harness({ onNext = vi.fn(), onSkip = vi.fn(async () => {}), start = null, onTake }: {
   onNext?: () => void; onSkip?: () => Promise<void>;
-  start?: ImportJobOut | null; setJob?: Dispatch<SetStateAction<ImportJobOut | null>>;
+  start?: ImportJobOut | null; onTake?: () => void;
 }) {
-  const [current, setJob] = useState<ImportJobOut | null>(start);
   const [draft, setDraft] = useState<MoveSetupDraft | null>(DRAFT);
   const assetsFile = useAssetsFile(draft, setDraft, true);
+  useEffect(() => { if (start) assetsFile.take(start); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <MemoryRouter>
-      <AssetsStep draft={draft!} job={current} setJob={given ?? setJob} assetsFile={assetsFile} onBack={vi.fn()}
+      <AssetsStep draft={draft!} assetsFile={onTake ? { ...assetsFile, take: onTake } : assetsFile} onBack={vi.fn()}
                   onSkip={onSkip} onNext={onNext} />
     </MemoryRouter>
   );
@@ -151,13 +151,13 @@ it('stops polling on unmount and drops a response that lands after it', async ()
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let resolve!: (j: ImportJobOut) => void;
   api.getMoveSetupCheck.mockReturnValue(new Promise<ImportJobOut>((r) => { resolve = r; }));
-  const setJob = vi.fn();
-  const { unmount } = render(<Harness start={job({ status: 'running' })} setJob={setJob} />);
+  const onTake = vi.fn();
+  const { unmount } = render(<Harness start={job({ status: 'running' })} onTake={onTake} />);
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(api.getMoveSetupCheck).toHaveBeenCalledWith('d1');
   unmount();
   await act(async () => { resolve(DONE); await vi.advanceTimersByTimeAsync(6000); });
-  expect(setJob).not.toHaveBeenCalled();
+  expect(onTake).not.toHaveBeenCalled();
   expect(api.getMoveSetupCheck).toHaveBeenCalledTimes(1);
 });
 

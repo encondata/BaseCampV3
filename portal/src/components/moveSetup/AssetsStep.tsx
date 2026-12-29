@@ -4,14 +4,12 @@
  *  background check that page runs (no move yet); the review matches that
  *  page — counts, per-row list, Fix make/model — and Check again re-checks
  *  the whole file. Rows that still need review are not imported.
- *  The file and its matches are the page's (useAssetsFile). While there is no
+ *  The file, its matches and its check are the page's (useAssetsFile). While there is no
  *  telling whether an upload was taken, the check the page has can't be used. */
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useAuth } from '../../auth/AuthContext';
-import {
-  putMoveSetupChoices, recheckMoveSetupAssets, type ClientChoice, type ImportJobOut, type MoveSetupDraft,
-} from '../../lib/api';
+import { putMoveSetupChoices, type ClientChoice, type MoveSetupDraft } from '../../lib/api';
 import {
   CHOICES_HINT, checkClientId, choiceMap, choicesKey, conflictSerials, countDetails,
   IMPORT_ERRORS, jobFailure, jobIsActive,
@@ -31,16 +29,10 @@ import { useSkip } from './useSkip';
 
 const UNKNOWN = "We couldn't tell whether the file was uploaded.";
 
-/** An answer about a check, which can come late: for the check the page has now, or for none. */
-const ifCurrent = (next: ImportJobOut) => (current: ImportJobOut | null) =>
-  (current?.id === next.id ? next : current);
-
 interface Props {
   draft: MoveSetupDraft;
   /** the move's client, resolved from the draft's client id */
   clientName?: string | null;
-  job: ImportJobOut | null;
-  setJob: Dispatch<SetStateAction<ImportJobOut | null>>;
   assetsFile: ReturnType<typeof useAssetsFile>;
   onBack: () => void;
   onSkip: () => Promise<void>;
@@ -48,10 +40,10 @@ interface Props {
 }
 
 export default function AssetsStep({
-  draft, clientName, job, setJob, assetsFile, onBack, onSkip, onNext,
+  draft, clientName, assetsFile, onBack, onSkip, onNext,
 }: Props) {
   const { can } = useAuth();
-  const { convert, setup, isLost } = assetsFile;
+  const { check: job, take, convert, setup, isLost } = assetsFile;
   const [matching, setMatching] = useState(false);            // the match card is open
   // the Upload card is shown over the Review: for another file, or to send the one in the page again
   const [replacing, setReplacing] = useState<'other' | 'again' | null>(null);
@@ -84,18 +76,17 @@ export default function AssetsStep({
   }, [storedKey]);
 
   const active = job !== null && jobIsActive(job);
-  useCheckPoll(draft.id, active, (next) => setJob(ifCurrent(next)), (err) => setError(moveSetupError(err)));
+  useCheckPoll(draft.id, active ? job.id : null,
+               (next, asked) => take(next, { asked }), (err) => setError(moveSetupError(err)));
 
-  /** Get a check and show it. `fn` gives null when there is none to get. */
-  const run = async (fn: () => Promise<ImportJobOut | null>) => {
+  /** Get a check, and show it. `fn` gives false when there is none to get. */
+  const run = async (fn: () => Promise<boolean>) => {
     // the file on the Upload card stays there, if it turns out that it has to be sent again
     if (isLost && !matching && job?.status === 'completed') setReplacing('again');
     setBusy(true);
     setError('');
     try {
-      const next = await fn();
-      if (!next) return;
-      setJob(next);
+      if (!(await fn())) return;
       setReplacing(null);
       setMatching(false);
     } catch (err) {
@@ -105,7 +96,7 @@ export default function AssetsStep({
     }
   };
 
-  const checkFile = () => void run(() => assetsFile.send(job?.id));
+  const checkFile = () => void run(assetsFile.send);
   const openMatch = () => {
     setError('');
     setMatching(true);
@@ -151,7 +142,7 @@ export default function AssetsStep({
     try {
       const updated = await putMoveSetupChoices(draft.id, payload);
       if (save !== lastSave.current) return;
-      setJob(ifCurrent(updated));      // what counts as saved is what the server stored, not what was sent
+      take(updated, { asked: job!.id });      // what counts as saved is what the server stored, not what was sent
       setChoicesError('');
     } catch (err) {
       if (save === lastSave.current) setChoicesError(moveSetupError(err));
@@ -162,7 +153,7 @@ export default function AssetsStep({
     <div className="imp-load-failed">
       <p className="pf-error">{UNKNOWN}</p>
       <button type="button" className="mini-btn" disabled={locked}
-              onClick={() => void run(() => assetsFile.askAgain(job?.id))}>
+              onClick={() => void run(assetsFile.askAgain)}>
         Try again
       </button>
     </div>
@@ -251,7 +242,7 @@ export default function AssetsStep({
                         clientId={draftClient} clientName={clientName} />
           <div className="imp-card-foot">
             <button className="mini-btn" type="button" disabled={locked}
-                    onClick={(e) => { if (e.detail < 2) void run(() => recheckMoveSetupAssets(draft.id)); }}>
+                    onClick={(e) => { if (e.detail < 2) void run(assetsFile.recheck); }}>
               {busy ? 'Checking…' : 'Check again'}
             </button>
             {counts.review + counts.error > 0 && (

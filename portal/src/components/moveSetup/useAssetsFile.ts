@@ -4,16 +4,20 @@
  * what was said of the one that was checked. The client's own file never
  * leaves the browser: `send` uploads the cleaned copy.
  *
- * An upload can get no answer and still be taken, and the draft has its check
- * then. So the server is asked which check the draft has, and while that gets
- * no answer either, `isLost` says that the page's own may be an old one. An
- * answer can be lost elsewhere too, or an upload be taken after that question,
- * so the last step looks at the draft's check once more (`onOtherCheck`).
+ * It holds the draft's file check too, as far as the page knows it. Several
+ * things answer with a check: an upload, Check again, a save of choices, a
+ * poll, the last step. An answer can be lost, and the draft then has a check
+ * the page doesn't know of, which the next answer brings. So `take` gets all of
+ * them, and sets the check and what is said of its file together.
+ *
+ * After an upload without an answer the server is asked which check the draft
+ * has. While that gets no answer either, `isLost` says that the page's own may
+ * be an old one.
  */
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react';
 
 import {
-  ApiError, getMoveSetup, getMoveSetupCheck, uploadMoveSetupAssets,
+  ApiError, getMoveSetup, getMoveSetupCheck, recheckMoveSetupAssets, uploadMoveSetupAssets,
   type FtMatches, type FtUpload, type ImportJobOut, type MoveSetupDraft,
 } from '../../lib/api';
 import { compareOrdinal } from '../../lib/naturalSort';
@@ -21,18 +25,31 @@ import { useRawFtConvert } from '../bulk/rawFt/useRawFtConvert';
 import { matchLines, type MatchLines } from '../imports/FtFileNotes';
 import { useFtSetup } from '../imports/useFtSetup';
 
-/** A file that was sent: how it was matched, and its options. */
+/** A file that was sent: how it was matched, its options, and whether it is still the one in the page. */
 interface SentFile {
   lines: MatchLines | null;
   mode: string;
   generateSerials: boolean;
   key: string;
+  isHere: boolean;
 }
 
+/** What the page knows of the draft's check, in one state so that its parts always agree. */
+interface Known {
+  check: ImportJobOut | null;
+  /** The file it is for; null when the page can't tell. */
+  file: SentFile | null;
+  /** Uploads that got no answer, the last one first, while there is no telling whether the
+   *  server took one. `error` is what to say if it did not. */
+  lost: { files: SentFile[]; error: unknown } | null;
+}
+const NOTHING: Known = { check: null, file: null, lost: null };
+const idOf = ({ check }: Known) => check?.id ?? null;
+
 /** What a file was sent with, to tell which one a check is for. The server keeps the names in
- *  an order of its own. */
+ *  an order of its own, and a browser sends a quote in the file's name as %22. */
 const sentKey = (name: string, mode?: string, generateSerials?: boolean, names: FtUpload['names'] = {}) =>
-  JSON.stringify([name, mode, generateSerials, Object.entries(names).sort(([a], [b]) => compareOrdinal(a, b))]);
+  JSON.stringify([name.replaceAll('"', '%22'), mode, generateSerials, Object.entries(names).sort(([a], [b]) => compareOrdinal(a, b))]);
 const checkKey = ({ filename, options }: ImportJobOut) =>
   sentKey(filename, options.make_model_mode, options.generate_serials, options.ft_names);
 
@@ -53,34 +70,39 @@ export function useAssetsFile(
   const convert = useRawFtConvert(setup.template, draft?.payload?.ft_matches ?? null);
   const [mode, setMode] = useState('fuzzy');
   const [generateSerials, setGenerateSerials] = useState(true);
-  // The file of the draft's check. `isHere` is whether it is still the one in the page.
-  const [checked, setChecked] = useState<(SentFile & { isHere: boolean }) | null>(null);
-  // Uploads that got no answer, the last one first, while there is no telling whether the
-  // server took one. `error` is what to say if it did not.
-  const [lost, setLost] = useState<{ files: SentFile[]; error: unknown } | null>(null);
+  const [known, setKnown] = useState(NOTHING);
+  const checkId = idOf(known);
 
   const lines = matchLines(convert);
 
   const onFile = (file: File | null) => {
-    setChecked((c) => c && { ...c, isHere: false });
+    setKnown((now) => ({ ...now, file: now.file && { ...now.file, isHere: false } }));
     void convert.onFile(file);
   };
 
-  const onTaken = (sent: SentFile) => {
-    setLost(null);
-    setChecked({ ...sent, isHere: convert.file !== null });
-    setup.readSaved();
+  /** Every answer that carries a check ends here.
+   *  `asked` is the check the page had when it asked, or null for none. With another one now, or
+   *  none, the answer comes too late and is dropped. It goes by that and not by the answer's own
+   *  id, which can be one the page doesn't know yet. Left out for an upload and Check again: the
+   *  step is locked until they answer, so nothing on the page is newer.
+   *  `sent` is the file the check is for, when that is known. */
+  const take = (check: ImportJobOut, { asked, sent }: { asked?: string | null; sent?: SentFile } = {}) => {
+    const key = checkKey(check);
+    // the draft has the matches that came with a file: with this one, or with one the page doesn't know
+    if (sent || (check.id !== checkId && key !== known.file?.key)) setup.readSaved();
+    setKnown((now) => {
+      if (asked !== undefined && asked !== idOf(now)) return now;
+      if (check.id === idOf(now) && !sent) return { ...now, check };
+      const found = sent ?? now.lost?.files.find((f) => f.key === key);
+      const file = found ?? (now.file?.key === key ? now.file : null);      // or the same file, checked again
+      // with the key as the server has it, for the next Check again
+      return { check, file: file && { ...file, key }, lost: found ? null : now.lost };
+    });
   };
 
-  /** The draft has another check than the page's. If it is the same file, checked again, what was
-   *  said of that still holds; if it is another one, it doesn't. */
-  const onOtherCheck = useCallback(
-    (check: ImportJobOut) => setChecked((c) => (c?.key === checkKey(check) ? c : null)), []);
-
-  /** Ask which check the draft has, after uploads without an answer. One that isn't the page's
-   *  (`checkId`) is for one of `files`, and is given. Without one, or without an answer to
-   *  this either, it fails with the upload's own error. */
-  const settle = async (files: SentFile[], error: unknown, checkId?: string): Promise<ImportJobOut> => {
+  /** Ask which check the draft has, after uploads without an answer. Unless it is for one of
+   *  `files`, this fails with the upload's own error; so it does without an answer to this either. */
+  const settle = async (files: SentFile[], error: unknown) => {
     let check: ImportJobOut | null;
     try {
       check = await getMoveSetupCheck(draftId!).catch((err) => {
@@ -88,65 +110,68 @@ export function useAssetsFile(
         throw err;
       });
     } catch {
-      setLost({ files, error });
+      setKnown((now) => ({ ...now, lost: { files, error } }));
       throw error;
     }
-    if (!check || check.id === checkId) {
-      setLost(null);
+    const other = check?.id === checkId ? null : check;
+    const sent = other ? files.find((f) => f.key === checkKey(other)) : undefined;
+    if (other) take(other, { sent });
+    if (!sent) {
+      setKnown((now) => ({ ...now, lost: null }));
       throw error;
     }
-    const key = checkKey(check);
-    const taken = files.find((f) => f.key === key);
-    if (taken) onTaken(taken);
-    else {
-      setLost(null);
-      onOtherCheck(check);
-    }
-    return check;
+    return true;
   };
 
-  /** Gives the file's check, or null when there is no file to send. `checkId` is the check the page has. */
-  const send = async (checkId?: string): Promise<ImportJobOut | null> => {
+  /** Send the file to be checked. False when there is none to send. */
+  const send = async () => {
     const cleaned = convert.upload();
-    if (!draftId || !cleaned) return null;
-    const sent = { lines, mode, generateSerials, key: sentKey(cleaned.file.name, mode, generateSerials, cleaned.ft.names) };
+    if (!draftId || !cleaned) return false;
+    const key = sentKey(cleaned.file.name, mode, generateSerials, cleaned.ft.names);
+    const sent = { lines, mode, generateSerials, key, isHere: true };
     let check: ImportJobOut;
     try {
       check = await uploadMoveSetupAssets(draftId, cleaned.file, { makeModelMode: mode, generateSerials, ft: cleaned.ft });
     } catch (err) {
       // the server's own answer: not taken
       if (err instanceof ApiError && !GATEWAY.includes(err.status)) throw err;
-      return settle([sent, ...(lost?.files ?? [])], err, checkId);
+      return settle([sent, ...(known.lost?.files ?? [])], err);
     }
-    onTaken(sent);
-    return check;
+    take(check, { sent });
+    return true;
   };
 
-  /** Ask again about the uploads without an answer; as `send`. */
-  const askAgain = async (checkId?: string) => (lost ? settle(lost.files, lost.error, checkId) : null);
+  /** Ask again about the uploads without an answer. */
+  const askAgain = async () => known.lost !== null && settle(known.lost.files, known.lost.error);
+
+  /** Check the draft's file again. */
+  const recheck = async () => {
+    take(await recheckMoveSetupAssets(draftId!));
+    return true;
+  };
 
   /** To send the checked file again with other matches: with the options it had. */
   const restoreOptions = () => {
-    if (!checked) return;
-    setMode(checked.mode);
-    setGenerateSerials(checked.generateSerials);
+    if (!known.file) return;
+    setMode(known.file.mode);
+    setGenerateSerials(known.file.generateSerials);
   };
 
   /** The step is skipped: the file goes, and the draft keeps its matches. */
   const drop = () => {
-    setChecked(null);
-    setLost(null);
+    setKnown(NOTHING);
     convert.reset();
   };
 
   return {
     setup, convert, lines, mode, setMode, generateSerials, setGenerateSerials,
+    check: known.check,
     /** The lines of the file that was checked, for its Review. */
-    checkedLines: checked?.lines ?? null,
+    checkedLines: known.file?.lines ?? null,
     /** The file in the page is the one that was checked. */
-    isCheckedHere: checked?.isHere ?? false,
+    isCheckedHere: known.file?.isHere ?? false,
     /** An upload may have been taken, so the check the page has may not be the draft's. */
-    isLost: lost !== null,
-    onFile, send, askAgain, onOtherCheck, restoreOptions, drop,
+    isLost: known.lost !== null,
+    onFile, take, send, askAgain, recheck, restoreOptions, drop,
   };
 }

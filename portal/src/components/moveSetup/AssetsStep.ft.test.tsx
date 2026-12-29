@@ -75,14 +75,13 @@ function serve(saved: FtMatches | null = null, status: ImportJobOut['status'] = 
 /** The page around the step: it has the draft, the check and the file, and can leave the step and come back. */
 function Page({ start, onSkip }: { start: MoveSetupDraft; onSkip: () => Promise<void> }) {
   const [draft, setDraft] = useState<MoveSetupDraft | null>(start);
-  const [job, setJob] = useState<ImportJobOut | null>(null);
   const [isOpen, setOpen] = useState(true);
   const assetsFile = useAssetsFile(draft, setDraft, isOpen);
   return (
     <MemoryRouter>
       <button type="button" onClick={() => setOpen(!isOpen)}>Leave or return</button>
       {isOpen && (
-        <AssetsStep draft={draft!} job={job} setJob={setJob} assetsFile={assetsFile} clientName="Acme"
+        <AssetsStep draft={draft!} assetsFile={assetsFile} clientName="Acme"
                     onBack={vi.fn()} onSkip={onSkip} onNext={vi.fn()} />
       )}
     </MemoryRouter>
