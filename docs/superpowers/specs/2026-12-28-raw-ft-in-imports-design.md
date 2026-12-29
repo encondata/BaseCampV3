@@ -152,6 +152,11 @@ What happens to them:
 
 Every other skipped column is kept.
 
+**Held back stays held back (call, added during the build).** A person can say that
+a second table is part of the list (section 3). A column that was held back before
+that stays held back after it, within the same visit, even when the added rows make
+it look harmless. It shows as Not saved, and a person can match it by hand.
+
 **Server check (call).** Before `put_object`, the two upload routes refuse a file
 that:
 
@@ -214,6 +219,36 @@ No rule gets every sheet right, so a person can say that the row we named belong
 the list. When that row holds titles, the header row right under it is named too. Both
 are then read as ordinary rows. The reading goes on from there, and stops again at the
 next row that looks like a header.
+
+**That table's DATA, MGMT and IP titles (call, added during the build).** Once a
+person says that, the columns under such a title in the second table are held back,
+whatever the list calls them. This is how the titles are found:
+
+- We look in the rows we named and in the three filled rows above them. Of those
+  three, a row with a cell that says exactly `DATA`, `MGMT` or `IP` always counts.
+  The others count only below the last asset, which is a row with a value under a
+  serial number heading of the list.
+- A title reaches the same columns as in a first table (section 2), but only the ones
+  this table uses, and none whose heading in it is one the importer accepts as ours.
+- In the rows we named, a cell that is a DATA, MGMT or IP name always counts for its
+  own column.
+
+A column held back this way shows as Not saved, and a person can match it by hand. One
+that was matched already keeps its match, with a line that names the row of the title.
+
+In these layouts the switch and port columns of the second table still go up **(call,
+accepted during the build)**. They show as Kept as extra, and Skip doesn't keep them
+out: the person has to take them out of the file first.
+
+- A title that isn't exactly `DATA`, `MGMT` or `IP` (`Data Ports`, `DATA 1`,
+  `Management`), with a number such as `DC1` in the same row, right over the list's
+  serial numbers.
+- The same title with that number in a row below it, such as a row of switch names.
+- A typed title that says more than `Data Ports` does (`Data connections to switch`),
+  with a blank row under it.
+- `DATA` more than three filled rows above the rows we named.
+- `DATA` merged over every column of the second table. It reads as the sheet's own
+  title, as it does over a first table.
 
 ### 4. The cleaned file
 
@@ -398,6 +433,15 @@ result with its own count. An updated row's message lists each change, such as
 **The asset's page on the move.** A From-To update block in Move Details with the
 date, whether the destination changed, and each old and new value. Hidden until an
 updated F-T changes the asset.
+
+### Deploying it
+
+Two slots that share one database: the import worker of the slot still on the old
+version can take an import made in the new portal. It doesn't fail. It sets statuses
+back to Loaded In System and empties the fields whose columns weren't in the file. So
+update both slots one right after the other, and import no From-To list and create no
+move in steps until the second one is done. If that one has to wait, stop its
+`import-worker` first; `deploy/stack/README.md` has the command.
 
 ## Constraints
 
