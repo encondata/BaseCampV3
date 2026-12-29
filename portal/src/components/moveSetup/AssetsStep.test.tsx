@@ -89,6 +89,19 @@ it('uploads, polls the check every 1.5 s, and unlocks Next once it completes', a
   expect(onNext).toHaveBeenCalled();
 });
 
+it.each([
+  [2, 40, '2 rows will be imported when the move is created, 40 unchanged'],
+  [1, 1, '1 row will be imported when the move is created, 1 unchanged'],
+  [0, 40, 'No changes in 40 rows'],
+  [0, 0, 'Nothing in this file will be imported'],
+])('names unchanged rows after the ones to import (%i and %i)', async (created, unchanged, text) => {
+  const rows = [...Array<'created'>(created).fill('created'), ...Array<'unchanged'>(unchanged).fill('unchanged')];
+  render(<Harness start={job({ status: 'completed', results: { summary: {}, details: rows.map((status, i) => (
+    { row: i + 2, serial_number: `sn-${i}`, status, message: status })) } })} />);
+  expect(document.querySelector('.imp-report-headline')?.textContent).toBe(text);
+  expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
 it('Check again queues a new check over the same file', async () => {
   const user = userEvent.setup();
   api.uploadMoveSetupAssets.mockResolvedValue(DONE);

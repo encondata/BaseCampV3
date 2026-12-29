@@ -24,6 +24,17 @@ export function countDetails(details: ImportRowDetail[]): ImportCounts {
   return counts;
 }
 
+/** The line above a finished check's rows. `ready` words the rows it would import, given as "12 rows";
+ *  the unchanged ones aren't among those and are named after them. Without any unchanged rows the line
+ *  is the one it always was, "1 rows" included. */
+export function checkHeadline(
+  importable: number, unchanged: number, ready: (rows: string) => string, nothing: string,
+): string {
+  if (unchanged === 0) return importable > 0 ? ready(`${importable} rows`) : nothing;
+  const rows = (n: number) => `${n} row${n === 1 ? '' : 's'}`;
+  return importable > 0 ? `${ready(rows(importable))}, ${unchanged} unchanged` : `No changes in ${rows(unchanged)}`;
+}
+
 /** The distinct (lower-cased) serials the check flagged as belonging to
  *  another client — one choice covers every row that repeats a serial. */
 export function conflictSerials(details: ImportRowDetail[]): string[] {

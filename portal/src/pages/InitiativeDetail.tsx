@@ -68,10 +68,11 @@ import {
 } from '../lib/api';
 import { ADMIN_RANK, SUPER_ADMIN_RANK } from '../lib/access';
 import { statusChip as chip } from '../lib/chips';
-import { relativeTime } from '../lib/format';
+import { longDate, relativeTime } from '../lib/format';
+import { ftChangesText } from '../lib/ftChanges';
 import {
   INITIATIVE_ERRORS, MOVE_ASSET_COLUMNS, MOVE_ASSET_EDIT_FIELDS, MOVE_ASSET_ERRORS,
-  initiativeCellText, moveAssetCellText, moveAssetProgress, moveAssetProgressFromCounts, moveAssetStatusBreakdown,
+  compareMoveAssetTimes, initiativeCellText, moveAssetCellText, moveAssetProgress, moveAssetProgressFromCounts, moveAssetStatusBreakdown,
   moveAssetStatusBreakdownFromCounts,
 } from '../lib/initiatives';
 import {
@@ -415,12 +416,8 @@ export default function InitiativeDetail() {
       return assetsHaystack(a).includes(q);
     });
     return filtered.sort((a, b) => {
-      // Timestamp columns sort by the real instant, not the locale date
-      // text (same rule as MoveDashboard's roster).
-      if (assetsSortKey === 'updated' || assetsSortKey === 'added') {
-        const field = assetsSortKey === 'updated' ? 'updated_at' : 'created_at';
-        return (Date.parse(a[field]) - Date.parse(b[field])) * assetsSortDir;
-      }
+      const byTime = compareMoveAssetTimes(a, b, assetsSortKey, assetsSortDir);
+      if (byTime !== null) return byTime;
       const aText = moveAssetCellText(a, assetsSortKey);
       const bText = moveAssetCellText(b, assetsSortKey);
       // Wave column: blank ('—', unwaved) always sorts last regardless of
@@ -701,10 +698,20 @@ export default function InitiativeDetail() {
       }
     }
     if (key === 'status') {
-      return (
+      const status = (
         <StatusHover entityType="initiative_asset" entityId={a.id} status={a.status}>
           {chip(a.status_label, a.status_color)}
         </StatusHover>
+      );
+      if (!a.ft_flagged) return status;
+      // Beside the status, not inside its hover: this chip has one of its own.
+      return (
+        <span className="idet-status-ft">
+          {status}
+          <span className="chip chip-wrap c-amber" title={ftChangesText(a.ft_changes)}>
+            FT updated {longDate(a.ft_updated_at)}
+          </span>
+        </span>
       );
     }
     if (key === 'asset_status') {

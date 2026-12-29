@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthContext';
 import { putMoveSetupChoices, type ClientChoice, type MoveSetupDraft } from '../../lib/api';
 import {
-  CHOICES_HINT, checkClientId, choiceMap, choicesKey, conflictSerials, countDetails,
+  CHOICES_HINT, checkClientId, checkHeadline, choiceMap, choicesKey, conflictSerials, countDetails,
   IMPORT_ERRORS, jobFailure, jobIsActive,
 } from '../../lib/moveAssetImport';
 import { moveSetupError } from '../../lib/moveSetup';
@@ -229,9 +229,9 @@ export default function AssetsStep({
                             ? () => { assetsFile.restoreOptions(); openMatch(); } : undefined} />
           )}
           <h2 className="imp-report-headline">
-            {importable > 0
-              ? `${importable} rows will be imported when the move is created`
-              : 'Nothing in this file will be imported'}
+            {checkHeadline(importable, counts.unchanged,
+                           (rows) => `${rows} will be imported when the move is created`,
+                           'Nothing in this file will be imported')}
           </h2>
           <ImportReport job={job} fixedTexts={fixedTexts} onFix={setFixTarget}
                         canAddModels={can('asset_models', 'add')}

@@ -37,3 +37,22 @@ it('says what a fixed group needs next', () => {
                        canChangeModels readyLabel="Ready — check again to apply" />);
   expect(screen.getByText('Ready — check again to apply')).toBeTruthy();
 });
+
+it.each(['validate', 'commit'] as const)('counts the unchanged rows in a chip of their own (%s)', (phase) => {
+  const again = { ...job, phase, results: { summary: {}, details: [
+    ...job.results!.details,
+    { row: 4, serial_number: 'sn-3', status: 'unchanged', message: 'No changes' },
+    { row: 5, serial_number: 'sn-4', status: 'unchanged', message: 'No changes' },
+  ] } } as ImportJobOut;
+  render(
+    <ImportReport job={again} fixedTexts={new Set()} onFix={vi.fn()} canAddModels canChangeModels />);
+  expect(screen.getByText('2 unchanged').className).toBe('chip c-slate');
+  const row = screen.getByText('sn-3').closest('.dir-row') as HTMLElement;
+  expect(row.querySelector('.chip')!.textContent).toBe('unchanged');
+  expect(row.querySelector('.chip')!.className).toBe('chip c-slate');
+  expect(row.textContent).toContain('No changes');
+
+  cleanup();
+  render(<ImportReport job={{ ...job, phase }} fixedTexts={new Set()} onFix={vi.fn()} canAddModels canChangeModels />);
+  expect(screen.queryByText(/unchanged/)).toBeNull();
+});

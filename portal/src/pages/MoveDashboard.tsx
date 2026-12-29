@@ -17,7 +17,7 @@ import {
   type InitiativeAssetRow, type InitiativeItem, type StatusValue,
 } from '../lib/api';
 import {
-  MOVE_ASSET_COLUMNS, moveAssetCellText, moveAssetProgress, moveAssetStatusBreakdown,
+  compareMoveAssetTimes, MOVE_ASSET_COLUMNS, moveAssetCellText, moveAssetProgress, moveAssetStatusBreakdown,
 } from '../lib/initiatives';
 import {
   ColumnMenu, EmptyClearFilters, FilterSummaryChip, passesColumnFilters,
@@ -236,13 +236,9 @@ export default function MoveDashboard() {
       return haystack(a).includes(q);
     });
     return filtered.sort((a, b) => {
-      // Timestamp columns sort by the real instant, not the locale date
-      // text (which would collapse same-day updates and sort wrong) —
-      // this is what makes "newest status update first" exact.
-      if (sortKey === 'updated' || sortKey === 'added') {
-        const field = sortKey === 'updated' ? 'updated_at' : 'created_at';
-        return (Date.parse(a[field]) - Date.parse(b[field])) * sortDir;
-      }
+      // by the instant: this is what makes "newest status update first" exact
+      const byTime = compareMoveAssetTimes(a, b, sortKey, sortDir);
+      if (byTime !== null) return byTime;
       const aText = moveAssetCellText(a, sortKey);
       const bText = moveAssetCellText(b, sortKey);
       if (sortKey === 'wave') {

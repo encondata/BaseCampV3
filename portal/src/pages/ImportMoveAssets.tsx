@@ -28,8 +28,8 @@ import {
   type ClientChoice, type FtMatches, type ImportJobOut, type InitiativeDetail,
 } from '../lib/api';
 import {
-  CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure, jobIsActive,
-  rowsPerSecond, type SpeedSample,
+  checkHeadline, CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure,
+  jobIsActive, rowsPerSecond, type SpeedSample,
 } from '../lib/moveAssetImport';
 import { clearHandedOffImportFile, peekHandedOffImportFile } from '../lib/importHandoff';
 import '../styles/directory.css';
@@ -342,10 +342,13 @@ export default function ImportMoveAssets() {
                   (d) => choices[d.serial_number.toLowerCase()] === 'continue').length;
                 const choicesDone = flagged.every((x) => choices[x]);
                 const committable = counts.created + counts.updated + continued;
+                // still worth importing: it stores this version of each row
+                const onlyUnchanged = committable === 0 && counts.unchanged > 0;
                 const skippable = counts.review + counts.error;
                 const headline = job.phase === 'validate'
-                  ? (committable > 0 ? `Ready to import ${committable} rows` : 'Nothing to import')
+                  ? checkHeadline(committable, counts.unchanged, (rows) => `Ready to import ${rows}`, 'Nothing to import')
                   : `Imported: ${counts.created} created, ${counts.updated} updated`
+                    + (counts.unchanged > 0 ? `, ${counts.unchanged} unchanged` : '')
                     + (counts.skipped > 0 ? `, ${counts.skipped} skipped` : '');
 
                 return (
@@ -388,12 +391,12 @@ export default function ImportMoveAssets() {
                     {job.phase === 'validate' && (
                       <div className="imp-card-foot">
                         <button className="btn-solid" type="button"
-                                disabled={busy || committable === 0 || !choicesDone}
+                                disabled={busy || (committable === 0 && !onlyUnchanged) || !choicesDone}
                                 onClick={() => void run(() => commitImportJob(
                                   job.id, flagged.length > 0
                                     ? Object.fromEntries(flagged.map((x) => [x, choices[x]]))
                                     : undefined))}>
-                          {busy ? 'Importing…' : `Import ${committable} rows`}
+                          {busy ? 'Importing…' : onlyUnchanged ? 'Import' : `Import ${committable} rows`}
                         </button>
                         {!choicesDone && <span className="page-hint">{CHOICES_HINT}</span>}
                         {counts.review > 0 && can('initiatives', 'change') && (

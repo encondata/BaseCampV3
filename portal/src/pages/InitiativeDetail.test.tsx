@@ -30,6 +30,7 @@ import type {
   AssetWatch, InitiativeAssetRow, InitiativeDetail as InitiativeDetailOut, InitiativePersonRow,
   StatusValue, UiPreferences,
 } from '../lib/api';
+import { longDate } from '../lib/format';
 import { LIST_FIT } from '../lib/listTools';
 import { ListPrefsFromAuth } from '../test/ListPrefsFromAuth';
 
@@ -940,6 +941,113 @@ it('assets list: the Location cell links to the container and truck', async () =
     .toBe('/logistics/containers?open=c1');
   expect(within(row).getByRole('link', { name: 'ATL1-T01' }).getAttribute('href'))
     .toBe('/logistics/trucks/t1');
+});
+
+/* ── what an updated From-To changed ──────────────────────────────── */
+
+const FT_AT = '2026-12-28T18:30:00Z';
+/** ASSET after an updated F-T changed it while it was past Loaded. */
+const FLAGGED: InitiativeAssetRow = {
+  ...ASSET, ft_updated_at: FT_AT, ft_location_changed: true, ft_flagged: true,
+  cable_info: '{"data_1": "sw1:eth1/1"}',
+  ft_changes: { job_id: 'j1', status: 'staged', fields: {
+    cable_info: { changed: true }, vendor_involved: { from: false, to: true },
+    destination_rack: { from: 'B1', to: 'B2' },
+  } },
+};
+const FT_CHIP = `FT updated ${longDate(FT_AT)}`;
+
+it('assets list: a flagged asset has the FT updated chip beside its status, with the changes on hover', async () => {
+  api.listInitiativeAssets.mockResolvedValue([FLAGGED]);
+  renderPage('assets');
+  const row = await assetRow();
+
+  const ftChip = within(row).getByText(FT_CHIP);
+  expect(ftChip.classList.contains('chip')).toBe(true);
+  expect(ftChip.classList.contains('c-amber')).toBe(true);
+  expect(ftChip.getAttribute('title'))
+    .toBe('Destination Rack: B1 → B2\nCable info changed\nVendor Involvement: No → Yes');
+  // in the status's own cell, but not under its hover card
+  const cell = within(row).getByText('Staged').closest('.cell') as HTMLElement;
+  expect(cell.contains(ftChip)).toBe(true);
+  expect(ftChip.closest('.status-hover')).toBeNull();
+  expect(cell.innerHTML).not.toContain('eth1/1');
+});
+
+it('assets list: no chip when the asset was not past Loaded, though an F-T changed it', async () => {
+  api.listInitiativeAssets.mockResolvedValue([{ ...FLAGGED, ft_flagged: false }]);
+  renderPage('assets');
+  const row = await assetRow();
+  expect(within(row).getByText('Staged')).toBeTruthy();
+  expect(within(row).queryByText(/FT updated/)).toBeNull();
+});
+
+it('assets list: no chip while the table is edited', async () => {
+  auth.maxRank = ADMIN_RANK;
+  const user = userEvent.setup();
+  api.listInitiativeAssets.mockResolvedValue([FLAGGED]);
+  renderPage('assets');
+  await screen.findByText(FT_CHIP);
+  await user.click(screen.getByRole('button', { name: 'Edit table' }));
+  expect(screen.queryByText(FT_CHIP)).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Edit table' }));
+  expect(screen.getByText(FT_CHIP)).toBeTruthy();
+});
+
+it('assets list: the Status filter and the CSV have the status alone, and the CSV both F-T columns', async () => {
+  const user = userEvent.setup();
+  api.listInitiativeAssets.mockResolvedValue([
+    FLAGGED, { ...ASSET, id: 'ia2', asset: { ...ASSET.asset, name: 'switch-02' } }]);
+  let blob: Blob | null = null;
+  const prevCreate = URL.createObjectURL, prevRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn((b: Blob) => { blob = b; return 'blob:x'; }) as unknown as typeof URL.createObjectURL;
+  URL.revokeObjectURL = vi.fn();
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  try {
+    renderPage('assets');
+    await screen.findByText(FT_CHIP);
+    await user.click(screen.getByRole('button', { name: 'Status column menu' }));
+    expect([...document.querySelectorAll('.colmenu-value')].map((el) => el.textContent)).toEqual(['Staged']);
+    await user.click(screen.getByRole('button', { name: 'Status column menu' }));
+
+    await user.click(screen.getByRole('button', { name: /Export/ }));
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blob as unknown as Blob);
+    });
+    const [heads, ...rows] = text.split('\n').map((line) => line.split(','));
+    const day = new Date(FT_AT).toLocaleDateString();
+    const column = (label: string) => rows.map((r) => r[heads.indexOf(label)]);
+    expect(column('Status')).toEqual(['Staged', 'Staged']);
+    // from the end: the cable info in between has commas of its own
+    expect(heads.slice(-2)).toEqual(['FT Updated', 'FT Location Changed']);
+    expect(rows.map((r) => r.slice(-2))).toEqual([[day, 'Yes'], ['—', '—']]);
+  } finally {
+    clickSpy.mockRestore();
+    URL.createObjectURL = prevCreate;
+    URL.revokeObjectURL = prevRevoke;
+  }
+});
+
+it('assets list: FT Updated sorts by the time, and rows without one stay last both ways', async () => {
+  const user = userEvent.setup();
+  const { MOVE_ASSET_COLUMNS } = await import('../lib/initiatives');
+  prefs.list_prefs = { initiative_assets: {
+    visible: ['asset_name', 'ft_updated', 'ft_location_changed'], seen: MOVE_ASSET_COLUMNS.map((c) => c.key),
+    order: [], sortKey: 'ft_updated', sortDir: 1,
+  } };
+  const at = (name: string, ft: string | null): InitiativeAssetRow => ({
+    ...ASSET, id: name, ft_updated_at: ft, asset: { ...ASSET.asset, name } });
+  api.listInitiativeAssets.mockResolvedValue([
+    at('never', null), at('13:00', '2026-12-28T13:00:00Z'), at('12:00', '2026-12-28T12:00:00Z')]);
+  renderPage('assets');
+  await screen.findByText('never');
+  const names = () => [...document.querySelectorAll('.idet-assets-list .dir-row')]
+    .map((r) => r.querySelector('.cell')!.textContent);
+  expect(names()).toEqual(['12:00', '13:00', 'never']);
+  await user.click(screen.getByRole('button', { name: /^FT Updated [▲▼]/ }));
+  await waitFor(() => expect(names()).toEqual(['13:00', '12:00', 'never']));
 });
 
 it("assets list: a rack cell opens the rack view, whose Export PDF names the move", async () => {

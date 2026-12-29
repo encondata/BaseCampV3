@@ -16,7 +16,9 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 
-import { ApiError, type FtMatches, type FtUpload, type ImportJobOut, type InitiativeDetail } from '../lib/api';
+import {
+  ApiError, type FtMatches, type FtUpload, type ImportJobOut, type ImportRowDetail, type InitiativeDetail,
+} from '../lib/api';
 import { longDate } from '../lib/format';
 import type { ImportReportFile } from '../lib/importReport';
 import { clearHandedOffImportFile, handOffImportFile, peekHandedOffImportFile } from '../lib/importHandoff';
@@ -262,6 +264,71 @@ it.each([
   }));
   await screen.findByText(shown);
   expect(screen.queryByRole('button', REPORT_BUTTON)).toBeNull();
+});
+
+/** Rows with these results, numbered from 2 on. */
+const results = (counts: Partial<Record<ImportRowDetail['status'], number>>) => {
+  const statuses = (Object.keys(counts) as ImportRowDetail['status'][]).flatMap(
+    (status) => Array.from({ length: counts[status]! }, () => status));
+  return { summary: {}, details: statuses.map((status, i): ImportRowDetail => (
+    { row: i + 2, serial_number: `SN${i + 2}`, status, message: status })) };
+};
+const headline = () => document.querySelector('.imp-report-headline')?.textContent;
+const importButton = () => screen.getByRole('button', { name: /^Import( \d+ rows)?$/ }) as HTMLButtonElement;
+
+describe('unchanged rows', () => {
+  it.each([
+    [{ created: 2, updated: 10, unchanged: 40 }, 'Ready to import 12 rows, 40 unchanged', 'Import 12 rows'],
+    [{ updated: 1, unchanged: 40, review: 3 }, 'Ready to import 1 row, 40 unchanged', 'Import 1 rows'],
+    [{ created: 2, review: 1 }, 'Ready to import 2 rows', 'Import 2 rows'],
+  ] as const)('are named after the rows to import: %o', async (counts, text, button) => {
+    await showJob(commitJob({ phase: 'validate', results: results(counts) }));
+    await screen.findByText('Review', { selector: '.eyebrow-sm' });
+    expect(headline()).toBe(text);
+    expect(importButton().textContent).toBe(button);
+    expect(importButton().disabled).toBe(false);
+  });
+
+  it('can be imported on their own: this version of each row is still stored', async () => {
+    api.commitImportJob.mockResolvedValue(commitJob({ results: results({ unchanged: 40 }) }));
+    await showJob(commitJob({ phase: 'validate', results: results({ unchanged: 40 }) }));
+    await screen.findByText('No changes in 40 rows');
+    expect(importButton().textContent).toBe('Import');
+    expect(importButton().disabled).toBe(false);
+    await userEvent.click(importButton());
+    await screen.findByText('Import complete');
+    expect(api.commitImportJob).toHaveBeenCalledWith('job-1', undefined);
+    expect(headline()).toBe('Imported: 0 created, 0 updated, 40 unchanged');
+  });
+
+  it("don't open Import while a flagged row has no choice", async () => {
+    const some = results({ unchanged: 3, conflict: 1 });
+    await showJob(commitJob({ phase: 'validate', results: some }));
+    await screen.findByText('No changes in 3 rows');
+    expect(importButton().disabled).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Skip all' }));
+    expect(importButton().disabled).toBe(false);
+    expect(importButton().textContent).toBe('Import');
+    await userEvent.click(screen.getByRole('button', { name: 'Continue all' }));
+    expect(headline()).toBe('Ready to import 1 row, 3 unchanged');
+    expect(importButton().textContent).toBe('Import 1 rows');
+  });
+
+  it('are not there: nothing to import stays so', async () => {
+    await showJob(commitJob({ phase: 'validate', results: results({ review: 2 }) }));
+    await screen.findByText('Nothing to import');
+    expect(importButton().disabled).toBe(true);
+    expect(importButton().textContent).toBe('Import 0 rows');
+  });
+
+  it.each([
+    [{ created: 3, updated: 2, unchanged: 40, skipped: 1 }, 'Imported: 3 created, 2 updated, 40 unchanged, 1 skipped'],
+    [{ created: 3, updated: 2 }, 'Imported: 3 created, 2 updated'],
+  ] as const)('are counted after the import: %o', async (counts, text) => {
+    await showJob(commitJob({ results: results(counts) }));
+    await screen.findByText('Import complete');
+    expect(headline()).toBe(text);
+  });
 });
 
 it('says what an interrupted import kept, how to finish it, and what to check after', async () => {

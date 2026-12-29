@@ -573,6 +573,15 @@
   margin: 0 auto;
 }
 
+/* ── move assets — the status with the FT updated chip beside it, or on a
+ *  line of its own under it where the column is too narrow for both ── */
+.idet-status-ft {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 6px;
+}
+
 /* ── move assets — verified-Yes green check (display mode only; CSV export
  *  and moveAssetCellText stay text-only) ── */
 .idet-verified-yes {

@@ -42,19 +42,19 @@ const REPORT_COLUMNS: ColumnDef[] = [
 /** row-status -> chip class, shared by the summary chips and the details
  *  list (matches the c-* chip idiom used across the portal). */
 export const STATUS_CHIP: Record<string, string> = {
-  created: 'c-green', updated: 'c-amber', review: 'c-slate', error: 'c-red',
+  created: 'c-green', updated: 'c-amber', unchanged: 'c-slate', review: 'c-slate', error: 'c-red',
   conflict: 'c-amber', skipped: 'c-slate',
 };
 
 /** summary-chip labels differ by phase — the validate report previews what
  *  WILL happen, the commit report says what DID happen. */
 export const PHASE_LABELS: Record<'validate' | 'commit',
-  { created: string; updated: string; review: string; error: string;
+  { created: string; updated: string; unchanged: string; review: string; error: string;
     conflict: string; skipped: string }> = {
-  validate: { created: 'will create', updated: 'will update',
+  validate: { created: 'will create', updated: 'will update', unchanged: 'unchanged',
               review: 'needs review', error: 'errors',
               conflict: 'belong to another client', skipped: 'skipped' },
-  commit: { created: 'created', updated: 'updated',
+  commit: { created: 'created', updated: 'updated', unchanged: 'unchanged',
             review: 'review skipped', error: 'errors',
             conflict: 'belong to another client', skipped: 'skipped' },
 };
@@ -133,6 +133,11 @@ export default function ImportReport({
         <span className="chip c-amber">
           <span className="dot" />{counts.updated} {labels.updated}
         </span>
+        {counts.unchanged > 0 && (
+          <span className="chip c-slate">
+            <span className="dot" />{counts.unchanged} {labels.unchanged}
+          </span>
+        )}
         <span className="chip c-slate">
           <span className="dot" />{counts.review} {labels.review}
         </span>

@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { InitiativeAssetRow, InitiativeItem, StatusValue } from './api';
 import {
-  buildInitiativeTree, COLLAPSED_KEY, derivedSpan, deviceListRows, formFromInitiative,
+  buildInitiativeTree, COLLAPSED_KEY, compareMoveAssetTimes, derivedSpan, deviceListRows, formFromInitiative,
   initiativeCellText, initiativePayload, initiativeSearchText, legendCategories,
-  MOVE_ASSET_EDIT_FIELDS, moveAssetCellText, moveAssetProgress, moveAssetStatusBreakdown,
+  MOVE_ASSET_COLUMNS, MOVE_ASSET_EDIT_FIELDS, moveAssetCellText, moveAssetProgress, moveAssetStatusBreakdown,
   nodeBlocks, partnerOptionsForRole, rackLayout, readCollapsed, ruSlot, sectionsForType,
   siteOptionsForClient, writeCollapsed,
 } from './initiatives';
@@ -1164,6 +1164,58 @@ describe('the shared collapsed set', () => {
     vi.stubGlobal('localStorage', undefined);
     expect(readCollapsed().size).toBe(0);
     expect(() => writeCollapsed(new Set(['a']))).not.toThrow();
+  });
+});
+
+describe('the From-To update columns', () => {
+  const updated = assetRow({ ft_updated_at: '2026-12-28T18:30:00Z', ft_location_changed: true });
+
+  it('are offered but off, with headers that fit a narrow column', () => {
+    const cols = MOVE_ASSET_COLUMNS.filter((c) => c.key.startsWith('ft_'));
+    expect(cols.map((c) => [c.key, c.label, c.short ?? c.label, c.default])).toEqual([
+      ['ft_updated', 'FT Updated', 'FT Updated', false],
+      ['ft_location_changed', 'FT Location Changed', 'Loc Changed', false],
+    ]);
+  });
+
+  it('read like the Updated column, and Yes or No', () => {
+    expect(moveAssetCellText(updated, 'ft_updated'))
+      .toBe(new Date('2026-12-28T18:30:00Z').toLocaleDateString());
+    expect(moveAssetCellText(updated, 'ft_location_changed')).toBe('Yes');
+    expect(moveAssetCellText({ ...updated, ft_location_changed: false }, 'ft_location_changed')).toBe('No');
+  });
+
+  it('are blank on a row no updated F-T changed: false says nothing about it', () => {
+    expect(moveAssetCellText(assetRow(), 'ft_updated')).toBe('—');
+    expect(moveAssetCellText(assetRow(), 'ft_location_changed')).toBe('—');
+  });
+
+  it('leave the status alone, which the filter and the CSV read', () => {
+    expect(moveAssetCellText({ ...updated, ft_flagged: true }, 'status')).toBe('Racked');
+  });
+});
+
+describe('compareMoveAssetTimes', () => {
+  const at = (id: string, ft: string | null) => assetRow({
+    id, ft_updated_at: ft, created_at: '2026-08-20T00:00:00Z', updated_at: '2026-08-21T00:00:00Z' });
+  const rows = [
+    at('never', null), at('noon', '2026-12-28T12:00:00Z'), at('never 2', null),
+    at('one', '2026-12-28T13:00:00Z'), at('old', '2025-01-02T00:00:00Z'),
+  ];
+  const sorted = (key: string, dir: 1 | -1) =>
+    [...rows].sort((a, b) => compareMoveAssetTimes(a, b, key, dir)!).map((r) => r.id);
+
+  it('goes by the instant, with rows that never had one last in both directions', () => {
+    expect(sorted('ft_updated', 1)).toEqual(['old', 'noon', 'one', 'never', 'never 2']);
+    expect(sorted('ft_updated', -1)).toEqual(['one', 'noon', 'old', 'never', 'never 2']);
+  });
+
+  it('is for Added and Updated too, and for no other column', () => {
+    const later = assetRow({ created_at: '2026-08-20T01:00:00Z', updated_at: '2026-08-20T23:00:00Z' });
+    expect(compareMoveAssetTimes(assetRow(), later, 'added', 1)).toBeLessThan(0);
+    expect(compareMoveAssetTimes(assetRow(), later, 'updated', 1)).toBeGreaterThan(0);
+    expect(compareMoveAssetTimes(assetRow(), later, 'updated', -1)).toBeLessThan(0);
+    expect(compareMoveAssetTimes(assetRow(), later, 'status', 1)).toBeNull();
   });
 });
 

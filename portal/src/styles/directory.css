@@ -454,6 +454,15 @@
   text-overflow: ellipsis;
   line-height: calc(var(--list-chip-h) - 2px);
 }
+/* A chip that has to stay readable in a column narrower than its text: it takes
+   another line instead of the ellipsis. One line of it is as tall as any chip. */
+.cell .chip.chip-wrap {
+  height: auto;
+  white-space: normal;
+  text-wrap: balance;
+  line-height: 1.3;
+  padding: calc((var(--list-chip-h) - 2px - 1.3 * var(--list-fs-chip)) / 2) 6px;
+}
 .cell .chip .dot {
   display: inline-block;
   vertical-align: middle;

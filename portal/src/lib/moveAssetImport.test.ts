@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ApiError, type ImportJobOut, type ImportRowDetail } from './api';
 import {
-  countDetails, etaSeconds, importErrorMessage, jobIsActive,
+  checkHeadline, countDetails, etaSeconds, importErrorMessage, jobIsActive,
   jobProgressPct, missingMakeModels, reviewMakeModel, rowsPerSecond,
   suggestSplit,
 } from './moveAssetImport';
@@ -31,6 +31,25 @@ describe('countDetails', () => {
   it('handles empty', () => {
     expect(countDetails([])).toEqual(
       { created: 0, updated: 0, unchanged: 0, review: 0, error: 0, conflict: 0, skipped: 0 });
+  });
+});
+
+describe('checkHeadline', () => {
+  const say = (importable: number, unchanged: number) =>
+    checkHeadline(importable, unchanged, (rows) => `Ready to import ${rows}`, 'Nothing to import');
+
+  it('names the unchanged rows after the ones to import, and never counts them as those', () => {
+    expect(say(12, 40)).toBe('Ready to import 12 rows, 40 unchanged');
+    expect(say(1, 1)).toBe('Ready to import 1 row, 1 unchanged');
+  });
+  it('says that there are only unchanged ones', () => {
+    expect(say(0, 40)).toBe('No changes in 40 rows');
+    expect(say(0, 1)).toBe('No changes in 1 row');
+  });
+  it('is as it was without any', () => {
+    expect(say(12, 0)).toBe('Ready to import 12 rows');
+    expect(say(1, 0)).toBe('Ready to import 1 rows');
+    expect(say(0, 0)).toBe('Nothing to import');
   });
 });
 

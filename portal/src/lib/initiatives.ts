@@ -358,6 +358,8 @@ export const MOVE_ASSET_COLUMNS: ColumnDef[] = [
   { key: 'client', label: 'Client', width: '1fr', default: false },
   { key: 'added', label: 'Added', width: '0.9fr', default: false },
   { key: 'updated', label: 'Updated', width: '0.9fr', default: false },
+  { key: 'ft_updated', label: 'FT Updated', width: '0.9fr', default: false },
+  { key: 'ft_location_changed', label: 'FT Location Changed', short: 'Loc Changed', width: '0.9fr', default: false },
 ];
 
 const yesNo = (v: boolean | null): string => (v == null ? BLANK : v ? 'Yes' : 'No');
@@ -399,8 +401,26 @@ export function moveAssetCellText(row: InitiativeAssetRow, colKey: string): stri
     case 'client': return row.asset.client_name ?? BLANK;
     case 'added': return dayOf(row.created_at);
     case 'updated': return dayOf(row.updated_at);
+    case 'ft_updated': return row.ft_updated_at ? dayOf(row.ft_updated_at) : BLANK;
+    // "No" is an answer only an updated F-T gives
+    case 'ft_location_changed': return row.ft_updated_at ? yesNo(row.ft_location_changed) : BLANK;
     default: return '';
   }
+}
+
+/** Order two rows by a timestamp column: by the instant itself, not the locale date text (which would
+ *  collapse same-day updates and sort wrong). A row without one, never changed by an updated F-T, comes
+ *  last in both directions. Null for every other column. */
+export function compareMoveAssetTimes(
+  a: InitiativeAssetRow, b: InitiativeAssetRow, colKey: string, dir: 1 | -1,
+): number | null {
+  const field = colKey === 'added' ? 'created_at' : colKey === 'updated' ? 'updated_at'
+    : colKey === 'ft_updated' ? 'ft_updated_at' : null;
+  if (field === null) return null;
+  const aAt = a[field];
+  const bAt = b[field];
+  if (aAt === null || bAt === null) return Number(aAt === null) - Number(bAt === null);
+  return (Date.parse(aAt) - Date.parse(bAt)) * dir;
 }
 
 /** Weighted move progress — each asset vocabulary value carries
@@ -535,7 +555,8 @@ export const MOVE_ASSET_ERRORS: Record<string, string> = {
 /* ── move assets — inline edit-table mode (Task 5b). Every field here is a
       per-move field on the join row; the asset-identity columns (Asset ID/
       Name/Serial/Make-Model/RFID/Location/Client/Asset Status/Added/
-      Updated) have no descriptor and stay read-only under GodCell's normal
+      Updated) and the two FT ones, which the import records, have no
+      descriptor and stay read-only under GodCell's normal
       "no gf -> fall through to the plain renderer" convention. */
 
 export interface MoveAssetGodLookups {
