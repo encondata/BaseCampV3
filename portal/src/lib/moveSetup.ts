@@ -159,15 +159,15 @@ export function setupReasons(err: unknown): string[] {
 export interface MoveAssetSummaryRow extends BulkSummaryRow { asset_id: string | null; message: string }
 
 /** The From-To import's details as BulkApplySummary rows: created → Added,
- *  updated → Updated, review/error → Skipped (they were not imported). */
+ *  updated → Updated, unchanged → No change, the rest → Skipped (they were not imported). */
 export function assetSummary(results: ImportJobResults): BulkSummaryResult<MoveAssetSummaryRow> {
   const rows = results.details.map((d): MoveAssetSummaryRow => ({
     row: d.row, name: d.serial_number || null,
-    action: d.status === 'created' ? 'created' : d.status === 'updated' ? 'updated' : 'skipped',
+    action: d.status === 'created' || d.status === 'updated' || d.status === 'unchanged' ? d.status : 'skipped',
     diff: null, asset_id: d.asset_id ?? null, message: d.message,
   }));
   const n = (action: MoveAssetSummaryRow['action']) => rows.filter((r) => r.action === action).length;
-  return { created: n('created'), updated: n('updated'), skipped: n('skipped'), unchanged: 0, rows };
+  return { created: n('created'), updated: n('updated'), skipped: n('skipped'), unchanged: n('unchanged'), rows };
 }
 
 export const createdCount = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'} created`;

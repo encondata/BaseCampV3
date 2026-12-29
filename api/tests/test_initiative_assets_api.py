@@ -2,12 +2,13 @@
 error codes, audit rows, cascade delete, and permission gating."""
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 
 from serversherpa.db.models import (
-    Asset, AssetModel, AuditLog, Client, Initiative, Person, PersonRole,
-    Role, RolePermission,
+    Asset, AssetModel, AuditLog, Client, Initiative, InitiativeAsset, Person,
+    PersonRole, Role, RolePermission,
 )
 
 from .test_assets_api import login, make_login
@@ -107,6 +108,31 @@ async def test_attach_list_and_embedded_asset(client, db, seeded_user):
         AuditLog.entity_id == iid,
         AuditLog.action == "asset_add"))).all()
     assert len(audit_rows) == 1
+
+
+async def test_list_returns_the_ft_update_record(client, db, seeded_user):
+    headers = await login(client)
+    iid = await _move(client, headers)
+    a = await _asset(db, serial_number="SN-FT")
+    await db.commit()
+    await client.post(f"/initiatives/{iid}/assets", headers=headers,
+                      json={"asset_ids": [str(a.id)]})
+    keys = ("ft_updated_at", "ft_location_changed", "ft_changes", "ft_flagged")
+    url = f"/initiatives/{iid}/assets"
+    row = (await client.get(url, headers=headers)).json()[0]
+    assert [row[k] for k in keys] == [None, False, None, False]
+
+    changes = {"job_id": None, "status": "labeled",
+               "fields": {"destination_rack": {"from": "R1", "to": "R2"}}}
+    stored = await db.get(InitiativeAsset, uuid.UUID(row["id"]))
+    stored.ft_updated_at = datetime(2026, 12, 28, 14, 30, tzinfo=UTC)
+    stored.ft_location_changed = True
+    stored.ft_changes = changes
+    await db.commit()
+    row = (await client.get(url, headers=headers)).json()[0]
+    assert datetime.fromisoformat(row["ft_updated_at"]) == stored.ft_updated_at
+    assert (row["ft_location_changed"], row["ft_changes"], row["ft_flagged"]) == (
+        True, changes, True)
 
 
 async def test_priority_wave_ordering(client, db, seeded_user):
@@ -362,8 +388,6 @@ async def test_remove_not_found(client, db, seeded_user):
 async def test_cascade_delete_removes_rows(db, seeded_user):
     """Initiative CASCADE (FK ondelete) covers initiative_assets rows on a
     hard delete of the initiative."""
-    from serversherpa.db.models import InitiativeAsset
-
     initiative = Initiative(name="Doomed move", initiative_type="move",
                             status="planned")
     db.add(initiative)

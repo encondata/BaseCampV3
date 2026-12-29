@@ -79,7 +79,7 @@ async def test_commit_creates_models_assets_and_roster(db):
     assert audits[0].changes["source"] == "test-file.csv"
 
 
-async def test_reimport_updates_and_resets_status(db):
+async def test_reimport_updates_and_keeps_status(db):
     ini = await _move(db)
     rows = [_row(2, serial_number="SN-R", destination_rack="B1",
                  destination_ru="5")]
@@ -95,10 +95,10 @@ async def test_reimport_updates_and_resets_status(db):
                               rows=rows, write=True)
     assert result["summary"] == {
         "total_rows": 1, "processed_rows": 1, "created": 0, "updated": 1,
-        "review": 0, "errors": 0, "collisions_flagged": 0,
+        "unchanged": 0, "review": 0, "errors": 0, "collisions_flagged": 0,
         "orphans_flagged": 0, "client_id": None, "moved": 0, "skipped": 0}
     await db.refresh(assoc)
-    assert assoc.status == "loaded_in_system"       # v2 parity reset
+    assert assoc.status == "complete"               # an updated list never resets it
     assert assoc.destination_rack == "B1"
     # no duplicate asset or roster row
     assert await db.scalar(select(func.count()).select_from(Asset)) == 1

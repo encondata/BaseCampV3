@@ -117,6 +117,7 @@ const ASSET: InitiativeAssetRow = {
   cable_info: null, vendor_involved: null,
   status: 'staged', status_label: 'Staged', status_color: '#178a4c',
   created_at: '2026-09-01T10:00:00Z', updated_at: '2026-09-01T10:00:00Z',
+  ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
   asset: {
     id: 'a1', legacy_id: null, serial_number: 'SN-0001', name: 'switch-01',
     rfid_tag: null, pod_number: null, model_make: 'Cisco', model_name: 'C9300',

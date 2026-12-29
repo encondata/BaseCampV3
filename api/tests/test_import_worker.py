@@ -89,6 +89,27 @@ async def test_run_once_commit_job_writes(db):
         .select_from(InitiativeAsset)) == 2
 
 
+async def test_an_updated_list_records_its_job_and_counts_what_it_changed(db):
+    """SN-W1 gets a rack, SN-W2 stays as it was."""
+    _, ini_id = await _job(db, phase="commit")
+    assert await run_once(get_sessionmaker()) is True
+    job_id, _ = await _job(db, phase="commit", content=(
+        b"Serial Number,Destination Rack\nSN-W1,B2\nSN-W2,\n"))
+    await _set(job_id, initiative_id=ini_id)
+    assert await run_once(get_sessionmaker()) is True
+
+    job = await _fresh(job_id)
+    assert (job.created_count, job.updated_count) == (0, 1)
+    assert job.results["summary"]["unchanged"] == 1
+    async with get_sessionmaker()() as s:
+        records = dict((await s.execute(
+            select(Asset.serial_number, InitiativeAsset.ft_changes)
+            .join(InitiativeAsset, InitiativeAsset.asset_id == Asset.id))).all())
+    assert records == {"sn-w2": None, "sn-w1": {
+        "job_id": str(job_id), "status": "loaded_in_system",
+        "fields": {"destination_rack": {"from": None, "to": "B2"}}}}
+
+
 async def test_run_once_bad_file_fails_job(db):
     job_id, _ = await _job(db, content=b"Asset Name\nx\n")  # no serial column
     await run_once(get_sessionmaker())
@@ -619,3 +640,19 @@ async def test_run_forever_survives_a_failing_sweep(db, monkeypatch):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_commit_keeps_the_clients_row_numbers_and_column_names(db):
+    content = (b"Serial Number,Destination Rack\n"
+               b"SN-W1,BJ08\nSN-W2,BJ09\n")
+    job_id, ini_id = await _job(db, phase="commit", content=content, options={
+        "header_row": 3, "only_rows": [5],
+        "ft_names": {"Serial Number": "S/N", "Destination Rack": "Future Rack"}})
+    assert await run_once(get_sessionmaker()) is True
+    job = await db.get(ImportJob, job_id)
+    assert job.status == "completed"
+    assert [d["row"] for d in job.results["details"]] == [5]
+    assoc = await db.scalar(select(InitiativeAsset).where(
+        InitiativeAsset.initiative_id == ini_id))
+    assert assoc.destination_rack == "BJ09"
+    assert assoc.raw_ft == {"S/N": "SN-W2", "Future Rack": "BJ09"}

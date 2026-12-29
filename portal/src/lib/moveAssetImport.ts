@@ -9,6 +9,7 @@ import {
 export interface ImportCounts {
   created: number;
   updated: number;
+  unchanged: number;
   review: number;
   error: number;
   conflict: number;
@@ -17,10 +18,21 @@ export interface ImportCounts {
 
 export function countDetails(details: ImportRowDetail[]): ImportCounts {
   const counts: ImportCounts = {
-    created: 0, updated: 0, review: 0, error: 0, conflict: 0, skipped: 0,
+    created: 0, updated: 0, unchanged: 0, review: 0, error: 0, conflict: 0, skipped: 0,
   };
   for (const d of details) counts[d.status] += 1;
   return counts;
+}
+
+/** The line above a finished check's rows. `ready` words the rows it would import, given as "12 rows";
+ *  the unchanged ones aren't among those and are named after them. Without any unchanged rows the line
+ *  is the one it always was, "1 rows" included. */
+export function checkHeadline(
+  importable: number, unchanged: number, ready: (rows: string) => string, nothing: string,
+): string {
+  if (unchanged === 0) return importable > 0 ? ready(`${importable} rows`) : nothing;
+  const rows = (n: number) => `${n} row${n === 1 ? '' : 's'}`;
+  return importable > 0 ? `${ready(rows(importable))}, ${unchanged} unchanged` : `No changes in ${rows(unchanged)}`;
 }
 
 /** The distinct (lower-cased) serials the check flagged as belonging to
@@ -105,6 +117,8 @@ export const IMPORT_ERRORS: Record<string, string> = {
   missing_serial_column: 'The file has no Serial Number column.',
   invalid_csv: 'The file could not be read as CSV.',
   invalid_xlsx: 'The file could not be read as a spreadsheet.',
+  sensitive_columns: 'This file has columns we never store (DATA, MGMT or IP). Match its columns on this page before importing.',
+  several_sheets: 'The file has more than one sheet with data. Keep only the From-To sheet.',
   file_unreadable: 'The stored file could not be read back — upload again.',
   // the worker stopped mid-job and the job was given up on (imports/jobs.py);
   // jobFailure words it differently for a check. A new upload draws new

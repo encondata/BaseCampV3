@@ -44,14 +44,15 @@ async def test_validate_writes_nothing_and_reports(db):
     before = await _counts(db)
 
     rows = [
-        _row(2, serial_number="SN-OLD"),                       # on move -> updated
+        _row(2, serial_number="SN-OLD",
+             destination_rack="B1"),                           # on move -> updated
         _row(3, serial_number="sn-new1", asset_make="Dell",
              asset_model="R740"),                              # exact -> created
         _row(4, serial_number="sn-new2",
              asset_model="Dell PE R740"),                      # alias -> created
         _row(5, serial_number="sn-new3", asset_make="Ghost",
              asset_model="GX-1"),                              # no match -> review
-        _row(6, serial_number="sn-new1"),                      # dup in file -> updated
+        _row(6, serial_number="sn-new1"),                      # dup in file -> unchanged
         _row(7),                                               # parse error entry
     ]
     result = await run_import(db, initiative_id=ini.id, added_by=None,
@@ -65,11 +66,11 @@ async def test_validate_writes_nothing_and_reports(db):
     assert by_row[3]["match_method"] == "exact"
     assert by_row[4]["match_method"] == "fuzzy"
     assert by_row[5]["status"] == "review"
-    assert by_row[6]["status"] == "updated"                    # second sight of sn-new1
+    assert by_row[6]["status"] == "unchanged"                  # second sight of sn-new1
     assert by_row[7]["status"] == "error"
     assert result["summary"] == {
-        "total_rows": 6, "processed_rows": 6, "created": 2, "updated": 2,
-        "review": 1, "errors": 1, "client_id": None, "conflicts": 0,
+        "total_rows": 6, "processed_rows": 6, "created": 2, "updated": 1,
+        "unchanged": 1, "review": 1, "errors": 1, "client_id": None, "conflicts": 0,
     }
     assert result["cancelled"] is False
 

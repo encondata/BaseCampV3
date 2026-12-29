@@ -73,11 +73,11 @@ function RawFtWizard({ template, steps, canImport }: {
   const [step, setStep] = useState(0);
   const [moveId, setMoveId] = useState('');
 
-  /** Build the converted file in memory, hand it to the move's From-To import page, and go there. */
+  /** Build the cleaned file in memory, hand it and its matches to the move's From-To import page, and go there. */
   const openImport = () => {
-    const file = convert.toFile();
-    if (!file || !moveId) return;
-    handOffImportFile(moveId, file);
+    const cleaned = convert.upload();
+    if (!cleaned || !moveId) return;
+    handOffImportFile(moveId, cleaned.file, cleaned.ft);
     navigate(`/initiatives/${moveId}/import-assets`);
   };
 

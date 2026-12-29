@@ -106,6 +106,17 @@ async def test_the_check_job_carries_the_estimate(client, db, admin_hdrs):  # no
     assert est["crates"] == 2      # one stack → 1 crate → +25% → 2
 
 
+async def test_estimate_counts_unchanged_rows_like_updated_ones(db):
+    """A list sent again still has to be packed whole."""
+    server = AssetModel(make="Dell", model="R740", ru_size=4, category="server")
+    db.add(server)
+    await db.flush()
+    got = await estimate(db, [_row("a", server.id, status="updated"),
+                              _row("b", server.id, status="unchanged"),
+                              _row("B", server.id, status="unchanged")])       # same serial
+    assert (got["devices"], got["ru"]) == (2, 8)
+
+
 async def test_estimate_counts_conflict_rows_once_per_serial(db):
     """A serial another client owns may still come along (Continue): it is
     counted, with the existing asset's model, so the estimate never runs short."""

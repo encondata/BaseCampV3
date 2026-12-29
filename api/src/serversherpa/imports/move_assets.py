@@ -7,14 +7,12 @@ pipeline (run_import), and the post-commit placement re-check
 (serversherpa.racks.recheck).
 """
 
-import json
 import logging
 import secrets
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +26,8 @@ from serversherpa.assets.model_index import (
 )
 from serversherpa.clientgroups.service import rematch_rows
 from serversherpa.db.models import Asset, AssetModel, Client, Initiative, InitiativeAsset
+from serversherpa.imports import ft_record
+from serversherpa.imports.parsing import CANONICAL, client_row, parse_upload, present_fields
 from serversherpa.labels.generate.refresh import location_of, queue_location_refresh
 from serversherpa.racks.recheck import recheck_placement
 
@@ -79,8 +79,12 @@ def _float(text: str) -> float | None:
 
 
 def parse_row(n: int, canonical: dict, raw: dict, *,
-              generate_serials: bool) -> dict:
-    """One spreadsheet row -> typed import row, or an error entry."""
+              generate_serials: bool,
+              present: frozenset[str] | None = None) -> dict:
+    """One spreadsheet row -> typed import row, or an error entry.
+
+    present names the canonical fields the file has a column for
+    (parsing.present_fields); None means every one of them."""
     serial = canonical["serial_number"].strip()
     name_raw = canonical["asset_name"].strip()
     serial_generated = False
@@ -145,24 +149,59 @@ def parse_row(n: int, canonical: dict, raw: dict, *,
         "vendor_involved": bool(canonical["vendor_involvement"].strip()),
         "cable_info": cable_info,
         "raw_ft": raw,
+        "present": frozenset(CANONICAL) if present is None else present,
         "notes": notes,
     }
 
 
+def rows_from_file(filename: str, content: bytes,
+                   options: dict | None) -> list[dict]:
+    """The stored From-To file as typed rows, read with its job's options:
+    header_row and ft_names (both absent for a file already in our template)
+    keep the client's row numbers and column names. Raises ImportFileError
+    when the whole file is unreadable."""
+    opts = options or {}
+    numbered = parse_upload(filename, content,
+                            header_row=int(opts.get("header_row") or 1))
+    names = opts.get("ft_names")
+    generate = bool(opts.get("generate_serials"))
+    return [parse_row(n, canonical, client_row(raw, names) if names else raw,
+                      generate_serials=generate, present=present_fields(raw))
+            for n, canonical, raw in numbered]
+
+
 class _SimAsset:
-    """Stand-in for an Asset that validate mode 'created' — later rows
-    with the same serial resolve as existing without any DB write."""
+    """Stand-in for an Asset in validate mode, which writes to these instead:
+    a copy of one that exists, or one the import would create (no id). A later
+    row with the same serial then meets what this one would have left."""
 
-    id = None
-
-    def __init__(self, serial: str, client_id: uuid.UUID | None = None) -> None:
+    def __init__(self, serial: str, *, id: uuid.UUID | None = None,
+                 rfid_tag: str | None = None, pod_number: str | None = None,
+                 model_id: uuid.UUID | None = None,
+                 client_id: uuid.UUID | None = None) -> None:
+        self.id = id
         self.serial_number = serial
-        self.rfid_tag: str | None = None
-        self.pod_number: str | None = None
+        self.rfid_tag = rfid_tag
+        self.pod_number = pod_number
+        self.model_id = model_id
         self.client_id = client_id
 
+    @classmethod
+    def of(cls, asset: Asset) -> "_SimAsset":
+        return cls(asset.serial_number or "", id=asset.id, rfid_tag=asset.rfid_tag,
+                   pod_number=asset.pod_number, model_id=asset.model_id,
+                   client_id=asset.client_id)
 
-_SIM_ASSOC = object()   # roster marker for validate-mode attachments
+
+class _SimRosterRow:
+    """The same for a roster row: the values an F-T can change, copied from
+    the row if there is one, else as a new row starts."""
+
+    def __init__(self, assoc: InitiativeAsset | None = None) -> None:
+        for column in ft_record.TRACKED:
+            setattr(self, column, getattr(assoc, column) if assoc is not None else None)
+        if assoc is None:
+            self.vendor_involved = False
 
 
 async def _lookups(db: AsyncSession, initiative_id: uuid.UUID,
@@ -218,28 +257,6 @@ async def _lookups(db: AsyncSession, initiative_id: uuid.UUID,
                 InitiativeAsset.asset_id.in_(ids))):
             roster[by_id[assoc.asset_id]] = assoc
     return assets, rfid, literal, models, roster
-
-
-def _apply_row(assoc: InitiativeAsset, r: dict, now: datetime) -> None:
-    assoc.priority_wave = r["priority_wave"]
-    assoc.disposition = r["disposition"]
-    assoc.owner = r["owner"]
-    assoc.source_pod = r["source_pod"]
-    assoc.destination_pod = r["destination_pod"]
-    assoc.source_rack = r["source_rack"]
-    assoc.source_ru = (Decimal(str(r["source_ru"]))
-                       if r["source_ru"] is not None else None)
-    assoc.source_position = r["source_position"]
-    assoc.destination_rack = r["destination_rack"]
-    assoc.destination_ru = (Decimal(str(r["destination_ru"]))
-                            if r["destination_ru"] is not None else None)
-    assoc.destination_position = r["destination_position"]
-    assoc.cable_info = (json.dumps(r["cable_info"])
-                        if r["cable_info"] else None)
-    assoc.vendor_involved = r["vendor_involved"]
-    assoc.status = "loaded_in_system"   # V2 parity: re-upload resets status
-    assoc.raw_ft = r["raw_ft"]
-    assoc.updated_at = now
 
 
 async def assign_generated_serials(
@@ -340,11 +357,20 @@ async def run_import(
     audit_actor: uuid.UUID | None = None,
 ) -> dict:
     """The shared pipeline. write=False (validate) runs the identical
-    decision path with every DB write suppressed — created assets/models
-    are simulated in-memory so later rows in the same file resolve exactly
-    as they will at commit. write=True commits in BATCH_SIZE batches
-    (progress + cancel checks ride the batch boundary), then flags
-    destination collisions and writes ONE audit summary row.
+    decision path with every DB write suppressed — assets, models and roster
+    rows are simulated in-memory so later rows in the same file resolve, and
+    are reported, exactly as they will be at commit. write=True commits in
+    BATCH_SIZE batches (progress + cancel checks ride the batch boundary),
+    then flags destination collisions and writes ONE audit summary row.
+
+    An asset already on the move (SS-507): only the columns that are in the
+    file are compared and written, a blank cell clearing its column, and its
+    status is never written. What changed is told in the row's message and
+    recorded on the roster row (ft_record.py; job_id says whose record it is).
+    A new RFID tag, or the move's client set on the asset, makes the row
+    `updated` too, but is not part of that record: it is ours, not the client's
+    change. A row with nothing to change is `unchanged`; only its raw_ft is
+    replaced.
 
     commit=False leaves every commit to the caller (the move-setup worker
     runs the whole create in one transaction); progress still fires at each
@@ -387,6 +413,10 @@ async def run_import(
     assets, rfid_map, literal_map, model_map, roster = await _lookups(
         db, initiative_id, ok_rows)
     already_on_move = frozenset(roster)     # serials; `roster` gains this run's rows
+    if not write:
+        # what follows writes to these copies, never to the real rows
+        assets = {serial: _SimAsset.of(a) for serial, a in assets.items()}
+        roster = {serial: _SimRosterRow(assoc) for serial, assoc in roster.items()}
     force = make_model_mode in ("force", "hybrid")
 
     client_names: dict[uuid.UUID, str] = {}
@@ -399,7 +429,7 @@ async def run_import(
         return {"id": str(cid), "name": client_names.get(cid, "")}
 
     details: list[dict] = []
-    created = updated = review = errors = processed = 0
+    created = updated = unchanged = review = errors = processed = 0
     conflicts = moved = skipped = 0
     created_models: list[str] = []
     cancelled = False
@@ -415,16 +445,31 @@ async def run_import(
     touched: list = []      # roster rows written this batch (Owner re-match)
     relocated: list[uuid.UUID] = []          # their assets whose location changed (new labels)
     imported_owners: list[str | None] = []   # Owner of each row that imported
+    ft_before: dict[str, tuple] = {}         # serial -> its F-T record before this job
 
-    def _write_roster_row(assoc: InitiativeAsset, r: dict, now: datetime) -> None:
+    def _write_roster_row(assoc: InitiativeAsset | _SimRosterRow, r: dict, changes: dict,
+                          now: datetime) -> None:
         location = location_of(assoc)        # all empty on a new row
-        _apply_row(assoc, r, now)
+        for column, (_, value) in changes.items():
+            setattr(assoc, column, value)
+        if not write:
+            return
+        assoc.raw_ft = r["raw_ft"]
+        touched.append(assoc)
+        if not changes:
+            return
+        assoc.updated_at = now
         if location_of(assoc) != location:
             relocated.append(assoc.asset_id)
-        touched.append(assoc)
+        if not changes.keys().isdisjoint(ft_record.DESTINATION_FIELDS):
+            assoc.destination_verified = None       # it was checked at the old place
+        serial = r["serial_number"]
+        if serial in already_on_move:
+            before = ft_before.setdefault(serial, ft_record.before_job(assoc, job_id))
+            ft_record.record(assoc, changes, job_id=job_id, now=now, before=before)
 
     async def _one_row(r: dict) -> None:
-        nonlocal created, updated, review, errors, conflicts, moved, skipped
+        nonlocal created, updated, unchanged, review, errors, conflicts, moved, skipped
         if r["status"] == "error":
             errors += 1
             details.append({"row": r["row"],
@@ -434,8 +479,7 @@ async def run_import(
 
         serial = r["serial_number"]
         notes = list(r["notes"])
-        # this row's own time, not the run's: a scan may land in between
-        now = datetime.now(UTC)
+        now = datetime.now(UTC)              # this row's own time, not the run's
 
         # RFID skip-and-flag: a tag held by a DIFFERENT asset (DB or an
         # earlier row of this file) is not written; the row still imports.
@@ -451,7 +495,7 @@ async def run_import(
                 rfid_to_write = None
 
         asset = assets.get(serial)
-        moved_from = None
+        moved_from = client_note = None
         if (client_id is not None and asset is not None
                 and asset.client_id is not None and asset.client_id != client_id):
             # The serial belongs to another client: the same physical device.
@@ -493,11 +537,12 @@ async def run_import(
                            "job_id": str(job_id) if job_id else None})
             moved += 1
             moved_from = current
-        elif (client_id is not None and asset is not None
-                and asset.client_id is None and write):
+            client_note = f"Moved from {current['name']}"
+        elif client_id is not None and asset is not None and asset.client_id is None:
             asset.client_id = client_id
             asset.updated_at = now
-        asset_created = False
+            client_note = f"Client set to {_client_ref(client_id)['name']}"
+        asset_created = tag_changed = False
         # the model the row ends up with (crate estimate); None = unknown
         model_id = getattr(asset, "model_id", None)
         match_method = "existing_asset" if asset is not None else "none"
@@ -572,48 +617,56 @@ async def run_import(
                 db.add(asset)
                 await db.flush()
             else:
-                asset = _SimAsset(serial, client_id)
+                asset = _SimAsset(serial, rfid_tag=rfid_to_write, model_id=model_id,
+                                  pod_number=r["source_pod"], client_id=client_id)
             asset_created = True
             assets[serial] = asset
             if rfid_to_write:
                 rfid_map[rfid_key(rfid_to_write)] = asset
-        else:
-            if rfid_to_write:
-                if write:
-                    asset.rfid_tag = rfid_to_write
-                    asset.updated_at = now
-                rfid_map[rfid_key(rfid_to_write)] = asset
-            # The import states where the asset is today; a blank cell
-            # says nothing and never clears a known pod.
-            if write and r["source_pod"] and asset.pod_number != r["source_pod"]:
-                asset.pod_number = r["source_pod"]
+        elif rfid_to_write:
+            rfid_map[rfid_key(rfid_to_write)] = asset
+            if asset.rfid_tag != rfid_to_write:
+                asset.rfid_tag = rfid_to_write
                 asset.updated_at = now
+                tag_changed = True
 
-        if serial in roster:
-            assoc = roster[serial]
-            if write and isinstance(assoc, InitiativeAsset):
-                _write_roster_row(assoc, r, now)
-                if serial in already_on_move:
-                    # the reset counts from now: a scan taken before it but
-                    # sent late doesn't undo it (status_rules/recency.py)
-                    assoc.status_at = now
-            updated += 1
-            status, message = "updated", "Asset updated in move"
-        else:
+        assoc = roster.get(serial)
+        added = assoc is None
+        if added:
             if write:
-                assoc = InitiativeAsset(initiative_id=initiative_id,
-                                        asset_id=asset.id,
-                                        added_by=added_by)
-                _write_roster_row(assoc, r, now)
+                assoc = InitiativeAsset(
+                    initiative_id=initiative_id, asset_id=asset.id, added_by=added_by,
+                    status="loaded_in_system", vendor_involved=False, updated_at=now)
                 db.add(assoc)
-                roster[serial] = assoc
             else:
-                roster[serial] = _SIM_ASSOC
+                assoc = _SimRosterRow()
+            roster[serial] = assoc
+        changes = ft_record.changed(assoc, ft_record.roster_values(r, assoc))
+        _write_roster_row(assoc, r, changes, now)
+        # The import states where the asset is today, but a list sent again
+        # with the same pod says nothing new: the asset may have moved since.
+        # A blank cell never clears a known pod.
+        if ("source_pod" in changes and r["source_pod"]
+                and asset.pod_number != r["source_pod"]):
+            asset.pod_number = r["source_pod"]
+            asset.updated_at = now
+
+        if added:
             created += 1
             status, message = "created", "Asset added to move"
+        elif changes or tag_changed or client_note is not None:
+            updated += 1
+            status, message = "updated", "Asset updated in move"
+            if tag_changed:
+                notes.insert(0, "RFID tag changed")
+            if changes:
+                notes.insert(0, ft_record.describe(changes))
+        else:
+            unchanged += 1
+            status, message = "unchanged", "No changes"
 
-        if moved_from is not None:
-            notes.insert(0, f"Moved from {moved_from['name']}")
+        if client_note is not None:
+            notes.insert(0, client_note)
         if notes:
             message = f"{message}. " + "; ".join(notes)
         detail = {
@@ -656,8 +709,8 @@ async def run_import(
                 break
 
     summary = {"total_rows": len(rows), "processed_rows": processed,
-               "created": created, "updated": updated, "review": review,
-               "errors": errors}
+               "created": created, "updated": updated, "unchanged": unchanged,
+               "review": review, "errors": errors}
     if created_models:
         summary["models_created"] = len(created_models)
     summary["client_id"] = str(client_id) if client_id else None

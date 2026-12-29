@@ -69,6 +69,16 @@ it('turns the import details into the per-row summary', () => {
   expect(createdCount(3, 'truck')).toBe('3 trucks created');
 });
 
+it('keeps unchanged rows apart from the skipped ones', () => {
+  const out = assetSummary({ summary: {}, details: [
+    { row: 2, serial_number: 'sn-1', status: 'created', message: 'Asset added to move', asset_id: 'a1' },
+    { row: 3, serial_number: 'sn-1', status: 'unchanged', message: 'No changes', asset_id: 'a1' },
+    { row: 4, serial_number: 'sn-2', status: 'error', message: 'x' },
+  ] });
+  expect([out.created, out.updated, out.skipped, out.unchanged]).toEqual([1, 0, 1, 1]);
+  expect(out.rows[1]).toMatchObject({ row: 3, action: 'unchanged', asset_id: 'a1', message: 'No changes' });
+});
+
 const EST: CrateEstimate = { crates: 24, uncapped: 24, needed: 19, devices: 212, ru: 318,
                              over_10u: 0, unknown_size: 0, racks: 0, nodes: 0 };
 

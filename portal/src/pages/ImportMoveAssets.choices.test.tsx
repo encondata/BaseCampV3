@@ -2,9 +2,10 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ApiError, type ImportJobOut, type InitiativeDetail } from '../lib/api';
+import { FT_TEMPLATE, sheetFile } from '../test/rawFt';
 import ImportMoveAssets from './ImportMoveAssets';
 
 vi.mock('react-router-dom', async (importActual) => ({
@@ -18,10 +19,15 @@ const api = vi.hoisted(() => ({
   getInitiative: vi.fn(), getImportJob: vi.fn(), commitImportJob: vi.fn(),
   cancelImportJob: vi.fn(), createMoveAssetImportJob: vi.fn(),
   downloadMoveAssetTemplate: vi.fn(), reprocessImportJob: vi.fn(),
+  getMoveAssetTemplateColumns: vi.fn(), getFtMatches: vi.fn(),
 }));
 vi.mock('../lib/api', async (importActual) => ({
   ...(await importActual<typeof import('../lib/api')>()), ...api,
 }));
+beforeEach(() => {
+  api.getMoveAssetTemplateColumns.mockResolvedValue(FT_TEMPLATE);
+  api.getFtMatches.mockResolvedValue(null);
+});
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const check = {
@@ -42,8 +48,9 @@ async function open() {
   api.createMoveAssetImportJob.mockResolvedValue(check);
   render(<MemoryRouter><ImportMoveAssets /></MemoryRouter>);
   await screen.findByText('NAP11');
-  await userEvent.upload(document.querySelector('input[type="file"]') as HTMLInputElement,
-    new File(['a'], 'a.csv', { type: 'text/csv' }));
+  const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+  await waitFor(() => expect(input.disabled).toBe(false));
+  await userEvent.upload(input, sheetFile([['Serial Number'], ['SN1']]));
   await userEvent.click(await screen.findByRole('button', { name: /Validate file/ }));
   await screen.findAllByText('Belongs to Initech');
 }

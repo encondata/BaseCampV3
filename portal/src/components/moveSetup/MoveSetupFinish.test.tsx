@@ -39,3 +39,21 @@ it('shows only the top Open the move link, with no CSV download, when nothing wa
   expect(screen.queryByRole('button', { name: 'Download summary (.csv)' })).toBeNull();
   expect(screen.getByText('No From-To file was imported.')).toBeTruthy();
 });
+
+it('counts a serial listed twice as unchanged, not as skipped', () => {
+  render(
+    <MemoryRouter>
+      <MoveSetupFinish moveName="SJC to DAL" draft={draft({
+        move_id: 'm1', crates: 0, trucks: 0,
+        assets: { summary: {}, details: [
+          { row: 2, serial_number: 'SN1', status: 'created', message: 'Asset added to move', asset_id: 'a1' },
+          { row: 3, serial_number: 'SN1', status: 'unchanged', message: 'No changes', asset_id: 'a1' },
+        ] },
+      })} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('Applied: 1 added · 0 updated · 0 skipped · 1 unchanged')).toBeTruthy();
+  const row = screen.getByText('No changes').closest('tr') as HTMLElement;
+  expect([...row.querySelectorAll('td')].map((td) => td.textContent))
+    .toEqual(['3', 'SN1', 'No changes', 'No change', '—']);
+});

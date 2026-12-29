@@ -307,6 +307,27 @@ the other. Until the second one has the new version, its old version runs
 against the migrated database, and what that no longer allows (a crate on
 two trucks, for example) fails there.
 
+The release with raw From-To lists (F-Ts) in the imports (migration 0142) is
+different: there the old version doesn't fail. The import workers of both
+slots take their jobs from the one database, so the old one can take an
+import made in the new portal. It sets the assets on that list back to Loaded
+In System, and empties the fields whose columns weren't in the file. So
+update both slots one right after the other, and import no From-To list and
+create no move in steps until the second slot is done.
+
+If the second slot has to wait, stop its import worker before you update the
+first one. On the second slot's host, from
+`/opt/serversherpa/uat/repo/deploy/stack`:
+
+```bash
+docker compose --env-file /opt/serversherpa/uat/.env -f api/compose.yml \
+  stop import-worker
+```
+
+Everything else on that slot keeps running, and the first slot's import
+worker takes every import. `./ss-stack up` starts the stopped one again when
+it updates the second slot.
+
 Roll back: its images are still on the host. Warning: the restore
 discards everything written after the dump, and files in object storage (SeaweedFS) are not
 rolled back. Use the dump `ss-stack dump` printed just before the deploy, or

@@ -148,7 +148,7 @@ async def test_reimport_queues_only_the_moved_rows(db):
     await _switch(db)                          # does not go back over the first import
     result = await _import(db, move, _to("SN-1", "B1", owner="Ops"), _to("SN-2", "B9"),
                            _to("SN-3", "B3"))
-    assert result["summary"]["updated"] == 3
+    assert (result["summary"]["updated"], result["summary"]["unchanged"]) == (2, 1)
     assert await _queued_serials(move) == ["sn-2"]
 
 

@@ -130,13 +130,14 @@ async def recover_stale(db: AsyncSession, *, now: datetime | None = None) -> Rec
     the worker, and every claim makes it look fresh again. One somebody asked
     to cancel is canceled, as its own worker would have done.
 
-    A second run is not free of effects. A From-To import writes every row
-    of its sheet again, which sets each asset on the move back to
-    `loaded_in_system` and to the sheet's racks. Minutes after the stop that
-    is what the first run would have left behind; hours later the assets have
-    moved on, so the job is given up instead. That holds for a job that waited
-    in the queue as well: the worker that claims it checks when its first run
-    began (`waited_too_long`). (Bulk asset updates and move setups run in one
+    A second run is not free of effects. A From-To import goes through every
+    row of its sheet again and sets each asset on the move to the sheet's
+    racks and other values (never its status). Minutes after the stop that is
+    what the first run would have left behind; hours later people may have
+    changed those values by hand, or imported a newer list, so the job is
+    given up instead. That holds for a job that waited in the queue as well:
+    the worker that claims it checks when its first run began
+    (`waited_too_long`). (Bulk asset updates and move setups run in one
     transaction: a stopped one saved nothing.)
 
     Returns what the worker logs and tells the owners."""

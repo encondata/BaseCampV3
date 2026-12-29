@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from serversherpa.imports.job_options import without_worker_keys
+from serversherpa.imports.parsing import CANONICAL
 from serversherpa.learning import languages as learning_languages
 from serversherpa.notifications.kinds import CATEGORY_KEYS, category_on
 from serversherpa.notifications.schedule import DAYS
@@ -2579,6 +2580,10 @@ class InitiativeAssetOut(BaseModel):
     status_color: str
     created_at: datetime
     updated_at: datetime
+    ft_updated_at: datetime | None = None
+    ft_location_changed: bool = False
+    ft_changes: dict | None = None
+    ft_flagged: bool = False
     asset: InitiativeAssetSummary
 
 
@@ -2622,6 +2627,64 @@ class ImportCommitIn(BaseModel):
     exact `invalid_client_choice` code instead of FastAPI's validation shape."""
 
     client_choices: dict[str, str] | None = None
+
+
+# A header or sheet name. A null character can't be stored in JSONB.
+FtName = Annotated[str, StringConstraints(pattern=r"^[^\x00]*$")]
+FtField = Literal[*CANONICAL]
+
+
+class FtColumnIn(BaseModel):
+    """One column's match. `stripped` is a skipped column that was left out of
+    the uploaded file; what is saved has it only when true."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    header: FtName
+    target: FtField | None
+    stripped: bool = False
+
+    @model_validator(mode="after")
+    def _only_a_skipped_one(self) -> "FtColumnIn":
+        if self.stripped and self.target:
+            raise ValueError("a stripped column has no target")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _stripped_only_when_true(self, handler: SerializerFunctionWrapHandler):
+        return {k: v for k, v in handler(self).items() if k != "stripped" or v}
+
+
+class FtMatchesIn(BaseModel):
+    """One version's column matches (imports/ft_matches.py has the meaning)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    columns: dict[str, FtColumnIn]
+    last_targets: list[FtField] | None
+    sheet: FtName | None
+    header_row: Annotated[int, Field(ge=1)] | None
+
+    @model_validator(mode="after")
+    def _check_columns(self) -> "FtMatchesIn":
+        if any(key != column.header.lower() for key, column in self.columns.items()):
+            raise ValueError("a key is its header in lower case")
+        targets = [column.target for column in self.columns.values() if column.target]
+        if len(targets) != len(set(targets)):
+            raise ValueError("two columns have one target")
+        return self
+
+
+class FtUploadIn(BaseModel):
+    """The `ft` form field of the two From-To uploads, a JSON string: where
+    the header was in the client's file, the client's name for each header in
+    the uploaded one (None for a column we added), and the matches to save."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    header_row: Annotated[int, Field(ge=1)]
+    names: dict[FtName, FtName | None]
+    matches: FtMatchesIn | None
 
 
 class ImportJobOut(BaseModel):

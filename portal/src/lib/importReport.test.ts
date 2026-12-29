@@ -78,6 +78,17 @@ describe('Rows sheet', () => {
     ]);
   });
 
+  it('lists an unchanged row as Unchanged, and an update with what it changed', () => {
+    const message = 'Asset updated in move. Destination Rack: B1 → B2; Cable info changed';
+    const rows = rowsOf(build({ results: { summary: {}, details: [
+      { row: 2, serial_number: 'SN1', status: 'unchanged', message: 'No changes' },
+      { row: 3, serial_number: 'SN2', status: 'updated', message },
+    ] } }).workbook);
+    expect(rows.slice(1).map((r) => r.slice(0, 4))).toEqual([
+      [2, 'SN1', 'Unchanged', 'No changes'], [3, 'SN2', 'Updated', message],
+    ]);
+  });
+
   it('writes truly empty cells for absent optional values, not blank strings', () => {
     const details: ImportRowDetail[] = [
       { row: 2, serial_number: 'SN9', status: 'review', message: "Make/Model 'Foo' not found" },
@@ -257,6 +268,23 @@ describe('Summary sheet', () => {
     expect(summary.slice(5)).toEqual([
       ['Created', 1], ['Updated', 1], ['Needs review', 1], ['Errors', 1],
     ]);
+  });
+
+  it('says how many rows are unchanged right after Updated, for a check and an import, above 0 only', () => {
+    const unchanged = (row: number): ImportRowDetail =>
+      ({ row, serial_number: `SN${row}`, status: 'unchanged', message: 'No changes' });
+    const lines = (phase: 'validate' | 'commit', summary: Record<string, number>, details: ImportRowDetail[]) =>
+      summaryOf(build({ phase, results: { summary, details } }).workbook).slice(5);
+    for (const phase of ['validate', 'commit'] as const) {
+      expect(lines(phase, { created: 1, updated: 2, unchanged: 40, review: 0, errors: 0 }, [])).toEqual([
+        ['Created', 1], ['Updated', 2], ['Unchanged', 40], ['Needs review', 0], ['Errors', 0],
+      ]);
+      // a job that doesn't say it: from its rows
+      expect(lines(phase, {}, [...DETAILS, unchanged(6), unchanged(7)]).slice(0, 3)).toEqual([
+        ['Created', 1], ['Updated', 1], ['Unchanged', 2],
+      ]);
+      expect(lines(phase, { unchanged: 0 }, DETAILS).map(([label]) => label)).not.toContain('Unchanged');
+    }
   });
 
   it('formats the generated time as a zero-padded local date and time', () => {

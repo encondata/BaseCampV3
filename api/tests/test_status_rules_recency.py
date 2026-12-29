@@ -2,7 +2,8 @@
 (status_rules/recency.py). Kiosks queue scans while offline and send them
 late, so most tests here process a scan taken at 09:00 after one taken at
 14:00, through the real scan worker. The rest cover who else dates a status
-or a location: hand edits, bulk updates and a re-uploaded From-To list."""
+or a location: hand edits and bulk updates do, a re-uploaded From-To list
+does not."""
 
 import asyncio
 import uuid
@@ -513,33 +514,36 @@ async def test_bulk_update_dates_what_it_changes(db):
     assert (name.name, name.status_at, name.location_at) == ("srv-3", None, None)
 
 
-async def test_reuploaded_list_dates_the_rows_it_resets(db):
+async def test_a_reuploaded_list_dates_nothing(db):
+    """It keeps the status of the rows already on the move, so a scan taken
+    before it and received after it still counts."""
     move = Initiative(name="Move M", initiative_type="move", status="in_progress")
-    db.add_all([move, _sets_both("racked")])
+    db.add_all([move, _sets_both("racked"), _sets_both("on_truck")])
     await db.commit()
 
-    async def upload(*serials):
+    async def upload(rack, *serials):
         await run_import(db, initiative_id=move.id, added_by=None, write=True,
-                         rows=[_row(n, serial_number=s) for n, s in enumerate(serials, 2)])
+                         rows=[_row(n, serial_number=s, destination_rack=rack)
+                               for n, s in enumerate(serials, 2)])
         rows = await db.execute(
             select(Asset.serial_number, InitiativeAsset)
             .join(InitiativeAsset, InitiativeAsset.asset_id == Asset.id))
         return {serial: await _now_says(row) for serial, row in rows}
 
     # a new row is not dated, even when the file lists it twice
-    rows = await upload("sn-1", "sn-1")
+    rows = await upload("R1", "sn-1", "sn-1")
     assert rows["sn-1"].status_at is None
 
-    await _process(db, "sn-1", "racked", _at(14), move=move)
-    start = datetime.now(UTC)
-    rows = await upload("sn-1", "sn-2")
-    assert rows["sn-1"].status == "loaded_in_system"
-    assert start <= rows["sn-1"].status_at <= datetime.now(UTC)
-    assert rows["sn-2"].status_at is None
+    await _process(db, "sn-1", "on_truck", _at(14), move=move)
+    rows = await upload("R2", "sn-1", "sn-2")
+    assert (rows["sn-1"].status, rows["sn-1"].status_at) == ("on_truck", _at(14))
+    assert rows["sn-1"].destination_rack == "R2"
+    assert (rows["sn-2"].status, rows["sn-2"].status_at) == ("loaded_in_system", None)
 
     late = await _process(db, "sn-1", "racked", _at(15), received=datetime.now(UTC), move=move)
-    assert late[0] == ("set_initiative_asset_status", False, OLDER)
-    assert (await _now_says(rows["sn-1"])).status == "loaded_in_system"
+    assert late[0] == ("set_initiative_asset_status", True, None)
+    after = await _now_says(rows["sn-1"])
+    assert (after.status, after.status_at) == ("racked", _at(15))
 
 
 async def _scan_during_a_run(value, *, site=None, location="") -> datetime:
@@ -554,9 +558,9 @@ async def _scan_during_a_run(value, *, site=None, location="") -> datetime:
     return taken
 
 
-async def test_a_reuploaded_list_dates_each_row_when_it_comes_to_it(db):
-    """A scan of the second line's asset lands after the import started. The line is written
-    after it, so it is dated after it: the start of the run would be before the scan."""
+async def test_a_reuploaded_list_keeps_what_a_scan_set_while_it_ran(db):
+    """A scan of the second line's asset lands after the import started and read
+    its row. The line is written after it, and leaves the scan's status and date."""
     move, _asset, row = await _on_move(db, serial="sn-2")
     row.status = "in_transit"
     db.add(_sets_both("racked"))
@@ -568,12 +572,13 @@ async def test_a_reuploaded_list_dates_each_row_when_it_comes_to_it(db):
             scans.append(await _scan_during_a_run("sn-2"))
 
     await run_import(db, initiative_id=move.id, added_by=None, write=True,
-                     rows=[_row(2, serial_number="sn-1"), _row(3, serial_number="sn-2")],
+                     rows=[_row(2, serial_number="sn-1"),
+                           _row(3, serial_number="sn-2", destination_rack="R2")],
                      progress=progress, progress_every=1)
 
     row = await _now_says(row)
-    assert row.status == "loaded_in_system"
-    assert scans[0] <= row.status_at <= datetime.now(UTC)
+    assert (row.status, row.status_at) == ("racked", scans[0])
+    assert row.destination_rack == "R2"
 
 
 async def test_a_bulk_update_dates_each_location_when_it_comes_to_it(db, monkeypatch):

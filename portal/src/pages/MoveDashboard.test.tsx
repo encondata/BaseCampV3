@@ -6,7 +6,7 @@
  * refresh cadence are exercised in the browser/manually.
  */
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -89,6 +89,7 @@ const asset = (over: Partial<InitiativeAssetRow> = {}): InitiativeAssetRow => ({
   cable_info: null, vendor_involved: null,
   status: 'staged', status_label: 'Staged', status_color: '#178a4c',
   created_at: '2026-09-01T10:00:00Z', updated_at: '2026-09-01T10:00:00Z',
+  ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
   asset: {
     id: 'a1', legacy_id: null, serial_number: 'SN-0001', name: 'switch-01',
     rfid_tag: null, pod_number: null, model_make: 'Cisco', model_name: 'C9300',
@@ -104,6 +105,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   auth.can = () => true;
+  mockPrefs.list_prefs = {};
 });
 
 it("renders the move's scheduled window without shifting it west of UTC", async () => {
@@ -172,6 +174,34 @@ it('roster Location cell links to the container and truck', async () => {
   expect(within(row).getByRole('link', { name: 'ATL1-T01' }).getAttribute('href'))
     .toBe('/logistics/trucks/t1');
   mockPrefs.list_prefs = {};
+});
+
+it('roster has the F-T columns, sorted by the time with blanks last, and no FT updated chip', async () => {
+  const { MOVE_ASSET_COLUMNS } = await import('../lib/initiatives');
+  mockPrefs.list_prefs = { move_dashboard_assets: {
+    visible: ['asset_name', 'status', 'ft_updated', 'ft_location_changed'], seen: MOVE_ASSET_COLUMNS.map((c) => c.key),
+    order: [], sortKey: 'ft_updated', sortDir: -1,
+  } };
+  const at = (name: string, ft: string | null, moved = false) => asset({
+    id: name, ft_updated_at: ft, ft_location_changed: moved, ft_flagged: ft !== null,
+    ft_changes: ft === null ? null : { job_id: 'j1', status: 'staged', fields: { owner: { from: 'A', to: 'B' } } },
+    asset: { ...asset().asset, name } });
+  api.listInitiatives.mockResolvedValue([move()]);
+  api.listInitiativeAssets.mockResolvedValue([
+    at('never', null), at('noon', '2026-12-28T12:00:00Z', true), at('one', '2026-12-28T13:00:00Z')]);
+  api.listAssetStatuses.mockResolvedValue([]);
+  render(<MemoryRouter><MoveDashboard /></MemoryRouter>, { wrapper: ListPrefsFromAuth });
+  await screen.findByText('never');
+  const day = (iso: string) => new Date(iso).toLocaleDateString();
+  const rows = () => [...document.querySelectorAll('.idet-assets-list .dir-row')]
+    .map((r) => [...r.querySelectorAll('.cell')].map((c) => c.textContent));
+  expect(rows()).toEqual([
+    ['one', 'Staged', day('2026-12-28T13:00:00Z'), 'No'],
+    ['noon', 'Staged', day('2026-12-28T12:00:00Z'), 'Yes'],
+    ['never', 'Staged', '—', '—'],
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: /^FT Updated [▲▼]/ }));
+  await waitFor(() => expect(rows().map((r) => r[0])).toEqual(['noon', 'one', 'never']));
 });
 
 it("a roster rack cell opens the rack view, whose Export PDF names the move", async () => {

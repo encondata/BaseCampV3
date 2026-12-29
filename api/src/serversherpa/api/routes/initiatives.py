@@ -5,6 +5,7 @@ rows, 404 on anything else); writes stay globally anchored. People
 assignments and initiative↔initiative links live here too (the
 initiative is the aggregate root)."""
 
+import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from serversherpa.access.defaults import GATE_BYPASS_RANK
 from serversherpa.access.scope import roster_row_condition, scope_conditions
 from serversherpa.api.bulk_routes import bulk_http_error, require_bulk_rank
-from serversherpa.api.deps import AuthContext, DbSession, require_permission
+from serversherpa.api.deps import AuthContext, CurrentUser, DbSession, require_permission
 from serversherpa.api.schemas import (
     AssetTotalsOut, ImportCommitIn, ImportJobOut, InitiativeAssetOut, InitiativeAssetsAddIn,
     InitiativeAssetSummary, InitiativeAssetUpdateIn, InitiativeCreateIn,
@@ -34,11 +35,14 @@ from serversherpa.db.models import (
     InitiativeLink, InitiativePerson, Partner, Person, Site, StatusValue,
 )
 from serversherpa.db.ordering import natural
+from serversherpa.imports import ft_matches
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
+from serversherpa.imports.ft_record import is_flagged
 from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.parsing import (
-    MAX_BYTES, build_template_csv, build_template_xlsx, template_columns,
+    MAX_BYTES, ImportFileError, build_template_csv, build_template_xlsx, template_columns,
 )
+from serversherpa.imports.upload_check import check_upload
 from serversherpa.labels.generate.refresh import LOCATION_FIELDS, queue_location_refresh
 from serversherpa.learning import assign as learning_assign
 from serversherpa.learning import codes as learning_codes
@@ -1081,6 +1085,9 @@ async def _initiative_asset_rows(
             cable_info=ia.cable_info, vendor_involved=ia.vendor_involved,
             status=ia.status, status_label=s_label, status_color=s_color,
             created_at=ia.created_at, updated_at=ia.updated_at,
+            ft_updated_at=ia.ft_updated_at,
+            ft_location_changed=ia.ft_location_changed,
+            ft_changes=ia.ft_changes, ft_flagged=is_flagged(ia.ft_changes),
             asset=InitiativeAssetSummary(
                 id=asset.id, legacy_id=asset.legacy_id,
                 serial_number=asset.serial_number, name=asset.name,
@@ -1359,6 +1366,7 @@ async def create_move_asset_import_job(
     file: UploadFile = File(...),
     make_model_mode: str = Form("fuzzy"),
     generate_serials: bool = Form(False),
+    ft: str | None = Form(None),
     actor: AuthContext = require_permission("initiatives", "change"),
 ) -> ImportJob:
     initiative = await _get_initiative(db, initiative_id, actor)
@@ -1375,12 +1383,19 @@ async def create_move_asset_import_job(
         raise _err(422, "file_too_large", limit=MAX_BYTES)
     if not content:
         raise _err(422, "empty_file")
+    try:
+        # before anything is stored: a raw F-T holds columns we never keep
+        sent = ft_matches.read_field(ft)
+        await asyncio.to_thread(check_upload, filename, content)
+    except ImportFileError as exc:
+        raise _err(422, exc.code, **exc.extra) from None
 
     job = ImportJob(
         kind="move_assets", initiative_id=initiative_id,
         created_by=actor.person.id, filename=filename,
         options={"make_model_mode": make_model_mode,
-                 "generate_serials": generate_serials})
+                 "generate_serials": generate_serials,
+                 **ft_matches.job_options(sent)})
     db.add(job)
     await db.flush()
     # the key is ours, never the uploader's: a name like "../../x.csv"
@@ -1393,12 +1408,31 @@ async def create_move_asset_import_job(
     await put_object(key, content,
                      file.content_type or "application/octet-stream")
     job.file_key = key
+    if sent is not None and sent.matches is not None:
+        # not an edit of the move: updated_at stays
+        initiative.ft_matches = ft_matches.merge(
+            initiative.ft_matches, sent.matches.model_dump(),
+            person_id=actor.person.id, now=datetime.now(UTC))
     audit(db, actor_id=actor.person.id, entity_type="initiative",
           entity_id=str(initiative_id), action="asset_import_job_create",
           changes={"job_id": {"from": None, "to": str(job.id)},
                    "filename": {"from": None, "to": filename}})
     await db.commit()
     return job
+
+
+@router.get("/{initiative_id}/assets/ft-matches")
+async def get_move_ft_matches(
+    initiative_id: uuid.UUID,
+    db: DbSession,
+    actor: AuthContext = require_permission("initiatives", "change"),
+) -> dict | None:
+    """The From-To column matches saved with the move's uploads, or null."""
+    initiative = await _get_initiative(db, initiative_id, actor)
+    _require_global(actor)
+    if initiative.initiative_type != "move":
+        raise _err(422, "not_a_move")
+    return initiative.ft_matches
 
 
 @router.get("/assets/import-jobs/{job_id}", response_model=ImportJobOut)
@@ -1532,9 +1566,13 @@ async def reprocess_move_asset_import_job(
 
 @router.get("/assets/import-template")
 async def move_asset_import_template(
+    actor: CurrentUser,
     format: str = "csv",
-    actor: AuthContext = require_permission("initiatives", "change"),
 ):
+    # Import assets needs initiatives:change, Create a move in steps only add
+    if not (actor.access.can("initiatives", "change")
+            or actor.access.can("initiatives", "add")):
+        raise _err(403, "forbidden")
     # not a write, but it exists only to feed the (now global-only) import
     # flow — keep the same anchor so the whole surface moves together
     _require_global(actor)

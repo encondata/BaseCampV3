@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -39,7 +39,7 @@ function Harness({ initial }: { initial: MoveSetupDraft }) {
   const [draft, setDraft] = useState(initial);
   return (
     <MemoryRouter>
-      <ReviewStep draft={draft} onDraft={setDraft} form={FORM} lookups={LOOKUPS} assetJob={null}
+      <ReviewStep draft={draft} onDraft={setDraft} form={FORM} lookups={LOOKUPS} assetJob={null} onCheck={vi.fn()}
                   onBack={vi.fn()} onFinished={vi.fn()} />
     </MemoryRouter>
   );
@@ -47,6 +47,13 @@ function Harness({ initial }: { initial: MoveSetupDraft }) {
 
 beforeEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
 afterEach(cleanup);
+
+const createButton = () => screen.getByRole('button', { name: 'Create move' }) as HTMLButtonElement;
+/** Press Create once the draft has been read. */
+async function create(user: ReturnType<typeof userEvent.setup>) {
+  await waitFor(() => expect(createButton().disabled).toBe(false));
+  await user.click(createButton());
+}
 
 it('summarizes every step, with Skipped for skipped ones', async () => {
   api.getMoveSetup.mockResolvedValue(base());
@@ -77,7 +84,7 @@ it('asset import report shows no pagination button for a small check', async () 
   };
   const harness = () => (
     <MemoryRouter>
-      <ReviewStep draft={base()} onDraft={vi.fn()} form={FORM} lookups={LOOKUPS} assetJob={assetJob}
+      <ReviewStep draft={base()} onDraft={vi.fn()} form={FORM} lookups={LOOKUPS} assetJob={assetJob} onCheck={vi.fn()}
                   onBack={vi.fn()} onFinished={vi.fn()} />
     </MemoryRouter>
   );
@@ -94,7 +101,7 @@ it('creates, shows progress, then the finish screen', async () => {
       results: { move_id: 'm1', assets: null, crates: 2, trucks: 0 } }));
   api.createMoveFromSetup.mockResolvedValue(base({ status: 'queued' }));
   render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
+  await create(user);
   expect(await screen.findByText('Creating the move…')).toBeTruthy();   // queued, no total yet
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(await screen.findByText('Creating… 1 of 2')).toBeTruthy();
@@ -110,7 +117,7 @@ it('a 422 lists the reasons; a failed job says why and stays editable', async ()
   api.createMoveFromSetup.mockRejectedValueOnce(new ApiError(422, 'setup_invalid',
     { code: 'setup_invalid', reasons: ['Pick a crate type.'] }));
   const { unmount } = render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
+  await create(user);
   expect(await screen.findByText('Pick a crate type.')).toBeTruthy();
   unmount();
 
@@ -120,7 +127,7 @@ it('a 422 lists the reasons; a failed job says why and stays editable', async ()
   render(<Harness initial={failed} />);
   expect(screen.getByText('These truck names already exist: TRK-002.')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(false);
-  expect((screen.getByRole('button', { name: 'Create move' }) as HTMLButtonElement).disabled).toBe(false);
+  await waitFor(() => expect(createButton().disabled).toBe(false));
 });
 
 it('stops polling once it unmounts', async () => {
@@ -130,7 +137,7 @@ it('stops polling once it unmounts', async () => {
   api.getMoveSetup.mockResolvedValueOnce(base());
   api.createMoveFromSetup.mockResolvedValue(base({ status: 'queued' }));
   const { unmount } = render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
+  await create(user);
   expect(await screen.findByText('Creating the move…')).toBeTruthy();
   const calls = api.getMoveSetup.mock.calls.length;
   unmount();
@@ -138,17 +145,15 @@ it('stops polling once it unmounts', async () => {
   expect(api.getMoveSetup.mock.calls.length).toBe(calls);
 });
 
-it('a mount refresh answering after Create never rolls the draft back to preview', async () => {
+it('Create waits for the draft to be read, so that answer never rolls it back to preview', async () => {
   const user = userEvent.setup();
   let release!: (d: MoveSetupDraft) => void;
-  api.getMoveSetup.mockImplementationOnce(() => new Promise((r) => { release = r; }))
-    .mockResolvedValue(base({ status: 'running', processed_rows: 0, total_rows: 0 }));
-  api.createMoveFromSetup.mockResolvedValue(base({ status: 'queued' }));
+  api.getMoveSetup.mockImplementationOnce(() => new Promise((r) => { release = r; }));
   render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
-  expect(await screen.findByText('Creating the move…')).toBeTruthy();
+  await user.click(createButton());
+  expect(api.createMoveFromSetup).not.toHaveBeenCalled();
   await act(async () => { release(base()); });
-  expect(screen.getByText('Creating the move…')).toBeTruthy();
+  expect(createButton().disabled).toBe(false);
 });
 
 it('keeps polling through a 502 and reaches the finish screen', async () => {
@@ -160,7 +165,7 @@ it('keeps polling through a 502 and reaches the finish screen', async () => {
       results: { move_id: 'm1', assets: null, crates: 2, trucks: 0 } }));           // second poll: done
   api.createMoveFromSetup.mockResolvedValue(base({ status: 'queued' }));
   render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
+  await create(user);
   expect(await screen.findByText('Creating the move…')).toBeTruthy();
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(screen.queryByText('Check again')).toBeNull();                             // a 5xx is a blip, not terminal
@@ -176,7 +181,7 @@ it('a 404 while polling shows the sentence, and Check again restarts polling', a
     .mockResolvedValueOnce(base({ status: 'running', processed_rows: 1, total_rows: 2 }));
   api.createMoveFromSetup.mockResolvedValue(base({ status: 'queued' }));
   render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
+  await create(user);
   expect(await screen.findByText('Creating the move…')).toBeTruthy();
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(await screen.findByText(
@@ -195,7 +200,7 @@ it('polling stops on a failed status and shows the reasons while Back and Create
       results: { reasons: ['These truck names already exist: TRK-002.'] } }));
   api.createMoveFromSetup.mockResolvedValue(base({ status: 'queued' }));
   render(<Harness initial={base()} />);
-  await user.click(screen.getByRole('button', { name: 'Create move' }));
+  await create(user);
   expect(await screen.findByText('Creating the move…')).toBeTruthy();
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(await screen.findByText('These truck names already exist: TRK-002.')).toBeTruthy();

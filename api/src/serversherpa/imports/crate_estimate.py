@@ -66,7 +66,7 @@ async def estimate(db: AsyncSession, details: list[dict]) -> dict:
     seen: set[str] = set()
     model_ids: list[str | None] = []
     for d in details:
-        if d.get("status") not in ("created", "updated", "review", "conflict"):
+        if d.get("status") not in ("created", "updated", "unchanged", "review", "conflict"):
             continue
         serial = (d.get("serial_number") or "").lower()
         if serial and serial in seen:

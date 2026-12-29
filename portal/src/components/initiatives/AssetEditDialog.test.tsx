@@ -36,6 +36,7 @@ function makeRow(overrides: Partial<InitiativeAssetRow> = {}): InitiativeAssetRo
     cable_info: null, vendor_involved: null,
     status: 'active', status_label: 'Active', status_color: '#000',
     created_at: '2026-01-01', updated_at: '2026-01-01',
+    ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
     asset: makeAsset(),
     ...overrides,
   };

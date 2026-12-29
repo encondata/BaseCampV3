@@ -4,6 +4,7 @@ Harness mirrors test_move_asset_import_api.py (client-driven upload +
 lifecycle) plus test_import_reprocess_pipeline.py's worker driving
 (run_once against the same real Postgres session used by `db`/`client`)."""
 
+import json
 import uuid
 
 from sqlalchemy import select
@@ -34,14 +35,14 @@ def _upload(client, headers, iid, content=CSV, filename="ft.csv", **form):
                        files={"file": (filename, content, "text/csv")})
 
 
-async def _run_to_completed_parent(client, db, headers, iid):
+async def _run_to_completed_parent(client, db, headers, iid, **form):
     """Upload the fixture CSV, validate it, commit it, and return the
     completed parent job id. Row 1 (S1/Cisco) matches a seeded AssetModel
     and gets created; rows 2-3 (S2/S3) land in review both times."""
     db.add(AssetModel(make="Cisco", model="Nexus 9336C"))
     await db.commit()
 
-    resp = await _upload(client, headers, iid)
+    resp = await _upload(client, headers, iid, **form)
     assert resp.status_code == 201, resp.text
     job_id = resp.json()["id"]
 
@@ -84,6 +85,26 @@ async def test_reprocess_creates_filtered_child(client, db, seeded_user):
     await db.refresh(parent)
     assert parent.results["summary"]["review"] == 2
     assert parent.phase == "commit" and parent.status == "completed"
+
+
+async def test_reprocess_keeps_the_clients_rows_and_names(client, db, seeded_user):
+    headers = await login(client)
+    iid = await _move(client, headers)
+    names = {"Serial Number": "S/N", "Asset Name": "Hostname"}
+    job_id = await _run_to_completed_parent(
+        client, db, headers, iid,
+        ft=json.dumps({"header_row": 4, "names": names, "matches": None}))
+
+    resp = await client.post(
+        f"/initiatives/assets/import-jobs/{job_id}/reprocess", headers=headers)
+    assert resp.status_code == 201, resp.text
+    child = await db.get(ImportJob, uuid.UUID(resp.json()["id"]))
+    client_rows = [n + 3 for n in REVIEW_ROWS]      # their header is on row 4, ours on row 1
+    assert child.options["only_rows"] == client_rows
+    assert (child.options["header_row"], child.options["ft_names"]) == (4, names)
+    assert await run_once(get_sessionmaker()) is True
+    await db.refresh(child)
+    assert [d["row"] for d in child.results["details"]] == client_rows
 
 
 async def test_requeue_count_starts_over_when_the_user_commits(client, db, seeded_user):

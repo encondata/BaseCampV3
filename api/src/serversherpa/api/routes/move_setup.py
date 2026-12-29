@@ -4,6 +4,7 @@ run the From-To check without a move, and queue the create, which the import
 worker applies in one transaction. Admin bulk rank, a global actor, and
 initiatives/containers/trucks add; a draft is visible only to its creator."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -18,11 +19,12 @@ from serversherpa.api.schemas import (
     MoveSetupPatchIn, MoveSetupTrucksIn,
 )
 from serversherpa.db.models import ImportJob
-from serversherpa.imports import move_setup
+from serversherpa.imports import ft_matches, move_setup
 from serversherpa.imports.client_choices import ChoiceError, stored_choices
 from serversherpa.imports.job_options import without_worker_keys
 from serversherpa.imports.naming import CRATE_MAX, TRUCK_MAX, NamingError, generate_names
-from serversherpa.imports.parsing import MAX_BYTES
+from serversherpa.imports.parsing import MAX_BYTES, ImportFileError
+from serversherpa.imports.upload_check import check_upload
 from serversherpa.logistics import bulk_create as container_create
 from serversherpa.services.audit import audit
 from serversherpa.services.initiatives import code_taken, ref_problem
@@ -180,6 +182,7 @@ async def upload_draft_assets(
     file: UploadFile = File(...),
     make_model_mode: str = Form("fuzzy"),
     generate_serials: bool = Form(False),
+    ft: str | None = Form(None),
     actor: AuthContext = require_permission("initiatives", "add"),
 ) -> ImportJob:
     _guard(actor)
@@ -195,15 +198,26 @@ async def upload_draft_assets(
         raise _err(422, "file_too_large", limit=MAX_BYTES)
     if not content:
         raise _err(422, "empty_file")
+    try:
+        # before anything is stored: a raw F-T holds columns we never keep
+        sent = ft_matches.read_field(ft)
+        await asyncio.to_thread(check_upload, filename, content)
+    except ImportFileError as exc:
+        raise _err(422, exc.code, **exc.extra) from None
     check = await move_setup.new_check(
         db, job, filename=filename,
-        options={"make_model_mode": make_model_mode, "generate_serials": generate_serials})
+        options={"make_model_mode": make_model_mode, "generate_serials": generate_serials,
+                 **ft_matches.job_options(sent)})
     # our key, never the uploader's name (same rule as the move import)
     key = (f"import-jobs/move-setup/{job.id}/"
            f"{check.id}{PurePosixPath(filename).suffix.lower()}")
     await put_object(key, content, file.content_type or "application/octet-stream")
     check.file_key = key
     await move_setup.attach_check(db, job, check)
+    if sent is not None and sent.matches is not None:
+        job.payload = {**job.payload, "ft_matches": ft_matches.merge(
+            job.payload.get("ft_matches"), sent.matches.model_dump(),
+            person_id=actor.person.id, now=datetime.now(UTC))}
     await db.commit()
     return check
 

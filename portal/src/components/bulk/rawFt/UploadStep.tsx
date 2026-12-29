@@ -7,16 +7,16 @@ import { useState } from 'react';
 
 import { downloadMoveAssetTemplate, type MoveAssetTemplateColumn } from '../../../lib/api';
 import CollapsePanel from '../../CollapsePanel';
-import ComboBox from '../../ComboBox';
 import DataTable from '../../DataTable';
 import FileDropzone from '../../FileDropzone';
+import FtSheetFields from '../../imports/FtSheetFields';
 import type { useRawFtConvert } from './useRawFtConvert';
 
 export default function UploadStep({ convert, template }: {
   convert: ReturnType<typeof useRawFtConvert>;
   template: MoveAssetTemplateColumn[];
 }) {
-  const { file, busy, error, sheets, sheet, sheetName, headerText, rows, inputRef } = convert;
+  const { file, busy, error, inputRef } = convert;
   const [busyKey, setBusyKey] = useState('');
   const [downloadError, setDownloadError] = useState('');
 
@@ -32,23 +32,7 @@ export default function UploadStep({ convert, template }: {
       {busy && <p className="page-hint">Reading the file…</p>}
       {error && <p className="pf-error">{error}</p>}
 
-      {sheet && (
-        <div className="pf-form ftc-setup">
-          {sheets.length > 1 && (
-            <div>
-              <label htmlFor="ftc-sheet">Sheet</label>
-              <ComboBox inputId="ftc-sheet" ariaLabel="Sheet" value={sheetName} onChange={convert.pickSheet}
-                        options={sheets.map((s) => ({ value: s.name, label: s.name }))} />
-            </div>
-          )}
-          <div>
-            <label htmlFor="ftc-header-row">Header row</label>
-            <input id="ftc-header-row" type="number" min={1} max={rows.length} value={headerText}
-                   onChange={(e) => convert.changeHeaderRow(e.target.value)}
-                   onBlur={convert.blurHeaderRow} />
-          </div>
-        </div>
-      )}
+      <FtSheetFields convert={convert} />
 
       <div className="bulk-actions">
         <button type="button" className="mini-btn" disabled={!!busyKey} onClick={() => void downloadTemplate('xlsx')}>

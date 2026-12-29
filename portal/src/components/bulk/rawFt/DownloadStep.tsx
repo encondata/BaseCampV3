@@ -14,19 +14,20 @@ export default function DownloadStep({ convert, onStartOver }: {
 }) {
   const { conversion, previewColumns } = convert;
   if (!conversion) return null;
+  const filledRows = conversion.rows.filter((r) => r.length);    // a blank row is []
   return (
     <div className="bulk-import ftc-pane">
       <DataTable
         ariaLabel="Converted preview"
         columns={previewColumns.map(({ t }) => ({ key: t.field, label: t.header }))}
-        rows={(previewColumns.length ? conversion.rows.slice(0, PREVIEW_ROWS) : []).map((r, i) => ({
+        rows={(previewColumns.length ? filledRows.slice(0, PREVIEW_ROWS) : []).map((r, i) => ({
           key: String(i),
           cells: previewColumns.map(({ position }) => r[position] || '—'),
         }))}
         emptyText="Match at least one column to see the converted rows."
       />
       <p className="set-note">
-        {`${conversion.rows.length} rows converted · ${conversion.blankRows} blank rows dropped · ${conversion.ignoredColumns} of their columns ignored`}
+        {`${filledRows.length} rows converted · ${conversion.blankRows} blank rows · ${conversion.kept.length} columns kept as extra · ${conversion.stripped.length} columns not saved`}
       </p>
       <div className="bulk-actions">
         <button type="button" className="mini-btn" onClick={() => { convert.reset(); onStartOver?.(); }}>

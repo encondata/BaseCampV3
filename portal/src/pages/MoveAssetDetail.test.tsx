@@ -12,6 +12,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { AssetItem, InitiativeAssetRow, StatusValue } from '../lib/api';
+import { fullDateTime } from '../lib/format';
 
 const auth = vi.hoisted(() => {
   const state: { can: (resource: string, action: string) => boolean } = {
@@ -49,6 +50,7 @@ const ROW = {
   destination_verified: null, destination_position: null, cable_info: null, vendor_involved: null,
   status: 'staged', status_label: 'Staged', status_color: '#178a4c',
   created_at: '2026-09-01T10:00:00Z', updated_at: '2026-09-01T10:00:00Z',
+  ft_updated_at: null, ft_location_changed: false, ft_changes: null, ft_flagged: false,
   asset: {
     id: 'a1', legacy_id: null, serial_number: 'SN-0001', name: 'switch-01', rfid_tag: null,
     pod_number: null, model_make: null, model_name: null, ru_size: null, model_form_factor: null,
@@ -98,6 +100,34 @@ it('the parent-asset Location links to the container and truck', async () => {
   const c = await screen.findByRole('link', { name: 'ATL1-W1M-DC-01' });
   expect(c.getAttribute('href')).toBe('/logistics/containers?open=c1');
   expect(screen.getByRole('link', { name: 'ATL1-T01' }).getAttribute('href')).toBe('/logistics/trucks/t1');
+});
+
+/* ── what an updated From-To changed ──────────────────────────────── */
+
+const moveDetails = async () => (await screen.findByText('Move Details')).closest('.init-panel') as HTMLElement;
+const headings = (panel: HTMLElement) =>
+  [...panel.querySelectorAll('.detail-block > .eyebrow-sm')].map((el) => el.textContent);
+
+it('Move Details ends with what the latest updated F-T changed, also for an asset the list does not flag', async () => {
+  api.listInitiativeAssets.mockResolvedValue([{
+    ...ROW, ft_updated_at: '2026-12-28T18:30:00Z', ft_location_changed: false, ft_flagged: false,
+    ft_changes: { job_id: 'j1', status: 'loaded_in_system', fields: {
+      cable_info: { changed: true }, source_ru: { from: 12, to: 3.5 },
+    } },
+  }]);
+  renderPage();
+  const panel = await moveDetails();
+  expect(headings(panel)).toEqual(['Placement', 'Logistics', 'Status', 'From-To update']);
+  const block = within(panel).getByText('From-To update').closest('.detail-block') as HTMLElement;
+  expect([...block.querySelectorAll('dt, dd')].map((el) => el.textContent)).toEqual([
+    'Updated', fullDateTime('2026-12-28T18:30:00Z'), 'Location changed', 'No',
+    'Source RU', '12 → 3.5', 'Cable info', 'Changed',
+  ]);
+});
+
+it('Move Details has no From-To update for an asset no updated F-T changed', async () => {
+  renderPage();
+  expect(headings(await moveDetails())).toEqual(['Placement', 'Logistics', 'Status']);
 });
 
 /* ── the header's Watch button ───────────────────────────────────── */

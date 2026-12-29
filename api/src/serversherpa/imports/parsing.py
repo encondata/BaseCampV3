@@ -75,6 +75,19 @@ SAMPLE_ROWS: list[dict] = [
      "Data 6": "", "Mgmt 1": "", "Mgmt 2": "", "Vendor Involvement": "yes"},
 ]
 
+# The second sheet of our xlsx template, one cell per row. The upload check
+# leaves a sheet of this name alone only while it holds nothing but this text.
+REFERENCE_SHEET = "Reference"
+REFERENCE_LINES = [
+    "Required column",
+    "Serial Number (or enable serial generation with a non-blank Asset Name)",
+    "",
+    "Make/model modes",
+    "fuzzy — match catalog + aliases; unmatched rows need review",
+    "force — always create missing make/models",
+    "hybrid — match first, create when unmatched",
+]
+
 # One line per template column for the Bulk Actions "Convert Raw F-T"
 # column guide (served by import-template?format=json).
 TEMPLATE_GUIDE: dict[str, str] = {
@@ -131,7 +144,7 @@ class ImportFileError(Exception):
         self.extra = extra
 
 
-def _cell(value: Any) -> str:
+def cell_text(value: Any) -> str:
     """Spreadsheet cells arrive as str/float/int/bool/None — normalize to
     trimmed text. Integral floats (openpyxl's 12.0) drop the .0 so
     numeric-looking text columns round-trip."""
@@ -142,16 +155,33 @@ def _cell(value: Any) -> str:
     return str(value).strip()
 
 
-def _check_serial_header(headers: list[str]) -> None:
+def check_serial_header(headers: list[str]) -> None:
     if not any(HEADER_MAP.get(h.lower()) == "serial_number" for h in headers):
         raise ImportFileError("missing_serial_column")
+
+
+def open_csv(content: bytes) -> csv.DictReader:
+    try:
+        return csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
+    except UnicodeDecodeError:
+        raise ImportFileError("invalid_csv") from None
+
+
+def open_xlsx(content: bytes):
+    """An openpyxl workbook opened read-only; the caller closes it."""
+    import openpyxl
+    try:
+        return openpyxl.load_workbook(io.BytesIO(content),
+                                      read_only=True, data_only=True)
+    except Exception:
+        raise ImportFileError("invalid_xlsx") from None
 
 
 def _numbered(raw_rows: list[dict], first_row: int,
               ) -> list[tuple[int, dict, dict]]:
     out: list[tuple[int, dict, dict]] = []
     for i, raw in enumerate(raw_rows):
-        text_row = {(k or "").strip(): _cell(v) for k, v in raw.items()
+        text_row = {(k or "").strip(): cell_text(v) for k, v in raw.items()
                     if (k or "").strip()}
         canonical = {c: "" for c in CANONICAL}
         for header, value in text_row.items():
@@ -163,37 +193,51 @@ def _numbered(raw_rows: list[dict], first_row: int,
     return out
 
 
-def parse_upload(filename: str, content: bytes,
+def present_fields(raw: dict) -> frozenset[str]:
+    """The canonical fields whose header is in the row, blank or not: the
+    columns of ours that the file carries at all."""
+    return frozenset(field for header in raw
+                     if (field := HEADER_MAP.get(header.lower())))
+
+
+def client_row(raw: dict, names: dict[str, str | None]) -> dict:
+    """The row under the client's own column names. `names` maps a header in
+    the uploaded file to theirs; None drops the column (one we added), and a
+    header that is not listed keeps its own name."""
+    return {theirs: value for header, value in raw.items()
+            if (theirs := names.get(header, header)) is not None}
+
+
+def parse_upload(filename: str, content: bytes, *, header_row: int = 1,
                  ) -> list[tuple[int, dict, dict]]:
+    """Numbered rows from a file whose header is its first line. header_row is
+    the line the header had in the client's own file (a cleaned F-T moves it
+    to the top), so row numbers stay theirs."""
     if len(content) > MAX_BYTES:
         raise ImportFileError("file_too_large", limit=MAX_BYTES)
     name = filename.lower()
     if name.endswith(".csv"):
-        try:
-            reader = csv.DictReader(io.StringIO(content.decode("utf-8-sig")))
-        except UnicodeDecodeError:
-            raise ImportFileError("invalid_csv") from None
+        reader = open_csv(content)
         if reader.fieldnames is None:
             raise ImportFileError("invalid_csv")
-        _check_serial_header([f.strip() for f in reader.fieldnames if f])
+        check_serial_header([f.strip() for f in reader.fieldnames if f])
         rows = [{(k or "").strip(): v for k, v in r.items() if k}
                 for r in reader]
-        return _numbered(rows, first_row=2)
+        return _numbered(rows, first_row=header_row + 1)
     if name.endswith((".xlsx", ".xls")):
-        import openpyxl
-        try:
-            wb = openpyxl.load_workbook(io.BytesIO(content),
-                                        read_only=True, data_only=True)
-        except Exception:
-            raise ImportFileError("invalid_xlsx") from None
+        wb = open_xlsx(content)
         ws = wb.worksheets[0]
         lines = ws.iter_rows(values_only=True)
-        header = [_cell(h) for h in (next(lines, None) or tuple())]
+        header = [cell_text(h) for h in (next(lines, None) or tuple())]
         if not any(header):
             raise ImportFileError("invalid_xlsx")
-        _check_serial_header([h for h in header if h])
-        rows = [{h: v for h, v in zip(header, line) if h} for line in lines]
-        return _numbered(rows, first_row=2)
+        check_serial_header([h for h in header if h])
+        # A workbook with no <dimension> record gives rows that stop at their
+        # last filled cell; pad them so every row carries every column.
+        width = len(header)
+        rows = [{h: v for h, v in zip(header, tuple(line) + (None,) * (width - len(line)))
+                 if h} for line in lines]
+        return _numbered(rows, first_row=header_row + 1)
     raise ImportFileError("unsupported_file")
 
 
@@ -214,15 +258,9 @@ def build_template_xlsx() -> bytes:
     ws.append(TEMPLATE_HEADERS)
     for row in SAMPLE_ROWS:
         ws.append([row[c] for c in TEMPLATE_HEADERS])
-    ref = wb.create_sheet("Reference")
-    ref.append(["Required column"])
-    ref.append(["Serial Number (or enable serial generation with a "
-                "non-blank Asset Name)"])
-    ref.append([])
-    ref.append(["Make/model modes"])
-    ref.append(["fuzzy — match catalog + aliases; unmatched rows need review"])
-    ref.append(["force — always create missing make/models"])
-    ref.append(["hybrid — match first, create when unmatched"])
+    ref = wb.create_sheet(REFERENCE_SHEET)
+    for line in REFERENCE_LINES:
+        ref.append([line] if line else [])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

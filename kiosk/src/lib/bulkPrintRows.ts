@@ -40,6 +40,10 @@ export function toPrintAssetRow(a: KioskAssetRow): InitiativeAssetRow {
     status_color: '',
     created_at: '',
     updated_at: '',
+    ft_updated_at: null,
+    ft_location_changed: false,
+    ft_changes: null,
+    ft_flagged: false,
     asset: {
       id: a.id,
       legacy_id: a.legacy_id ?? ruNumber(a.asset_id, null),

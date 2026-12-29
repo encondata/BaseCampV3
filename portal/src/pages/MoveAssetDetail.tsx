@@ -8,6 +8,7 @@ import { Link, useParams } from 'react-router-dom';
 
 import { useAuth } from '../auth/AuthContext';
 import AssetLocation from '../components/assets/AssetLocation';
+import FtUpdateBlock from '../components/imports/FtUpdateBlock';
 import AssetEditDialog from '../components/initiatives/AssetEditDialog';
 import AssetWatchButton from '../components/notifications/AssetWatchButton';
 import ScanHistoryTable from '../components/scans/ScanHistoryTable';
@@ -201,6 +202,7 @@ export default function MoveAssetDetail() {
               <dt>Updated</dt><dd>{new Date(row.updated_at).toLocaleDateString()}</dd>
             </dl>
           </div>
+          <FtUpdateBlock row={row} />
         </div>
       </div>
 

@@ -21,12 +21,13 @@ every BATCH_SIZE rows, so killing the worker mid-job loses at most one
 uncommitted batch; the other two kinds run in one transaction and lose
 everything they had done. The job sits 'running' with nobody beating for it
 (`_beating`), and within minutes any worker's `recover_stale` puts it back in
-the queue, to run again from the first row. That second run writes the rows
-the first one saved once more: same serials (`_settle_serials`), and each
-status back to `loaded_in_system`. A job found, or claimed again, only hours
-later is failed instead, because by then its assets have moved on, and so is
-one that has stopped more than `MAX_REQUEUES` times. One somebody asked to
-cancel is canceled."""
+the queue, to run again from the first row. That second run finds the rows
+the first one saved (same serials, `_settle_serials`) and has nothing to
+change on them: no status is touched, and each F-T record still says what the
+job as a whole changed (`ft_record.record`). A job found, or claimed again,
+only hours later is failed instead, because by then people may have edited
+those rows, and so is one that has stopped more than `MAX_REQUEUES` times.
+One somebody asked to cancel is canceled."""
 
 import asyncio
 import contextlib
@@ -58,9 +59,13 @@ from serversherpa.imports.jobs import (
     sweep_stale,
     waited_too_long,
 )
-from serversherpa.imports.move_assets import assign_generated_serials, parse_row, run_import
+from serversherpa.imports.move_assets import (
+    assign_generated_serials,
+    rows_from_file,
+    run_import,
+)
 from serversherpa.imports.notices import JobDone, count_left_out, notify_job_done, writes_data
-from serversherpa.imports.parsing import ImportFileError, parse_upload
+from serversherpa.imports.parsing import ImportFileError
 from serversherpa.services.storage import get_object
 
 logger = logging.getLogger("serversherpa.imports.worker")
@@ -183,17 +188,13 @@ async def process_job(db: AsyncSession, job: ImportJob) -> None:
         finish(job, "failed", "file_unreadable")
         await db.commit()
         return
+    opts = job.options or {}
     try:
-        numbered = parse_upload(job.filename, content)
+        parsed = rows_from_file(job.filename, content, opts)
     except ImportFileError as exc:
         finish(job, "failed", exc.code)
         await db.commit()
         return
-
-    opts = job.options or {}
-    parsed = [parse_row(n, canonical, raw,
-                        generate_serials=bool(opts.get("generate_serials")))
-              for n, canonical, raw in numbered]
 
     only_rows = set(opts.get("only_rows") or [])
     if only_rows:

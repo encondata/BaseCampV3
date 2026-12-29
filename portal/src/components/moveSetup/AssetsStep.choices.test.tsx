@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { useEffect } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -10,12 +10,13 @@ import type { ImportJobOut, MoveSetupDraft } from '../../lib/api';
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ can: () => true }) }));
 const api = vi.hoisted(() => ({
   uploadMoveSetupAssets: vi.fn(), recheckMoveSetupAssets: vi.fn(), getMoveSetupCheck: vi.fn(),
-  putMoveSetupChoices: vi.fn(),
+  putMoveSetupChoices: vi.fn(), getMoveSetup: vi.fn(), getMoveAssetTemplateColumns: vi.fn(),
 }));
 vi.mock('../../lib/api', async (importActual) => ({
   ...(await importActual<typeof import('../../lib/api')>()), ...api,
 }));
 const { default: AssetsStep } = await import('./AssetsStep');
+const { useAssetsFile } = await import('./useAssetsFile');
 
 const DRAFT = { id: 'd1', payload: { move: { client_id: 'c1' } } } as unknown as MoveSetupDraft;
 const CHECK = {
@@ -39,16 +40,21 @@ const saved = (choices: Record<string, 'continue' | 'skip'>) => ({
 
 function Harness({ onNext = vi.fn(), draft = DRAFT, check = CHECK }:
                  { onNext?: () => void; draft?: MoveSetupDraft; check?: ImportJobOut }) {
-  const [job, setJob] = useState<ImportJobOut | null>(check);
+  const assetsFile = useAssetsFile(draft, vi.fn(), true);
+  useEffect(() => { assetsFile.take(check); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <MemoryRouter>
-      <AssetsStep draft={draft} job={job} clientName="Acme" setJob={setJob} onBack={vi.fn()}
+      <AssetsStep draft={draft} clientName="Acme" assetsFile={assetsFile} onBack={vi.fn()}
                   onSkip={vi.fn(async () => {})} onNext={onNext} />
     </MemoryRouter>
   );
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.getMoveSetup.mockResolvedValue(DRAFT);
+  api.getMoveAssetTemplateColumns.mockResolvedValue([]);
+});
 afterEach(cleanup);
 
 it('gates Next until every flagged serial is chosen, then saves the choices', async () => {

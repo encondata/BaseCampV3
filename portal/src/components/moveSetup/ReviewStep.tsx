@@ -2,17 +2,21 @@
  *  skipped one), then Create move: queue the draft, poll it every 1.5 s
  *  ("Creating… N of M"), and show the finish screen. A failure shows its
  *  reason as sentences and the draft stays editable (Back, then Create again).
+ *  An answer can be lost on the way here, so the check on the page may not be
+ *  the draft's. The draft says which one it has, that one is shown, and Create
+ *  is there once it is: nobody creates a move from a check they haven't seen.
  *  A polling 5xx or 429 is treated like a network blip and keeps polling; a
  *  404 or 403 (the draft is gone, or access was lost) stops polling, shows
  *  the error, re-enables Back, and offers "Check again" to resume. */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import {
-  ApiError, createMoveFromSetup, getMoveSetup, type ImportJobOut, type MoveSetupDraft,
+  ApiError, createMoveFromSetup, getMoveSetup, getMoveSetupCheck, type ImportJobOut, type MoveSetupDraft,
 } from '../../lib/api';
 import { assignTags, summaryText, type TagCounts } from '../../lib/bulkContainers';
 import { TAG_TYPES, type TagKey } from '../../labels/tagTypes';
 import type { InitiativeFormState } from '../../lib/initiatives';
+import { jobIsActive } from '../../lib/moveAssetImport';
 import {
   MOVE_SETUP_ERRORS, moveSetupError, moveSummaryRows, setupReasons, type MoveSetupLookups,
 } from '../../lib/moveSetup';
@@ -21,10 +25,16 @@ import DataTable from '../DataTable';
 import WizardFooter from '../common/WizardFooter';
 import ImportReport from '../imports/ImportReport';
 import MoveSetupFinish from './MoveSetupFinish';
+import { useCheckPoll } from './useCheckPoll';
 
 const POLL_MS = 1500;
 const LIST_LIMIT = 100;
 const NO_FIXES = new Set<string>();
+const LOAD_FAILED = "Couldn't load the review.";
+
+/** Why the review couldn't be read, with the draft's own reason if there is one. */
+const loadError = (err: unknown) =>
+  (err instanceof ApiError && MOVE_SETUP_ERRORS[err.code]) || LOAD_FAILED;
 
 interface Props {
   draft: MoveSetupDraft;
@@ -32,6 +42,8 @@ interface Props {
   form: InitiativeFormState;
   lookups: MoveSetupLookups;
   assetJob: ImportJobOut | null;
+  /** The draft has this check, or none. `asked` is the page's check when it was asked for. */
+  onCheck: (check: ImportJobOut | null, asked: string | null) => void;
   onBack: () => void;
   onFinished: () => void;
 }
@@ -58,23 +70,52 @@ function NamesTable({ label, names, tags }: { label: string; names: string[]; ta
   );
 }
 
-export default function ReviewStep({ draft, onDraft, form, lookups, assetJob, onBack, onFinished }: Props) {
+export default function ReviewStep({
+  draft, onDraft, form, lookups, assetJob, onCheck, onBack, onFinished,
+}: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [reasons, setReasons] = useState<string[]>([]);
   const [pollError, setPollError] = useState('');   // terminal poll error (404/403): stops polling
-  const creating = useRef(false);        // a Create was sent: the mount refresh is stale
   const running = draft.status === 'queued' || draft.status === 'running';
   const stalled = running && !!pollError;
 
-  // the draft as the server holds it now (the live-saved crate/truck edits included)
+  // the draft as the server holds it now (the live-saved crate/truck edits included),
+  // and its check when that isn't the page's
+  const [attempt, setAttempt] = useState(0);
+  const [reading, setReading] = useState(true);
+  const [readError, setReadError] = useState('');
   useEffect(() => {
     let alive = true;
-    void getMoveSetup(draft.id).then((fresh) => {
-      if (alive && !creating.current) onDraft(fresh);
-    }).catch(() => undefined);
+    const read = async () => {
+      setReading(true);
+      try {
+        const fresh = await getMoveSetup(draft.id);
+        if (!alive) return;
+        onDraft(fresh);
+        const named = fresh.payload?.assets?.check_job_id ?? null;
+        const asked = assetJob?.id ?? null;
+        if (named !== asked) {
+          const check = named === null ? null : await getMoveSetupCheck(draft.id);
+          if (!alive) return;
+          onCheck(check, asked);
+        }
+        setReadError('');
+      } catch (err) {
+        if (alive) setReadError(loadError(err));
+      }
+      if (alive) setReading(false);
+    };
+    void read();
     return () => { alive = false; };
-  }, [draft.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draft.id, attempt]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the draft can have got yet another check between those two
+  const isDrafts = (draft.payload?.assets?.check_job_id ?? null) === (assetJob?.id ?? null);
+  const loadFailure = readError || (!reading && !isDrafts ? LOAD_FAILED : '');
+  const loaded = !reading && !loadFailure;
+  const checking = loaded && assetJob !== null && jobIsActive(assetJob);
+  useCheckPoll(draft.id, checking ? assetJob.id : null, onCheck, (err) => setReadError(loadError(err)));
 
   useEffect(() => {
     if (!running || pollError) return undefined;
@@ -105,7 +146,6 @@ export default function ReviewStep({ draft, onDraft, form, lookups, assetJob, on
   if (draft.status === 'completed') return <MoveSetupFinish draft={draft} moveName={form.name.trim()} />;
 
   const create = async () => {
-    creating.current = true;
     setBusy(true);
     setError('');
     setReasons([]);
@@ -143,7 +183,7 @@ export default function ReviewStep({ draft, onDraft, form, lookups, assetJob, on
       <section className="bulk-section">
         <p className="eyebrow-sm">From-To assets</p>
         {!payload?.assets ? <p className="page-hint">Skipped</p>
-          : assetJob?.results
+          : isDrafts && assetJob?.results
             ? <ImportReport job={assetJob} fixedTexts={NO_FIXES} onFix={() => undefined}
                             canAddModels={false} canChangeModels={false} readOnly pagingOnlyWhenNeeded />
             : <p className="page-hint">{payload.assets.filename}</p>}
@@ -193,8 +233,19 @@ export default function ReviewStep({ draft, onDraft, form, lookups, assetJob, on
         </div>
       )}
 
+      {!running && loadFailure && (
+        <div className="imp-load-failed">
+          <p className="pf-error">{loadFailure}</p>
+          <button className="mini-btn" type="button" disabled={reading} onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </button>
+        </div>
+      )}
+
       <WizardFooter onBack={stalled || !running ? onBack : undefined} onNext={() => void create()}
-                    nextLabel={running ? 'Creating…' : 'Create move'} nextDisabled={stalled}
+                    nextLabel={running ? 'Creating…' : 'Create move'}
+                    nextDisabled={stalled || (!running && (!loaded || checking))}
+                    note={running ? undefined : reading ? 'Loading the review…' : checking ? 'Checking the file…' : undefined}
                     busy={busy || (running && !stalled)}
                     error={reasons.length > 0 || stalled ? '' : error} />
     </>

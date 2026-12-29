@@ -10,11 +10,12 @@ apply. NULL means unknown and refuses nothing.
 
 Who dates them:
 - a rule action, with the time the scan happened (`happened_at`);
-- a person's edit, a bulk update, and a From-To list uploaded again (it resets
-  the rows already on the move), with the time it was made, and only for what
-  it changes or resets.
-New rows are left NULL. So are the placement statuses (racks/recheck.py): they
-only restate rows no scan has moved on yet, so a late scan still counts.
+- a person's edit and a bulk update, with the time it was made, and only for
+  what it changes.
+New rows are left NULL. A From-To list uploaded again dates nothing: it never
+writes the status of a row already on the move (imports/move_assets.py). The
+placement statuses are not dated either (racks/recheck.py): they only restate
+rows no scan has moved on yet, so a late scan still counts.
 
 No time is ever later than now, or one kiosk with a fast clock would block
 every scan until its date passed."""

@@ -44,17 +44,19 @@ interface Props {
   generateSerials: boolean;
   onGenerateSerials: (v: boolean) => void;
   busy: boolean;
+  /** No file can be dropped for now, while the options can be set. */
+  dropDisabled?: boolean;
   inputRef: MutableRefObject<HTMLInputElement | null>;
-  /** Optional line right under the drop zone (e.g. where the file came from). */
+  /** Optional lines right under the drop zone (e.g. where the file came from). */
   fileNote?: ReactNode;
 }
 
 export default function ImportUploadFields({
-  file, onFile, mode, onMode, generateSerials, onGenerateSerials, busy, inputRef, fileNote,
+  file, onFile, mode, onMode, generateSerials, onGenerateSerials, busy, dropDisabled = false, inputRef, fileNote,
 }: Props) {
   return (
     <>
-      <FileDropzone file={file} onFile={onFile} busy={busy} inputRef={inputRef} />
+      <FileDropzone file={file} onFile={onFile} busy={busy || dropDisabled} inputRef={inputRef} />
       {fileNote}
 
       <div className="imp-options">

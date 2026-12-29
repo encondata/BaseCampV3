@@ -1,28 +1,35 @@
-/** Move-assets bulk import: upload -> validate report -> commit -> results.
- *  All state renders from the polled import job, so a refresh mid-import
- *  loses nothing. The heavy lifting happens in the separate API worker.
+/** Move-assets bulk import: upload -> match -> validate report -> commit ->
+ *  results. The heavy lifting happens in the separate API worker, and the
+ *  check and the import render from the polled import job.
  *
- *  The page reads as a true three-step sequence — Upload, Review, Import —
- *  and the stepper at the top plus every card below it are driven purely
- *  by the polled `job`, never by separate "which screen am I on" UI state
- *  (see `currentStep` below). */
+ *  The page reads as a true four-step sequence: Upload, Match, Review, Import
+ *  (see `currentStep` below). A client's raw F-T is read and matched in this
+ *  browser (useRawFtConvert), and only a cleaned copy is uploaded; the move
+ *  remembers the matches, so the client's next version goes through without
+ *  asking. A file in our own template has nothing to match.
+ *  Spec: docs/superpowers/specs/2026-12-28-raw-ft-in-imports-design.md */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { useAuth } from '../auth/AuthContext';
+import { useRawFtConvert } from '../components/bulk/rawFt/useRawFtConvert';
+import FtFileNotes, { matchLines, type MatchLines } from '../components/imports/FtFileNotes';
+import FtMatchCard, { goToTitle } from '../components/imports/FtMatchCard';
+import FtMatchLines from '../components/imports/FtMatchLines';
 import ImportProgress from '../components/imports/ImportProgress';
 import ImportReport from '../components/imports/ImportReport';
 import ImportUploadFields, { ImportTemplateLinks } from '../components/imports/ImportUploadFields';
+import { useFtSetup } from '../components/imports/useFtSetup';
 import FixMakeModelDialog from '../components/initiatives/FixMakeModelDialog';
 import {
-  cancelImportJob, commitImportJob, createMoveAssetImportJob,
+  cancelImportJob, commitImportJob, createMoveAssetImportJob, getFtMatches,
   getImportJob, getInitiative, reprocessImportJob,
-  type ClientChoice, type ImportJobOut, type InitiativeDetail,
+  type ClientChoice, type FtMatches, type ImportJobOut, type InitiativeDetail,
 } from '../lib/api';
 import {
-  CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure, jobIsActive,
-  rowsPerSecond, type SpeedSample,
+  checkHeadline, CHOICES_HINT, conflictSerials, countDetails, etaSeconds, importErrorMessage, jobFailure,
+  jobIsActive, rowsPerSecond, type SpeedSample,
 } from '../lib/moveAssetImport';
 import { clearHandedOffImportFile, peekHandedOffImportFile } from '../lib/importHandoff';
 import '../styles/directory.css';
@@ -31,29 +38,32 @@ import '../styles/profile.css';
 
 const POLL_MS = 2000;
 
-const STEPS: { n: 1 | 2 | 3; label: string }[] = [
+type Step = 1 | 2 | 3 | 4;
+
+const STEPS: { n: Step; label: string }[] = [
   { n: 1, label: 'Upload' },
-  { n: 2, label: 'Review' },
-  { n: 3, label: 'Import' },
+  { n: 2, label: 'Match' },
+  { n: 3, label: 'Review' },
+  { n: 4, label: 'Import' },
 ];
 
-/** Which of the three steps is current, derived purely from the polled
- *  job — never separate UI state, so a page refresh mid-import shows the
- *  right step immediately.
- *  - no job, or the validate phase hasn't finished successfully yet
- *    (queued/running/failed/cancelled): step 1 — there's nothing usable to
- *    review until validation actually completes.
- *  - validate completed: step 2, the report card is showing.
+/** Which of the four steps is current. `matching` is whether the match card is
+ *  open, which it never is with a job on the page; the rest is by the polled job.
+ *  - no job, or a check that failed or was cancelled: step 1, there is
+ *    nothing to review.
+ *  - a check that is running or done: step 3, a file that needs no
+ *    matching has passed step 2.
  *  - any commit-phase status (queued/running/completed/failed/cancelled):
- *    step 3 — once a commit job exists the user has moved on to
+ *    step 4 — once a commit job exists the user has moved on to
  *    importing, whether it's still running, finished, or ended badly. */
-function currentStep(job: ImportJobOut | null): 1 | 2 | 3 {
+function currentStep(job: ImportJobOut | null, matching: boolean): Step {
+  if (matching) return 2;
   if (!job) return 1;
-  if (job.phase === 'commit') return 3;
-  return job.status === 'completed' ? 2 : 1;
+  if (job.phase === 'commit') return 4;
+  return jobIsActive(job) || job.status === 'completed' ? 3 : 1;
 }
 
-function ImportStepper({ step }: { step: 1 | 2 | 3 }) {
+function ImportStepper({ step }: { step: Step }) {
   return (
     <div className="imp-stepper">
       {STEPS.map((s, i) => (
@@ -85,9 +95,19 @@ export default function ImportMoveAssets() {
   const [initiative, setInitiative] = useState<InitiativeDetail | null>(null);
   // A file Convert Raw F-T handed off for this move: peeked (not consumed) so a
   // StrictMode double-init sees it, then cleared in the mount effect below.
-  const [handedOff] = useState(() => peekHandedOffImportFile(id));
-  const [file, setFile] = useState<File | null>(() => handedOff);
+  // It is cleaned and matched already: it goes up as it came, until another
+  // file is picked.
+  const [handedOff, setHandedOff] = useState(() => peekHandedOffImportFile(id));
   useEffect(() => { clearHandedOffImportFile(id); }, [id]);
+  const [saved, setSaved] = useState<FtMatches | null>(null);
+  const readMatches = useCallback(() => (id ? getFtMatches(id) : null), [id]);
+  const ftSetup = useFtSetup({ read: readMatches, onSaved: setSaved });
+  const convert = useRawFtConvert(ftSetup.template, saved);
+  const [matching, setMatching] = useState(false);            // the match card is open
+  // The job that checks an upload, the client's file it is of, and how that
+  // file was matched then; null for one with nothing to say about that.
+  const [checked, setChecked] = useState<
+    { jobId: string; file: File | null; lines: MatchLines | null } | null>(null);
   const [mode, setMode] = useState('fuzzy');
   const [generateSerials, setGenerateSerials] = useState(true);
   const [job, setJob] = useState<ImportJobOut | null>(null);
@@ -95,7 +115,6 @@ export default function ImportMoveAssets() {
   const [busy, setBusy] = useState(false);
   const samplesRef = useRef<SpeedSample[]>([]);
   const [speed, setSpeed] = useState(0);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Which unmatched make/model strings have been fixed (created/mapped) this
   // session, keyed lowercase — flips a group's card entry to "ready to
@@ -129,7 +148,8 @@ export default function ImportMoveAssets() {
     if (!job || !jobIsActive(job)) return undefined;
     const timer = setInterval(() => {
       void getImportJob(job.id).then((next) => {
-        setJob(next);
+        // not one that was taken off the page while this was on its way
+        setJob((current) => (current?.id === next.id ? next : current));
         samplesRef.current = [...samplesRef.current.slice(-5),
           { at: Date.now(), processed: next.processed_rows }];
         setSpeed(rowsPerSecond(samplesRef.current));
@@ -138,14 +158,19 @@ export default function ImportMoveAssets() {
     return () => clearInterval(timer);
   }, [job]);
 
-  const run = useCallback(async (fn: () => Promise<ImportJobOut>) => {
+  /** Start a job and show it. `fn` gives null when there is nothing to start one with. */
+  const run = useCallback(async (
+    fn: () => Promise<ImportJobOut> | null, onStarted?: (next: ImportJobOut) => void,
+  ) => {
     setBusy(true);
     setError(null);
     try {
       const next = await fn();
+      if (!next) return;
       samplesRef.current = [];
       setSpeed(0);
       setJob(next);
+      onStarted?.(next);
     } catch (e) {
       setError(importErrorMessage(e));
     } finally {
@@ -153,21 +178,67 @@ export default function ImportMoveAssets() {
     }
   }, []);
 
-  // Clears the file-input's DOM value along with the file/job state — a
-  // browser won't re-fire onChange for the same path unless the element's
-  // value is cleared first, so re-picking the exact same file after
-  // "Import another file" / "Start over" would otherwise silently no-op.
-  const resetImport = useCallback(() => {
+  // convert.reset clears the file-input's DOM value too — a browser won't
+  // re-fire onChange for the same path unless the element's value is cleared
+  // first, so re-picking the exact same file after "Import another file" /
+  // "Start over" would otherwise silently no-op.
+  const resetImport = () => {
     setJob(null);
-    setFile(null);
     setError(null);
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  }, []);
+    setHandedOff(null);
+    setMatching(false);
+    convert.reset();
+  };
+
+  /** Match the file that is on the page. A check that is there, of this file or
+   *  an earlier one, leaves the page as with Start over. */
+  const openMatch = () => {
+    setJob(null);
+    setError(null);
+    setMatching(true);
+  };
+
+  // none for a handed-off file either: it was matched on the page it came from
+  const lines = matchLines(convert);
+
+  /** Send the file to be checked: the cleaned copy, never the client's own. */
+  const validate = () => void run(
+    () => {
+      const cleaned = handedOff ?? convert.upload();
+      return id && cleaned
+        ? createMoveAssetImportJob(id, cleaned.file, { makeModelMode: mode, generateSerials, ft: cleaned.ft })
+        : null;
+    },
+    (next) => {
+      setChecked({ jobId: next.id, file: convert.file, lines });
+      setMatching(false);
+      ftSetup.readSaved();
+    });
 
   const isMove = !initiative || initiative.initiative_type === 'move';
   const active = job !== null && jobIsActive(job);
   const eta = job && active ? etaSeconds(job, speed) : null;
-  const step = currentStep(job);
+
+  // The result comes in below the Upload card, which is back by then: go to it
+  // when a job ends that was seen running here, not for one that was over before.
+  const resultTitleRef = useRef<HTMLParagraphElement>(null);
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (wasActive.current && !active) goToTitle(resultTitleRef.current, 'start');
+    wasActive.current = active;
+  }, [active]);
+
+  const step = currentStep(job, matching);
+  // a file that was read here was matched by what was there then; one handed off has to wait for it
+  const canGoOn = handedOff ? ftSetup.ready
+    : convert.sheet !== null && (convert.needsMatch || convert.matched > 0);
+
+  // The lines about the matches stand under the file, and move to Review with
+  // its check; a check that failed or was cancelled has no Review.
+  const checkEndedEarly = step === 1 && job?.id === checked?.jobId;
+  const isChecked = job !== null && checked?.file === convert.file && !checkEndedEarly;
+  const fileLines = isChecked ? null : lines;
+  const reviewLines = job?.phase === 'validate' && job.id === checked?.jobId ? checked.lines : null;
 
   return (
     <div className="portal-page">
@@ -198,32 +269,41 @@ export default function ImportMoveAssets() {
             </p>
           )}
 
-          {error && <p className="pf-error" style={{ marginTop: -6, marginBottom: 16 }}>{error}</p>}
+          {error && !matching && <p className="pf-error" style={{ marginTop: -6, marginBottom: 16 }}>{error}</p>}
 
-          {!active && (
+          {matching && (
+            <FtMatchCard convert={convert} template={ftSetup.template} busy={busy} error={error}
+                         submitLabel={busy ? 'Validating…' : 'Validate file'}
+                         onBack={() => { setMatching(false); setError(null); }} onSubmit={validate} />
+          )}
+
+          {!active && !matching && (
             <div className="init-panel imp-card">
               <div className="imp-card-head">
                 <p className="eyebrow-sm">Upload</p>
                 <ImportTemplateLinks busy={busy} />
               </div>
 
-              <ImportUploadFields file={file} onFile={setFile} mode={mode} onMode={setMode}
+              <ImportUploadFields file={handedOff?.file ?? convert.file}
+                                  onFile={(f) => { setHandedOff(null); void convert.onFile(f); }}
+                                  mode={mode} onMode={setMode}
                                   generateSerials={generateSerials}
                                   onGenerateSerials={setGenerateSerials}
-                                  busy={busy} inputRef={fileInputRef}
-                                  fileNote={handedOff && file === handedOff && (
-                                    <p className="page-hint">This file came from Convert Raw F-T.</p>
+                                  busy={busy} dropDisabled={!ftSetup.ready || convert.busy}
+                                  inputRef={convert.inputRef}
+                                  fileNote={(
+                                    <>
+                                      {handedOff && <p className="page-hint">This file came from Convert Raw F-T.</p>}
+                                      <FtFileNotes convert={convert} setup={ftSetup} lines={fileLines}
+                                                   disabled={busy} onChange={openMatch} />
+                                    </>
                                   )} />
 
               <div className="imp-card-foot">
                 <button className="btn-solid" type="button"
-                        disabled={busy || !file}
-                        onClick={() => {
-                          if (!id || !file) return;
-                          void run(() => createMoveAssetImportJob(
-                            id, file, { makeModelMode: mode, generateSerials }));
-                        }}>
-                  {busy ? 'Validating…' : 'Validate file'}
+                        disabled={busy || !canGoOn}
+                        onClick={convert.needsMatch ? openMatch : validate}>
+                  {busy ? 'Validating…' : convert.needsMatch ? 'Match columns' : 'Validate file'}
                 </button>
               </div>
             </div>
@@ -250,13 +330,13 @@ export default function ImportMoveAssets() {
             <div className="init-panel imp-card">
               {job.status === 'failed' && (
                 <div className="dir-empty">
-                  <b>Import failed</b>
+                  <b className="imp-card-title" ref={resultTitleRef} tabIndex={-1}>Import failed</b>
                   {jobFailure(job.error, job.phase, 'Something went wrong — try again.')}
                 </div>
               )}
 
               {job.status === 'cancelled' && (
-                <p className="page-hint" style={{ margin: 0 }}>
+                <p className="page-hint imp-card-title" style={{ margin: 0 }} ref={resultTitleRef} tabIndex={-1}>
                   {job.phase === 'commit'
                     ? `Import cancelled — ${job.processed_rows} rows were already committed.`
                     : 'Validation cancelled.'}
@@ -272,16 +352,19 @@ export default function ImportMoveAssets() {
                   (d) => choices[d.serial_number.toLowerCase()] === 'continue').length;
                 const choicesDone = flagged.every((x) => choices[x]);
                 const committable = counts.created + counts.updated + continued;
+                // still worth importing: it stores this version of each row
+                const onlyUnchanged = committable === 0 && counts.unchanged > 0;
                 const skippable = counts.review + counts.error;
                 const headline = job.phase === 'validate'
-                  ? (committable > 0 ? `Ready to import ${committable} rows` : 'Nothing to import')
+                  ? checkHeadline(committable, counts.unchanged, (rows) => `Ready to import ${rows}`, 'Nothing to import')
                   : `Imported: ${counts.created} created, ${counts.updated} updated`
+                    + (counts.unchanged > 0 ? `, ${counts.unchanged} unchanged` : '')
                     + (counts.skipped > 0 ? `, ${counts.skipped} skipped` : '');
 
                 return (
                   <>
                     <div className="imp-card-head">
-                      <p className="eyebrow-sm">
+                      <p className="eyebrow-sm imp-card-title" ref={resultTitleRef} tabIndex={-1}>
                         {job.phase === 'commit' ? 'Import complete' : 'Review'}
                       </p>
                       <span className="imp-missing-actions">
@@ -297,12 +380,16 @@ export default function ImportMoveAssets() {
                           Download report (.xlsx)
                         </button>
                         {job.phase === 'validate' && (
-                          <button type="button" className="imp-link-btn" onClick={resetImport}>
+                          <button type="button" className="imp-link-btn" disabled={busy} onClick={resetImport}>
                             Start over
                           </button>
                         )}
                       </span>
                     </div>
+                    {reviewLines && (
+                      <FtMatchLines {...reviewLines} disabled={busy}
+                                    onChange={checked?.file === convert.file ? openMatch : undefined} />
+                    )}
                     <h2 className="imp-report-headline">{headline}</h2>
 
                     <ImportReport job={job} fixedTexts={fixedTexts} onFix={setFixTarget}
@@ -314,12 +401,12 @@ export default function ImportMoveAssets() {
                     {job.phase === 'validate' && (
                       <div className="imp-card-foot">
                         <button className="btn-solid" type="button"
-                                disabled={busy || committable === 0 || !choicesDone}
+                                disabled={busy || (committable === 0 && !onlyUnchanged) || !choicesDone}
                                 onClick={() => void run(() => commitImportJob(
                                   job.id, flagged.length > 0
                                     ? Object.fromEntries(flagged.map((x) => [x, choices[x]]))
                                     : undefined))}>
-                          {busy ? 'Importing…' : `Import ${committable} rows`}
+                          {busy ? 'Importing…' : onlyUnchanged ? 'Import' : `Import ${committable} rows`}
                         </button>
                         {!choicesDone && <span className="page-hint">{CHOICES_HINT}</span>}
                         {counts.review > 0 && can('initiatives', 'change') && (
@@ -344,7 +431,7 @@ export default function ImportMoveAssets() {
                         <Link className="imp-link-btn" to={id ? `/initiatives/${id}` : '/initiatives'}>
                           Back to move
                         </Link>
-                        <button className="mini-btn" type="button" onClick={resetImport}>
+                        <button className="mini-btn" type="button" disabled={busy} onClick={resetImport}>
                           Import another file
                         </button>
                         {counts.review > 0 && can('initiatives', 'change') && (

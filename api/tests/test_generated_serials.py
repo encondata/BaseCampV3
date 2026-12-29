@@ -154,7 +154,7 @@ async def test_reupload_updates_the_existing_asset_instead_of_duplicating(db):
     result = await run_import(db, initiative_id=ini.id, added_by=None,
                               rows=rows, write=True)
     assert result["summary"]["created"] == 0
-    assert result["summary"]["updated"] == 1
+    assert result["summary"]["unchanged"] == 1
     assert result["details"][0]["serial_number"] == "gnrtd-111111"
     assert result["details"][0]["serial_generated"] is False
     named = (await db.scalars(select(Asset).where(Asset.name == "web-01"))).all()

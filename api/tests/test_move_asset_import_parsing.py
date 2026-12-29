@@ -5,9 +5,11 @@ import io
 import openpyxl
 import pytest
 
+from serversherpa.imports.move_assets import rows_from_file
 from serversherpa.imports.parsing import (
     CANONICAL, MAX_BYTES, SAMPLE_ROWS, TEMPLATE_HEADERS, ImportFileError,
-    build_template_csv, build_template_xlsx, parse_upload,
+    build_template_csv, build_template_xlsx, client_row, parse_upload,
+    present_fields,
 )
 
 CSV = (
@@ -136,3 +138,54 @@ def test_template_places_pod_before_rack():
         TEMPLATE_HEADERS.index("Destination Rack")
     for sample in SAMPLE_ROWS:
         assert set(sample) == set(TEMPLATE_HEADERS)
+
+
+def test_rows_keep_the_clients_numbers():
+    rows = parse_upload("a.xlsx", _xlsx([["Serial Number"], ["S1"], [], ["S3"]]),
+                        header_row=3)
+    assert [n for n, _, _ in rows] == [4, 6]
+
+
+def test_csv_rows_keep_the_clients_numbers():
+    rows = parse_upload("a.csv", b"Serial Number,Owner\nS1,\n,\nS3,\n",
+                        header_row=3)
+    assert [n for n, _, _ in rows] == [4, 6]
+
+
+def test_present_fields_include_blank_columns():
+    assert present_fields({"Owner": "", "Future Notes": "x"}) == {"owner"}
+
+
+def test_present_fields_ignore_header_case():
+    assert present_fields({"SERIAL NUMBER": "", "pod #": "1"}) == {
+        "serial_number", "source_pod"}
+
+
+def test_client_row_restores_their_names():
+    raw = {"Destination Rack": "BJ08", "Owner": "Ops", "Owner (client)": "Bob",
+           "Serial Number": ""}
+    names = {"Destination Rack": "Future Rack", "Owner": "DCIM/Ownership",
+             "Owner (client)": "Owner", "Serial Number": None}
+    assert client_row(raw, names) == {
+        "Future Rack": "BJ08", "DCIM/Ownership": "Ops", "Owner": "Bob"}
+
+
+def test_client_row_keeps_headers_it_was_not_told_about():
+    assert client_row({"Notes": "n"}, {"Owner": "DCIM"}) == {"Notes": "n"}
+
+
+def test_a_blank_cell_at_the_end_of_a_row_is_still_a_column():
+    # a write-only workbook has no <dimension> record, so its rows come back
+    # cut off at their last filled cell
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet()
+    ws.append(["Serial Number", "Owner"])
+    ws.append(["S1"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    [(_, canonical, raw)] = parse_upload("a.xlsx", buf.getvalue())
+    assert canonical["owner"] == ""
+    assert raw == {"Serial Number": "S1", "Owner": ""}
+    assert present_fields(raw) == {"serial_number", "owner"}
+    [row] = rows_from_file("a.xlsx", buf.getvalue(), {})
+    assert row["present"] == {"serial_number", "owner"}
