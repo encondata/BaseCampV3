@@ -453,7 +453,7 @@ export default function Trucks() {
             <div className="modal-body trucks-fullscreen-body">
               <TrucksMap points={mapPointsShown} trails={trails}
                          onOpen={(id) => navigate(`/logistics/trucks/${id}`)}
-                         className="trucks-map" />
+                         className="trucks-map" inDialog />
             </div>
           </div>
         </div>

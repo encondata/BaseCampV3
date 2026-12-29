@@ -23,7 +23,7 @@ vi.mock('react-leaflet', () => ({
     <div className="mock-marker" onClick={() => eventHandlers?.click?.()}>{children}</div>
   ),
   Polyline: () => <div className="mock-trail" />,
-  useMap: () => ({ fitBounds: vi.fn() }),
+  useMap: () => ({ getContainer: () => document.createElement('div'), fitBounds: vi.fn() }),
 }));
 
 const auth = vi.hoisted(() => ({ can: (_r: string, _a?: string): boolean => true, maxRank: 100 }));

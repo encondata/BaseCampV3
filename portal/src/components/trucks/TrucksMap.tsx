@@ -4,20 +4,22 @@
  * and a fit-to-bounds child that re-frames whenever the set of mapped
  * points changes. Shared between the Trucks list's map panel (filtered
  * to the visible rows) and its fullscreen modal — both render this
- * component, just at different sizes via `className`. The Shipments
- * dashboard adds hollow destination pins (`destinations`), its own empty
- * copy, and turns scroll-wheel zoom off outside its fullscreen view.
+ * component, just at different sizes via `className`. On a page, zooming
+ * takes Ctrl/⌘ + scroll (PageScrollZoom); the fullscreen modals pass
+ * `inDialog`, where a plain scroll zooms. The Shipments dashboard adds
+ * hollow destination pins (`destinations`) and its own empty copy.
  */
 
 import { useEffect, useMemo } from 'react';
-import { CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap } from 'react-leaflet';
+import { CircleMarker, MapContainer, Polyline, Tooltip, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
 import type { TruckMapPoint } from '../../lib/api';
-import { MAP_TILE_ATTRIBUTION, MAP_TILE_URL } from '../../lib/mapTiles';
 import { compareOrdinal } from '../../lib/naturalSort';
 import { updateAge } from '../../lib/trucks';
+import MapBaseLayers from '../maps/MapBaseLayers';
+import PageScrollZoom from '../maps/PageScrollZoom';
 
 interface DestinationPin {
   key: string;
@@ -74,7 +76,7 @@ function FitBounds({ points, trails, extra }: {
 }
 
 export default function TrucksMap({
-  points, trails, onOpen, className, destinations = false, scrollWheelZoom = true,
+  points, trails, onOpen, className, destinations = false, inDialog = false,
   emptyText = 'No trucks are reporting a location.',
 }: {
   points: TruckMapPoint[];
@@ -83,8 +85,9 @@ export default function TrucksMap({
   className?: string;
   /** Draw a hollow pin at each truck's destination site (and frame it). */
   destinations?: boolean;
-  /** Initial-only, like every MapContainer option. */
-  scrollWheelZoom?: boolean;
+  /** Shown in a dialog, with no page behind it to scroll: a plain scroll
+   *  zooms. On a page (the default) it takes Ctrl/⌘ + scroll. */
+  inDialog?: boolean;
   emptyText?: string;
 }) {
   const located = useMemo(
@@ -106,9 +109,9 @@ export default function TrucksMap({
   }
 
   return (
-    <MapContainer center={centers[0]} zoom={4} className={className}
-                  scrollWheelZoom={scrollWheelZoom}>
-      <TileLayer url={MAP_TILE_URL} attribution={MAP_TILE_ATTRIBUTION} />
+    <MapContainer center={centers[0]} zoom={4} className={className}>
+      {!inDialog && <PageScrollZoom />}
+      <MapBaseLayers />
       <FitBounds points={located} trails={trails} extra={pinCenters} />
       {pins.map((pin) => (
         <CircleMarker

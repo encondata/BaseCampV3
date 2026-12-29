@@ -396,6 +396,44 @@ it('expanding a row requests its trail by notificationId and shows it oldest fir
     .toBe('/reports?tab=history&run=r1');
 });
 
+/** n1's trail with these attempts at its email, oldest first: the opened row and its foot line. */
+async function footAfter(...attempts: Partial<DeliveryLogEntry>[]) {
+  const user = userEvent.setup();
+  const trail = [
+    entry(39, {
+      at: minutesAgo(30), event: 'email_queued', channel: 'email', outbox_id: 'o1',
+      to_address: 'ada@example.com', detail: { via: 'contact' },
+    }),
+    ...attempts.map((over, i) => ({ ...SENT, id: 50 + i, at: minutesAgo(20 - i), ...over })),
+  ].reverse();                                      // the API sends the newest first
+  api.getDeliveryLogPage.mockImplementation(async (q: { notificationId?: string }) =>
+    page(q.notificationId === 'n1' ? trail : [SENT]));
+  renderTab();
+  await user.click(await screen.findByText('NAP11 move report is ready'));
+  const table = await screen.findByRole('table', { name: 'Delivery trail' });
+  return { table, foot: within(rowOf('NAP11 move report is ready')).getByText(/^Email to/).textContent };
+}
+const PLAIN_FOOT = 'Email to ada@example.com (contact email)';
+
+it.each([
+  ['email_sent', { attempt: 1 }, 'Sent to the test inbox on attempt 1'],
+  ['email_retry', { attempt: 1, error: 'OSError' }, 'Attempt 1 to the test inbox failed (OSError) — retrying'],
+  ['email_failed', { attempts: 5 }, 'Gave up sending to the test inbox after 5 attempts'],
+])('the trail foot says an email was redirected to the test inbox (%s)', async (event, detail, line) => {
+  const { table, foot } = await footAfter({ event, detail: { ...detail, test_inbox: true } });
+  expect(within(table).getByText(line)).toBeTruthy();
+  expect(foot).toBe(`${PLAIN_FOOT}, redirected to the test inbox`);
+});
+
+it('the trail foot goes by the latest attempt, for a switch changed in between', async () => {
+  const redirected = { event: 'email_retry', detail: { attempt: 1, error: 'OSError', test_inbox: true } };
+  expect((await footAfter(redirected, { detail: { attempt: 2 } })).foot).toBe(PLAIN_FOOT);
+  cleanup();
+  const real = { event: 'email_retry', detail: { attempt: 1, error: 'OSError' } };
+  expect((await footAfter(real, { detail: { attempt: 2, test_inbox: true } })).foot)
+    .toBe(`${PLAIN_FOOT}, redirected to the test inbox`);
+});
+
 /** n5's whole trail, newest first as the API sends it: inbox, held, then in a summary. */
 const TRAIL_HELD = [
   entry(52, {

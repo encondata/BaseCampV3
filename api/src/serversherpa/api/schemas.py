@@ -3012,6 +3012,23 @@ class LabelSettingsIn(BaseModel):
     auto_generate_on_location_update: bool | None = None
 
 
+class EmailConfigOut(BaseModel):
+    """Developer › System Config › Email: the test inbox switch."""
+
+    test_inbox_enabled: bool
+    test_inbox_address: str
+
+
+class EmailConfigIn(BaseModel):
+    """Partial update — only sent fields change. The route checks the address,
+    so that its errors name the field as the logging config's do."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    test_inbox_enabled: bool | None = None
+    test_inbox_address: str | None = Field(default=None, max_length=254)
+
+
 class RevokeAllSessionsOut(BaseModel):
     revoked_sessions: int
     revoked_people: int

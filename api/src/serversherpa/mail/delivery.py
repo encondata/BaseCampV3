@@ -9,6 +9,11 @@ outcome is also a row in the delivery log (notifications/delivery_log.py),
 except one: Learning mail queued before Learning was turned off is `skipped`
 with `learning_off` and leaves no log row, so the Delivery log never shows
 Learning while it is off.
+While the test inbox switch is on (mail/test_inbox.py, read here as each
+email is sent) the send goes to the test address with the real recipient
+named in the subject; the outbox row keeps both as queued, and the log row
+says `test_inbox`. On with no address → `skipped`; a setting that cannot be
+read sends nothing.
 Nothing raises out of a row. Logs carry the row id, template, attempt count,
 exception class and SMTP code — never the address (smtplib error text embeds
 addresses; the full text lives only in the last_error column, and a log row's
@@ -25,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from serversherpa.db.models import EmailOutbox
 from serversherpa.mail.outbox import email_enabled, learning_mail_blocked
+from serversherpa.mail.test_inbox import read_test_inbox, redirected_subject
 from serversherpa.mail.transport import send_email
 from serversherpa.notifications.delivery_log import record
 from serversherpa.notifications.email import recheck_before_send
@@ -110,9 +116,21 @@ async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
         logger.info("email %s (%s) skipped before sending — %s",
                     row.id, row.template, reason)
         return
+    # no fallback if this read fails: the real person must not get the email
+    inbox = await read_test_inbox(db)
+    if inbox.enabled and not inbox.address:
+        _skip(db, row, "test_inbox_no_address")
+        logger.info("email %s (%s) skipped — the test inbox has no address",
+                    row.id, row.template)
+        return
+    to, subject = row.to_address, row.subject
+    redirected = {}    # what the log row of a redirected attempt adds
+    if inbox.enabled:
+        to, subject = inbox.address, redirected_subject(to, subject)
+        redirected = {"test_inbox": True}
     row.attempts += 1
     try:
-        await send(to=row.to_address, subject=row.subject,
+        await send(to=to, subject=subject,
                    html=row.html_body, text=row.text_body, attachments=row.attachments)
     except Exception as exc:
         row.last_error = f"{type(exc).__name__}: {exc}"[:ERROR_MAX]
@@ -123,7 +141,8 @@ async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
         if row.attempts >= MAX_ATTEMPTS:
             row.status = "failed"
             _record(db, row, "email_failed",
-                    detail={"attempts": row.attempts, "error": error, "smtp_code": code})
+                    detail={"attempts": row.attempts, "error": error, "smtp_code": code,
+                            **redirected})
             logger.error("email %s (%s) failed after %d attempts: %s",
                          row.id, row.template, row.attempts, safe)
         else:
@@ -131,15 +150,17 @@ async def _deliver(db: AsyncSession, row: EmailOutbox, send) -> None:
             row.next_attempt_at = now + timedelta(minutes=BACKOFF_MINUTES[row.attempts - 1])
             _record(db, row, "email_retry",
                     detail={"attempt": row.attempts, "error": error, "smtp_code": code,
-                            "next_attempt_at": row.next_attempt_at.isoformat()})
+                            "next_attempt_at": row.next_attempt_at.isoformat(),
+                            **redirected})
             logger.warning("email %s (%s) attempt %d failed, retrying: %s",
                            row.id, row.template, row.attempts, safe)
         return
     row.status = "sent"
     row.sent_at = now
     row.last_error = None
-    _record(db, row, "email_sent", detail={"attempt": row.attempts})
-    logger.info("sent email %s (%s)", row.id, row.template)
+    _record(db, row, "email_sent", detail={"attempt": row.attempts, **redirected})
+    logger.info("sent email %s (%s)%s", row.id, row.template,
+                " to the test inbox" if inbox.enabled else "")
 
 
 async def deliver_once(maker, *, send=send_email) -> int:

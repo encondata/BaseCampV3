@@ -300,6 +300,22 @@ describe('describeEntry', () => {
       .toBe('Sent on attempt 1');
   });
 
+  it('a sent email that went to the test inbox says so', () => {
+    expect(describeEntry(entry({ event: 'email_sent', channel: 'email', detail: { attempt: 1, test_inbox: true } })))
+      .toBe('Sent to the test inbox on attempt 1');
+    expect(REASON_LABELS.test_inbox_no_address).toBe('Test inbox is on but has no address');
+  });
+
+  it('a failed attempt at the test inbox says so', () => {
+    const line = (event: string, detail: Record<string, unknown>) =>
+      describeEntry(entry({ event, channel: 'email', detail: { ...detail, test_inbox: true } }));
+    expect(line('email_retry', { attempt: 2, error: 'OSError', smtp_code: null }))
+      .toBe('Attempt 2 to the test inbox failed (OSError) — retrying');
+    expect(line('email_retry', {})).toBe('An attempt to the test inbox failed — retrying');
+    expect(line('email_failed', { attempts: 5, error: 'SMTPRecipientsRefused', smtp_code: 550 }))
+      .toBe('Gave up sending to the test inbox after 5 attempts (SMTPRecipientsRefused, SMTP 550)');
+  });
+
   it('a drop, a not-emailed and a suppressed inbox row read as their reason', () => {
     expect(describeEntry(entry({ event: 'email_skipped', channel: 'email', reason: 'read' })))
       .toBe('Already read in the portal');

@@ -1,4 +1,4 @@
-/** Pure helpers for the System Config → Logging tab. */
+/** Pure helpers for the System Config tabs. */
 
 import { ApiError, type LoggingConfig } from './api';
 
@@ -54,7 +54,8 @@ export function unclaimedErrors(
 }
 
 export function serverFieldErrors(e: unknown): Record<string, string> {
-  if (e instanceof ApiError && e.code === 'invalid_logging_config') {
+  if (e instanceof ApiError
+      && (e.code === 'invalid_logging_config' || e.code === 'invalid_email_config')) {
     const fields = (e.detail as { fields?: Record<string, string> } | null)
       ?.fields;
     if (fields) return fields;
