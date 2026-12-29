@@ -15,7 +15,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { useRawFtConvert } from '../components/bulk/rawFt/useRawFtConvert';
 import FtFileNotes, { matchLines, type MatchLines } from '../components/imports/FtFileNotes';
-import FtMatchCard from '../components/imports/FtMatchCard';
+import FtMatchCard, { goToTitle } from '../components/imports/FtMatchCard';
 import FtMatchLines from '../components/imports/FtMatchLines';
 import ImportProgress from '../components/imports/ImportProgress';
 import ImportReport from '../components/imports/ImportReport';
@@ -218,6 +218,16 @@ export default function ImportMoveAssets() {
   const isMove = !initiative || initiative.initiative_type === 'move';
   const active = job !== null && jobIsActive(job);
   const eta = job && active ? etaSeconds(job, speed) : null;
+
+  // The result comes in below the Upload card, which is back by then: go to it
+  // when a job ends that was seen running here, not for one that was over before.
+  const resultTitleRef = useRef<HTMLParagraphElement>(null);
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (wasActive.current && !active) goToTitle(resultTitleRef.current, 'start');
+    wasActive.current = active;
+  }, [active]);
+
   const step = currentStep(job, matching);
   // a file that was read here was matched by what was there then; one handed off has to wait for it
   const canGoOn = handedOff ? ftSetup.ready
@@ -320,13 +330,13 @@ export default function ImportMoveAssets() {
             <div className="init-panel imp-card">
               {job.status === 'failed' && (
                 <div className="dir-empty">
-                  <b>Import failed</b>
+                  <b className="imp-card-title" ref={resultTitleRef} tabIndex={-1}>Import failed</b>
                   {jobFailure(job.error, job.phase, 'Something went wrong — try again.')}
                 </div>
               )}
 
               {job.status === 'cancelled' && (
-                <p className="page-hint" style={{ margin: 0 }}>
+                <p className="page-hint imp-card-title" style={{ margin: 0 }} ref={resultTitleRef} tabIndex={-1}>
                   {job.phase === 'commit'
                     ? `Import cancelled — ${job.processed_rows} rows were already committed.`
                     : 'Validation cancelled.'}
@@ -354,7 +364,7 @@ export default function ImportMoveAssets() {
                 return (
                   <>
                     <div className="imp-card-head">
-                      <p className="eyebrow-sm">
+                      <p className="eyebrow-sm imp-card-title" ref={resultTitleRef} tabIndex={-1}>
                         {job.phase === 'commit' ? 'Import complete' : 'Review'}
                       </p>
                       <span className="imp-missing-actions">

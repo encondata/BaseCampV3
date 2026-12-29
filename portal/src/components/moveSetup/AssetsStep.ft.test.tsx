@@ -30,7 +30,8 @@ const NOW = '2026-12-28T15:00:00Z';
 const LOADING = 'Loading the column matches…';
 const LOAD_FAILED = "Couldn't load the column matches.";
 const NOT_SAVED = 'Not saved: DATA 1, iDRAC IP';
-const NO_SERIAL = "Serial Number isn't matched. With Generate serial numbers on, every row is added as a new asset. "
+const NO_SERIAL = "Serial Number isn't matched. With Generate serial numbers on, a row updates an asset on the move only "
+  + 'when it has the same name and a generated serial number. Every other row is added as a new asset. '
   + 'With it off, the rows are rejected.';
 const SECRET = /DATA 1|iDRAC|gi1\/0|10\.0\.0/;
 const lastTime = (at: string) => `Matched the same way as last time (${longDate(at)})`;

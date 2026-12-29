@@ -447,7 +447,8 @@ it('drops the note and the ft once a different file is picked', async () => {
 // ── A client's raw F-T ───────────────────────────────────────────────
 
 const LOAD_FAILED = "Couldn't load the column matches. Reload the page to try again.";
-const NO_SERIAL = "Serial Number isn't matched. With Generate serial numbers on, every row is added as a new asset. "
+const NO_SERIAL = "Serial Number isn't matched. With Generate serial numbers on, a row updates an asset on the move only "
+  + 'when it has the same name and a generated serial number. Every other row is added as a new asset. '
   + 'With it off, the rows are rejected.';
 const SAVED_AT = '2026-12-01T15:00:00Z';
 const NOW = '2026-12-28T15:00:00Z';
@@ -1122,6 +1123,76 @@ describe('the steps', () => {
     await screen.findByText('Importing rows…');
     expect(steps()).toEqual(['Upload ✓', 'Match ✓', 'Review ✓', 'Import *']);
   }, 10000);
+});
+
+describe('the result of a check or an import', () => {
+  const scrolled = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element, where) { scrolled(this.textContent, where); };
+  });
+  afterEach(() => { Element.prototype.scrollIntoView = original; });
+
+  /** The title is at the top of the view, was brought there once, and has the focus. */
+  function expectAtTop(title: string) {
+    expect(scrolled.mock.calls).toEqual([[title, { block: 'start' }]]);
+    expect(document.activeElement?.textContent).toBe(title);
+    expect(document.activeElement?.closest('.imp-card')).toBe(cards().at(-1));
+  }
+
+  it('comes into view when the check ends, and again when the import does', async () => {
+    serve(null, 'running');
+    api.getImportJob.mockImplementation(async (id: string) => commitJob({ id, phase: 'validate' }));
+    await openPage();
+    await read(sheetFile(RAW));
+    await press('Match columns');
+    scrolled.mockClear();                                    // the match card's own title
+    await press('Validate file');
+    await screen.findByText('Checking the file…');
+    expect(scrolled).not.toHaveBeenCalled();
+    await screen.findByText('Start over', {}, { timeout: 4000 });
+    expectAtTop('Review');
+
+    scrolled.mockClear();
+    api.commitImportJob.mockImplementation(async (id: string) => commitJob({ id, status: 'running', results: null }));
+    api.getImportJob.mockImplementation(async (id: string) => commitJob({ id }));
+    await press('Import 1 rows');
+    await screen.findByText('Importing rows…');
+    expect(scrolled).not.toHaveBeenCalled();
+    await screen.findByText('Import complete', {}, { timeout: 4000 });
+    expectAtTop('Import complete');
+  }, 10000);
+
+  it('comes into view when it failed', async () => {
+    serve(null, 'running');
+    api.getImportJob.mockImplementation(async (id: string) => commitJob({ id, phase: 'validate', status: 'failed', results: null }));
+    await openPage();
+    await read(ourFile());
+    await press('Validate file');
+    await screen.findByText('Import failed', {}, { timeout: 4000 });
+    expectAtTop('Import failed');
+  }, 10000);
+
+  it('comes into view when it was cancelled', async () => {
+    serve(null, 'running');
+    api.cancelImportJob.mockImplementation(async (id: string) => commitJob({ id, phase: 'validate', status: 'cancelled', results: null }));
+    await openPage();
+    await read(ourFile());
+    await press('Validate file');
+    await userEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await screen.findByText('Validation cancelled.');
+    expectAtTop('Validation cancelled.');
+  });
+
+  it('leaves the page where it is when the job was over before the page had it', async () => {
+    serve();
+    await openPage();
+    await read(ourFile());
+    await press('Validate file');
+    await screen.findByText('Start over');
+    expect(scrolled).not.toHaveBeenCalled();
+    expect(document.activeElement?.closest('.imp-card-title')).toBeNull();
+  });
 });
 
 describe('a file with no serial numbers', () => {

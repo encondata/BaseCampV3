@@ -11,13 +11,16 @@ import type { useRawFtConvert } from '../bulk/rawFt/useRawFtConvert';
 import FtMatchPanel from './FtMatchPanel';
 import '../../styles/initiatives.css';
 
-export const NO_SERIAL_NOTE = "Serial Number isn't matched. With Generate serial numbers on, every row is added "
-  + 'as a new asset. With it off, the rows are rejected.';
+export const NO_SERIAL_NOTE = "Serial Number isn't matched. With Generate serial numbers on, a row updates an asset on "
+  + 'the move only when it has the same name and a generated serial number. Every other row is added as a new asset. '
+  + 'With it off, the rows are rejected.';
 
 /** Go to the title of a card that took the place of the one that had the
- *  button: that one went with it, and the page may have been scrolled. */
-export function goToTitle(title: HTMLElement | null) {
-  title?.scrollIntoView?.({ block: 'nearest' });
+ *  button: that one went with it, and the page may have been scrolled.
+ *  `block` is where in the view the title goes: by default the page scrolls
+ *  only as far as it has to, and what is under the title can stay out of view. */
+export function goToTitle(title: HTMLElement | null, block: ScrollLogicalPosition = 'nearest') {
+  title?.scrollIntoView?.({ block });
   title?.focus({ preventScroll: true });
 }
 
