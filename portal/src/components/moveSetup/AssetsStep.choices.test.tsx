@@ -10,7 +10,7 @@ import type { ImportJobOut, MoveSetupDraft } from '../../lib/api';
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => ({ can: () => true }) }));
 const api = vi.hoisted(() => ({
   uploadMoveSetupAssets: vi.fn(), recheckMoveSetupAssets: vi.fn(), getMoveSetupCheck: vi.fn(),
-  putMoveSetupChoices: vi.fn(), getMoveAssetTemplateColumns: vi.fn(),
+  putMoveSetupChoices: vi.fn(), getMoveSetup: vi.fn(), getMoveAssetTemplateColumns: vi.fn(),
 }));
 vi.mock('../../lib/api', async (importActual) => ({
   ...(await importActual<typeof import('../../lib/api')>()), ...api,
@@ -50,7 +50,11 @@ function Harness({ onNext = vi.fn(), draft = DRAFT, check = CHECK }:
   );
 }
 
-beforeEach(() => { vi.clearAllMocks(); api.getMoveAssetTemplateColumns.mockResolvedValue([]); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.getMoveSetup.mockResolvedValue(DRAFT);
+  api.getMoveAssetTemplateColumns.mockResolvedValue([]);
+});
 afterEach(cleanup);
 
 it('gates Next until every flagged serial is chosen, then saves the choices', async () => {
